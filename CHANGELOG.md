@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.35.13
+
+- Linux Workers find active Claude Code and Codex profiles in isolated tmux sessions, associate subscription limits with the matching account and install permitted usage integrations without requiring console sharing.
+
 ## android-v0.35.14
 
 - An eligible update-only app upgrade submitted silently from the Hub stops if Android asks for confirmation. Minion reports whether Android refused the request or needed approval. The diagnostics journal records the conditions of that attempt without listing applications or recording file paths.

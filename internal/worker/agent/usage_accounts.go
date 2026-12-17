@@ -20,6 +20,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 
@@ -288,11 +289,19 @@ func nativeCommand(ctx context.Context, name string, args ...string) (*exec.Cmd,
 
 // codexAccount uses an independent native stdio connection. It never opens,
 // lists or resumes a thread and does not send the harness a prompt.
-func codexAccount(ctx context.Context, expected string) (ops.UsageAccount, error) {
+func codexAccount(ctx context.Context, profile, expected string) (ops.UsageAccount, error) {
 	cmd, err := nativeCommand(ctx, "codex", "app-server")
 	if err != nil {
 		return ops.UsageAccount{}, err
 	}
+	if profile != "" {
+		if sessionUsageProfile("codex", []string{"CODEX_HOME=" + profile}) != profile {
+			return ops.UsageAccount{}, errors.New("the Codex profile is unavailable")
+		}
+		cmd.Env = withoutUsageEnv("CODEX_HOME", "OPENAI_API_KEY", "OPENAI_BASE_URL", "CODEX_API_KEY")
+		cmd.Env = append(cmd.Env, "CODEX_HOME="+profile)
+	}
+	probeInGroup(cmd)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
 		return ops.UsageAccount{}, err
@@ -304,11 +313,15 @@ func codexAccount(ctx context.Context, expected string) (ops.UsageAccount, error
 	if err = cmd.Start(); err != nil {
 		return ops.UsageAccount{}, err
 	}
-	defer func() { _ = stdin.Close(); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	defer func() { _ = stdin.Close(); endProbeGroup(cmd); _ = cmd.Process.Kill(); _ = cmd.Wait() }()
 	scan := bufio.NewScanner(io.LimitReader(stdout, 512<<10))
 	scan.Buffer(make([]byte, 4096), 128<<10)
 	p := codexStatusPipe{scan, json.NewEncoder(stdin)}
-	return readCodexAccount(p, expected, time.Now())
+	account, err := readCodexAccount(p, expected, time.Now())
+	if ctx.Err() != nil {
+		return ops.UsageAccount{}, ctx.Err()
+	}
+	return account, err
 }
 
 func readCodexAccount(p codexStatusPipe, expected string, now time.Time) (ops.UsageAccount, error) {
@@ -354,8 +367,66 @@ func readCodexAccount(p codexStatusPipe, expected string, now time.Time) (ops.Us
 	return a, nil
 }
 
-func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hubPublic string) []ops.UsageAccount {
+type usageAccountProfile struct{ harness, dir string }
+
+// ClaudeUsageProfile records how the pane selects its login. Explicit
+// overrides store login metadata inside Dir, while a default profile uses
+// metadata beside it in Home. Both modes can share the same settings file.
+type ClaudeUsageProfile struct {
+	Dir, Home string
+	Ambiguous bool
+}
+
+type usageProfileAccount struct {
+	account    ops.UsageAccount
+	ambient    bool
+	claudeHome string
+}
+
+type usageAccountProfiles map[usageAccountProfile]usageProfileAccount
+
+// Select a profile locally. The app-server rechecks the login in that profile
+// before requesting its limits. An unknown ID still uses the default reader
+// so the Worker can refresh a known default account before its first scan.
+func (profiles usageAccountProfiles) codexProfile(accountID string) string {
+	var selected string
+	for profile, binding := range profiles {
+		if profile.harness != "codex" || binding.account.ID != accountID {
+			continue
+		}
+		if binding.ambient {
+			return ""
+		}
+		if selected == "" || profile.dir < selected {
+			selected = profile.dir
+		}
+	}
+	return selected
+}
+
+func defaultUsageAccountProfile(override, name string) string {
+	dir := os.Getenv(override)
+	if dir == "" {
+		if home, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(home, name)
+		}
+	}
+	if !filepath.IsAbs(dir) {
+		return ""
+	}
+	if canonical, err := filepath.EvalSymlinks(dir); err == nil {
+		return canonical
+	}
+	return filepath.Clean(dir)
+}
+
+func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hubPublic string, activeProfiles func(context.Context) ([]ClaudeUsageProfile, []string)) ([]ops.UsageAccount, usageAccountProfiles) {
 	var accounts []ops.UsageAccount
+	profiles := usageAccountProfiles{}
+	defaultDirs := map[string]string{
+		"claude": defaultUsageAccountProfile("CLAUDE_CONFIG_DIR", ".claude"),
+		"codex":  defaultUsageAccountProfile("CODEX_HOME", ".codex"),
+	}
 	for i := range inventory {
 		h := &inventory[i]
 		if h.Status != "installed" || !slices.Contains([]string{"claude", "codex", "opencode"}, h.Name) {
@@ -367,8 +438,9 @@ func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hu
 		switch h.Name {
 		case "codex":
 			h.Providers = []string{"OpenAI"}
-			if a, err := codexAccount(child, ""); err == nil {
+			if a, err := codexAccount(child, "", ""); err == nil {
 				accounts = append(accounts, a)
+				profiles[usageAccountProfile{h.Name, defaultDirs[h.Name]}] = usageProfileAccount{account: a, ambient: true}
 				h.AuthMode = "subscription"
 				h.AccountStatus = "configured"
 			} else {
@@ -391,13 +463,19 @@ func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hu
 			}
 		case "claude":
 			h.Providers = []string{"Anthropic"}
-			if n, ok := readClaudeAuth(child, ""); ok {
+			if n, ok := readClaudeAuth(child, "", nil); ok {
 				switch n.AuthMethod {
 				case "claude.ai":
 					h.AuthMode = "subscription"
 					h.AccountStatus = "configured"
 					if a, ok := subscriptionAccount("Anthropic", n, time.Now().UnixMilli()); ok {
 						accounts = append(accounts, a)
+						dir := defaultDirs[h.Name]
+						binding := usageProfileAccount{account: a, ambient: true}
+						if os.Getenv("CLAUDE_CONFIG_DIR") == "" {
+							binding.claudeHome = filepath.Dir(dir)
+						}
+						profiles[usageAccountProfile{h.Name, dir}] = binding
 					}
 				case "api_key", "api_key_helper":
 					h.AuthMode = "api"
@@ -413,6 +491,101 @@ func discoverUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, hu
 			}
 		}
 		cancel()
+	}
+	if activeProfiles == nil {
+		return accounts, profiles
+	}
+	claude, codex := activeProfiles(ctx)
+	dirs := make([]string, 0, len(claude))
+	for _, profile := range claude {
+		dirs = append(dirs, profile.Dir)
+	}
+	reportActiveClaudeExporter(inventory, dirs)
+	isolated := discoverIsolatedUsageAccounts(ctx, inventory, claude, codex, profiles)
+	return mergeUsageAccounts(accounts, isolated), profiles
+}
+
+func discoverIsolatedUsageAccounts(ctx context.Context, inventory []ops.UsageHarness, claude []ClaudeUsageProfile, codex []string, profiles usageAccountProfiles) []ops.UsageAccount {
+	type candidate struct {
+		key    usageAccountProfile
+		claude ClaudeUsageProfile
+	}
+	var candidates []candidate
+	harnesses := map[string]*ops.UsageHarness{}
+	for i := range inventory {
+		h := &inventory[i]
+		if h.Status != "installed" {
+			continue
+		}
+		harnesses[h.Name] = h
+		switch h.Name {
+		case "claude":
+			for _, profile := range claude {
+				key := usageAccountProfile{h.Name, profile.Dir}
+				if profile.Ambiguous {
+					delete(profiles, key)
+					continue
+				}
+				if binding, ok := profiles[key]; ok && binding.claudeHome == profile.Home {
+					continue
+				}
+				delete(profiles, key)
+				candidates = append(candidates, candidate{key: key, claude: profile})
+			}
+		case "codex":
+			for _, dir := range codex {
+				key := usageAccountProfile{h.Name, dir}
+				if _, ok := profiles[key]; !ok && filepath.IsAbs(dir) {
+					candidates = append(candidates, candidate{key: key})
+				}
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	results := make([]ops.UsageAccount, len(candidates))
+	slots := make(chan struct{}, 4)
+	var group sync.WaitGroup
+	for i, profile := range candidates {
+		group.Go(func() {
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-ctx.Done():
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			if profile.key.harness == "claude" {
+				if a, ok := profile.claude.CurrentSubscription(ctx); ok && a.AuthMode == "subscription" {
+					results[i] = a
+				}
+			} else {
+				probe, stop := context.WithTimeout(ctx, 2*time.Second)
+				defer stop()
+				results[i], _ = codexAccount(probe, profile.key.dir, "")
+			}
+		})
+	}
+	group.Wait()
+	var accounts []ops.UsageAccount
+	for i, profile := range candidates {
+		if account := results[i]; account.ID != "" {
+			profiles[profile.key] = usageProfileAccount{account: account, claudeHome: profile.claude.Home}
+			accounts = append(accounts, account)
+			h := harnesses[profile.key.harness]
+			switch h.AuthMode {
+			case "api":
+				h.AuthMode = "mixed"
+			case "unknown":
+				h.AuthMode = "subscription"
+			}
+			h.AccountStatus = "configured"
+			if !slices.Contains(h.Providers, account.Provider) {
+				h.Providers = append(h.Providers, account.Provider)
+			}
+		}
 	}
 	return accounts
 }
@@ -466,7 +639,19 @@ func apiKeyChar(b byte) bool {
 	return b >= 'A' && b <= 'Z' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '_' || b == '-'
 }
 
-func readClaudeAuth(ctx context.Context, profileDir string) (nativeAccount, bool) {
+func withoutUsageEnv(names ...string) []string {
+	return slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		for _, excluded := range names {
+			if name == excluded || runtime.GOOS == "windows" && strings.EqualFold(name, excluded) {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+func readClaudeAuth(ctx context.Context, profileDir string, active *ClaudeUsageProfile) (nativeAccount, bool) {
 	var n nativeAccount
 	cmd, err := nativeCommand(ctx, "claude", "auth", "status")
 	if err != nil {
@@ -482,20 +667,17 @@ func readClaudeAuth(ctx context.Context, profileDir string) (nativeAccount, bool
 		// The probe answers for the profile's own login: credentials that only
 		// this Worker's environment carries are not the profile's and must not
 		// turn its subscription into API access.
-		ambient := func(entry string) bool {
-			name, _, _ := strings.Cut(entry, "=")
-			return slices.Contains([]string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}, name)
-		}
+		ambient := []string{profileEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}
 		// Claude reads ~/.claude.json for the default profile. An override
 		// moves that login metadata into the chosen directory, even if it is
 		// ~/.claude. Preserve an override the user already set for this profile.
-		if err == nil && profile == filepath.Join(home, ".claude") && filepath.Clean(os.Getenv(profileEnv)) != profile {
-			cmd.Env = slices.DeleteFunc(os.Environ(), func(entry string) bool {
-				name, _, _ := strings.Cut(entry, "=")
-				return name == profileEnv || runtime.GOOS == "windows" && strings.EqualFold(name, profileEnv) || ambient(entry)
-			})
-		} else {
-			cmd.Env = append(slices.DeleteFunc(os.Environ(), ambient), profileEnv+"="+profileDir)
+		switch {
+		case active != nil && active.Home != "":
+			cmd.Env = append(withoutUsageEnv(append(ambient, "HOME")...), "HOME="+active.Home)
+		case active == nil && err == nil && profile == filepath.Join(home, ".claude") && filepath.Clean(os.Getenv(profileEnv)) != profile:
+			cmd.Env = withoutUsageEnv(ambient...)
+		default:
+			cmd.Env = append(withoutUsageEnv(ambient...), profileEnv+"="+profileDir)
 		}
 	}
 	var raw usageOutput
@@ -535,9 +717,22 @@ func claudeNativeKey(n nativeAccount, hubPublic string) (ops.UsageAccount, bool)
 // AuthMode other than "subscription", that the profile no longer uses one) during manual or
 // automatic setup for this specific profile. It is never called per turn or hook.
 func CurrentClaudeSubscription(ctx context.Context, profileDir string) (ops.UsageAccount, bool) {
+	return currentClaudeSubscription(ctx, profileDir, nil)
+}
+
+// CurrentSubscription reads this active profile without substituting the
+// Worker's HOME or guessing from competing metadata files on disk.
+func (p ClaudeUsageProfile) CurrentSubscription(ctx context.Context) (ops.UsageAccount, bool) {
+	if p.Ambiguous || !filepath.IsAbs(p.Dir) {
+		return ops.UsageAccount{}, false
+	}
+	return currentClaudeSubscription(ctx, p.Dir, &p)
+}
+
+func currentClaudeSubscription(ctx context.Context, profileDir string, active *ClaudeUsageProfile) (ops.UsageAccount, bool) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	n, ok := readClaudeAuth(ctx, profileDir)
+	n, ok := readClaudeAuth(ctx, profileDir, active)
 	if !ok {
 		return ops.UsageAccount{}, false
 	}

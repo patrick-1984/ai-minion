@@ -1,4 +1,4 @@
 # Artifacts this release builds (CONTRIBUTING.md, "Releases"). Everything else is
 # carried from the previous published release.
-version=v0.35.12
-artifacts=worker-linux,worker-macos,worker-windows,worker-packages,android-apk
+version=v0.35.13
+artifacts=worker-linux,worker-packages

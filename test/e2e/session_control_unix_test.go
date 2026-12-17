@@ -60,7 +60,20 @@ func startControllerWith(t *testing.T, ph *shareHub, ownerID, name, share, pathP
 
 func startControllerUsage(t *testing.T, ph *shareHub, ownerID, name, share, pathPrefix string, accept bool, sessions ...string) *controller {
 	t.Helper()
-	bin := minionBinary(t)
+	var panes []controllerPane
+	for _, s := range sessions {
+		panes = append(panes, controllerPane{s, []string{"cat"}})
+	}
+	return startControllerPanes(t, ph, ownerID, name, share, pathPrefix, minionBinary(t), accept, panes)
+}
+
+type controllerPane struct {
+	name string
+	argv []string
+}
+
+func startControllerPanes(t *testing.T, ph *shareHub, ownerID, name, share, pathPrefix, bin string, accept bool, panes []controllerPane) *controller {
+	t.Helper()
 	state := t.TempDir()
 	st, err := wstore.Open(state)
 	if err != nil {
@@ -83,8 +96,9 @@ func startControllerUsage(t *testing.T, ph *shareHub, ownerID, name, share, path
 		t.Fatal(err)
 	}
 	srv := tmuxtest.New(t)
-	for _, s := range sessions {
-		srv.NewSession(s, "cat")
+	for _, p := range panes {
+		s := p.name
+		srv.NewSession(s, p.argv...)
 		pane, err := srv.Tmux("display-message", "-p", "-t", "="+s+":", "#{pane_id}")
 		if err != nil {
 			t.Fatal(err)

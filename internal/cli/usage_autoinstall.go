@@ -4,11 +4,15 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // usageAutoInstallEvery is how often a running Worker looks again, which also
@@ -26,7 +30,7 @@ const usageAutoInstallPending = 30 * time.Second
 // line and refuses a setup it cannot keep. A profile under managed settings is
 // never touched. The outcome is reported through the harness scan. It reports
 // pending when a profile waits for enrollment or for the usage consent.
-func autoInstallClaudeExporter(ctx context.Context, res *config.Resolver, stateDir string, lookup func(string) (string, bool)) (pending bool) {
+func autoInstallClaudeExporter(ctx context.Context, res *config.Resolver, stateDir string, lookup func(string) (string, bool), active ...agent.ClaudeUsageProfile) (pending bool) {
 	// Fail closed: only a policy that resolved to "auto" allows an edit. An
 	// invalid or unreadable policy does nothing and reports a conflict.
 	if res == nil {
@@ -55,12 +59,31 @@ func autoInstallClaudeExporter(ctx context.Context, res *config.Resolver, stateD
 	if err != nil {
 		return false
 	}
-	for _, dir := range agent.ClaudeProfileDirs() {
-		if _, err := os.Stat(dir); err != nil {
-			continue // no Claude Code profile here
+	activeByDir := make(map[string]agent.ClaudeUsageProfile, len(active))
+	activeDirs := make([]string, 0, len(active))
+	for _, profile := range active {
+		activeByDir[profile.Dir] = profile
+		activeDirs = append(activeDirs, profile.Dir)
+	}
+	for _, dir := range existingUsageDirs(agent.ClaudeProfileDirs(), activeDirs) {
+		if ctx.Err() != nil {
+			return pending
 		}
+		if activeByDir[dir].Ambiguous {
+			continue
+		}
+		discover := agent.CurrentClaudeSubscription
 		integration := claudeUsageIntegration{Version: 1, Binary: binary, StateDir: stateDir, Shell: shell, PowerShell: powerShell}
-		_, err := installClaudeUsage(ctx, dir, integration, agent.CurrentClaudeSubscription)
+		if profile, ok := activeByDir[dir]; ok {
+			discover = func(ctx context.Context, _ string) (ops.UsageAccount, bool) {
+				return profile.CurrentSubscription(ctx)
+			}
+			integration.AutoProfileMode = claudeProfileOverride
+			if profile.Home != "" {
+				integration.AutoProfileMode = claudeProfileHome
+			}
+		}
+		_, err := installClaudeUsage(ctx, dir, integration, discover)
 		switch {
 		case errors.Is(err, errClaudeNotEnrolled), errors.Is(err, errClaudeNotAccepted):
 			pending = true
@@ -74,20 +97,75 @@ func autoInstallClaudeExporter(ctx context.Context, res *config.Resolver, stateD
 	return pending
 }
 
-// runUsageAutoInstall runs the native exporters at the start and then
-// periodically until ctx ends: every 30 seconds while it waits for the
-// enrollment or the usage consent, then every 10 minutes.
-//
-// resolver returns the policy resolver and is called before every pass, so
-// that a change of exporter settings (including "off", to disable the
-// integration) applies without a restart.
-func runUsageAutoInstall(ctx context.Context, resolver func() *config.Resolver, stateDir string, lookup func(string) (string, bool)) {
-	for {
+// Keep the configured profiles first. An absent default profile must not
+// prevent integration into a running session's existing profile.
+func existingUsageDirs(configured, active []string) []string {
+	var dirs []string
+	for _, candidates := range [][]string{configured, active} {
+		for _, dir := range candidates {
+			if !filepath.IsAbs(dir) {
+				continue
+			}
+			dir = filepath.Clean(dir)
+			if slices.Contains(dirs, dir) {
+				continue
+			}
+			if info, err := os.Stat(dir); err == nil && info.IsDir() {
+				dirs = append(dirs, dir)
+			}
+		}
+	}
+	return dirs
+}
+
+type usageProfileLookup func(context.Context) ([]agent.ClaudeUsageProfile, []string)
+
+// Avoid querying tmux for the installer until this enrollment allows
+// profile edits. Both installers independently recheck before writing.
+func exporterProfiles(ctx context.Context, stateDir string, discover usageProfileLookup) ([]agent.ClaudeUsageProfile, []string) {
+	st, err := store.OpenContext(ctx, stateDir)
+	if err != nil {
+		return nil, nil
+	}
+	defer func() { _ = st.Close() }()
+	enrollment, err := st.LoadEnrollment(ctx)
+	if err != nil {
+		return nil, nil
+	}
+	if ok, err := st.UsageRegistration(ctx, enrollment.WorkerID); err != nil || !ok {
+		return nil, nil
+	}
+	if grant, err := st.UsageGrantID(ctx, enrollment.WorkerID); err != nil || grant == "" {
+		return nil, nil
+	}
+	return discover(ctx)
+}
+
+// Check for newly active Linux profiles every 30 seconds. Only repeat
+// the expensive native probes on change, pending acceptance or the normal
+// ten-minute refresh. Never retain a list of profiles across Worker runs.
+func runUsageAutoInstall(ctx context.Context, resolver func() *config.Resolver, stateDir string, lookup func(string) (string, bool), discover usageProfileLookup) {
+	var lastClaude []agent.ClaudeUsageProfile
+	var lastCodex []string
+	var next time.Time
+	for ctx.Err() == nil {
+		var claude []agent.ClaudeUsageProfile
+		var codex []string
+		if discover != nil {
+			claude, codex = exporterProfiles(ctx, stateDir, discover)
+		}
 		wait := usageAutoInstallEvery
-		res := resolver()
-		claudePending := autoInstallClaudeExporter(ctx, res, stateDir, lookup)
-		codexPending := autoInstallCodexExporter(ctx, res, stateDir, lookup)
-		if claudePending || codexPending {
+		if !time.Now().Before(next) || !slices.Equal(lastClaude, claude) || !slices.Equal(lastCodex, codex) {
+			res := resolver()
+			claudePending := autoInstallClaudeExporter(ctx, res, stateDir, lookup, claude...)
+			codexPending := autoInstallCodexExporter(ctx, res, stateDir, lookup, codex...)
+			if claudePending || codexPending {
+				wait = usageAutoInstallPending
+			}
+			lastClaude, lastCodex = claude, codex
+			next = time.Now().Add(wait)
+		}
+		if runtime.GOOS == "linux" {
 			wait = usageAutoInstallPending
 		}
 		select {

@@ -45,6 +45,14 @@ func readProcFile(dir *os.File, name string, limit int64) ([]byte, bool) {
 	return raw, err == nil && int64(len(raw)) <= limit
 }
 
+func procCommandArgs(dir *os.File) []string {
+	raw, ok := readProcFile(dir, "cmdline", 64<<10)
+	if !ok || len(raw) == 0 {
+		return nil
+	}
+	return strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
+}
+
 // Open environment and argv relative to the UID-checked directory so the
 // access evidence cannot mix two processes when a PID is reused.
 func readProcAccess(pid int, claude bool) ([]byte, claudeSrc, bool) {
@@ -66,9 +74,8 @@ func readProcAccess(pid int, claude bool) ([]byte, claudeSrc, bool) {
 // working directory; an inline JSON argument is returned as is (it is only
 // reduced to presence flags by the caller).
 func procClaudeSrc(dir *os.File) (claudeSrc, bool) {
-	raw, ok := readProcFile(dir, "cmdline", 64<<10)
-	args := strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
-	if !ok || agentdetect.ProcessHarness(args) != "claude" {
+	args := procCommandArgs(dir)
+	if agentdetect.ProcessHarness(args) != "claude" {
 		return claudeSrc{}, false
 	}
 	var src claudeSrc

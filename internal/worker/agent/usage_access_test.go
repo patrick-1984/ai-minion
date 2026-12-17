@@ -69,6 +69,34 @@ func TestDetectSessionAccess(t *testing.T) {
 	}
 }
 
+func TestDetectSessionAccessUsesProcessHome(t *testing.T) {
+	home := t.TempDir()
+	for dir, data := range map[string]struct{ file, body string }{
+		".claude": {".credentials.json", `{"claudeAiOauth":{}}`},
+		".codex":  {"auth.json", `{"auth_mode":"chatgpt"}`},
+	} {
+		profile := filepath.Join(home, dir)
+		if err := os.Mkdir(profile, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(profile, data.file), []byte(data.body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fakeEnv(t, t.TempDir(), map[int][]string{1: {"HOME=" + home}, 2: {"HOME=relative"}, 3: {"HOME=" + home, "CODEX_HOME=" + t.TempDir()}})
+	for _, harness := range []string{"claude", "codex"} {
+		if got := detectSessionAccess(harness, 1); got.Mode != "subscription" {
+			t.Errorf("%s did not use process HOME: %+v", harness, got)
+		}
+		if got := detectSessionAccess(harness, 2); got.Mode != "unknown" {
+			t.Errorf("%s used a relative HOME: %+v", harness, got)
+		}
+	}
+	if got := detectSessionAccess("codex", 3); got.Mode != "unknown" {
+		t.Errorf("Codex did not use explicit CODEX_HOME: %+v", got)
+	}
+}
+
 func TestUsageSnapshotReportsAccessWithoutSecrets(t *testing.T) {
 	fakeEnv(t, t.TempDir(), map[int][]string{300: {"ANTHROPIC_API_KEY=sk-ant-VERYSECRET", "ANTHROPIC_BASE_URL=https://gateway.example/v1"}})
 	old := usageDetector

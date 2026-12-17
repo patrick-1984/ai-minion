@@ -190,6 +190,25 @@ func claudeShowsSubscription(raw []byte) bool {
 	return false
 }
 
+func claudeMatchesAutoProfile(mode, profile string, lookup func(string) (string, bool)) bool {
+	if mode == "" {
+		return true
+	}
+	if lookup == nil {
+		return false
+	}
+	override, _ := lookup("CLAUDE_CONFIG_DIR")
+	switch mode {
+	case claudeProfileOverride:
+		return filepath.IsAbs(override) && sameDir(override, profile)
+	case claudeProfileHome:
+		home, _ := lookup("HOME")
+		return override == "" && filepath.IsAbs(home) && sameDir(filepath.Join(home, ".claude"), profile)
+	default:
+		return false
+	}
+}
+
 func recordClaudeUsage(ctx context.Context, m claudeUsageIntegration, mode, session string, access claudeAccessEvidence, raw []byte, at time.Time) {
 	recordClaudeUsageAt(ctx, m, mode, session, access, raw, at)
 }
@@ -250,7 +269,7 @@ func recordBoundClaudeUsage(ctx context.Context, m claudeUsageIntegration, mode,
 	// trace, so without the evidence the session stays unattributed instead of
 	// landing on an old subscription. An account the owner bound explicitly
 	// stays theirs.
-	if access == claudeAccessSubscription && m.Auto && !claudeShowsSubscription(raw) {
+	if access == claudeAccessSubscription && m.Auto && (!claudeShowsSubscription(raw) || !claudeMatchesAutoProfile(m.AutoProfileMode, profile, lookup)) {
 		access = claudeAccessUnverified
 	}
 	if (m.Account != "" || m.Profile != "") && access == claudeAccessSubscription {
