@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.17
+
+- Linux Workers now recognize [Claude Ultra](docs/guides/usage.md#claude-code-limits) when a verified Max 20x account reports different plan names during startup and usage checks. Each profile keeps its own identity and genuine weekly limits.
+- A temporary profile lookup failure now reports unavailable. The detached reader can recheck routine startup bookkeeping without trusting a changed credential file.
+- This release updates Linux archives, Debian packages and RPM packages. The Hub image and other components keep their previous signed builds.
+
 ## v0.35.16
 
 - [Usage](docs/guides/usage.md) now uses compact, full-width tables. Open **Subscription monitors** to start and stop monitoring. **Move to bucket** shows its own choices and row count.
