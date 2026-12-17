@@ -1,0 +1,825 @@
+android:app/main/AppInstallStatusReceiver	receiver exported=false permission=- actions=-
+android:app/main/BootReceiver	receiver exported=false permission=- actions=android.intent.action.BOOT_COMPLETED
+android:app/main/ControllerInstallReceiver	receiver exported=false permission=- actions=-
+android:app/main/ControllerLinkService	service exported=true permission=CONTROLLER_LINK actions=-
+android:app/main/HandsOffActivity	activity exported=false permission=- actions=-
+android:app/main/InstallStatusReceiver	receiver exported=false permission=- actions=-
+android:app/main/LockedBootReceiver	receiver exported=false permission=- actions=android.intent.action.LOCKED_BOOT_COMPLETED
+android:app/main/MainActivity	activity exported=true permission=- actions=android.intent.action.MAIN
+android:app/main/MinionFilesActivity	activity exported=false permission=- actions=-
+android:app/main/PackageReplacedReceiver	receiver exported=false permission=- actions=android.intent.action.MY_PACKAGE_REPLACED
+android:app/main/ScanActivity	activity exported=false permission=- actions=-
+android:app/main/SetupActivity	activity exported=false permission=- actions=-
+android:app/main/StartRetryReceiver	receiver exported=false permission=- actions=-
+android:app/main/WorkerService	service exported=false permission=- actions=-
+android:controller/deviceControl/DeviceControlActivity	activity exported=true permission=CONTROLLER actions=-
+android:controller/deviceControl/ProvenanceProvider	provider exported=true permission=- actions=-
+android:controller/main/AdminReceiver	receiver exported=true permission=BIND_DEVICE_ADMIN actions=android.app.action.DEVICE_ADMIN_ENABLED,android.app.action.PROFILE_PROVISIONING_COMPLETE
+android:controller/main/BootReceiver	receiver exported=false permission=- actions=android.intent.action.BOOT_COMPLETED
+android:controller/main/ControllerService	service exported=true permission=CONTROLLER actions=-
+android:controller/main/InstallResultReceiver	receiver exported=false permission=- actions=-
+android:controller/main/PolicyComplianceActivity	activity exported=true permission=BIND_DEVICE_ADMIN actions=android.app.action.ADMIN_POLICY_COMPLIANCE
+android:controller/main/ProvisioningModeActivity	activity exported=true permission=BIND_DEVICE_ADMIN actions=android.app.action.GET_PROVISIONING_MODE
+android:controller/main/ProvisioningSuccessfulActivity	activity exported=true permission=BIND_DEVICE_ADMIN actions=android.app.action.PROVISIONING_SUCCESSFUL
+android:controller/main/SetupRetryReceiver	receiver exported=false permission=- actions=-
+cli:access_explain	runnable=true hidden=false aliases=[]
+cli:access_matrix	runnable=true hidden=false aliases=[]
+cli:account_prefs	runnable=true hidden=false aliases=[]
+cli:account_prefs_set	runnable=true hidden=false aliases=[]
+cli:act_as_start	runnable=true hidden=false aliases=[]
+cli:act_as_stop	runnable=true hidden=false aliases=[]
+cli:adb	runnable=false hidden=false aliases=[]
+cli:adb input	runnable=true hidden=false aliases=[]
+cli:adb screencap	runnable=true hidden=false aliases=[]
+cli:adb selftest	runnable=true hidden=false aliases=[]
+cli:adb shell	runnable=true hidden=false aliases=[]
+cli:adb status	runnable=true hidden=false aliases=[]
+cli:adb_disable	runnable=true hidden=true aliases=[]
+cli:adb_input	runnable=true hidden=true aliases=[]
+cli:adb_screencap	runnable=true hidden=true aliases=[]
+cli:adb_shell	runnable=true hidden=true aliases=[]
+cli:adb_status	runnable=true hidden=true aliases=[]
+cli:admin_link_consent	runnable=true hidden=false aliases=[]
+cli:answer	runnable=true hidden=false aliases=[]
+cli:apikey_create	runnable=true hidden=false aliases=[]
+cli:apikey_list	runnable=true hidden=false aliases=[]
+cli:apikey_revoke	runnable=true hidden=false aliases=[]
+cli:app_install	runnable=true hidden=false aliases=[]
+cli:app_install_cancel	runnable=true hidden=false aliases=[]
+cli:app_install_status	runnable=true hidden=false aliases=[]
+cli:apps	runnable=false hidden=false aliases=[]
+cli:apps cancel	runnable=true hidden=false aliases=[]
+cli:apps install	runnable=true hidden=false aliases=[]
+cli:apps status	runnable=true hidden=false aliases=[]
+cli:audit_list	runnable=true hidden=false aliases=[]
+cli:claude	runnable=false hidden=false aliases=[]
+cli:claude allow	runnable=true hidden=false aliases=[]
+cli:claude revoke	runnable=true hidden=false aliases=[]
+cli:claude status	runnable=true hidden=false aliases=[]
+cli:control_list	runnable=true hidden=false aliases=[]
+cli:control_set_worker	runnable=true hidden=false aliases=[]
+cli:device	runnable=false hidden=false aliases=[]
+cli:device packages	runnable=false hidden=false aliases=[]
+cli:device packages disable	runnable=true hidden=false aliases=[]
+cli:device packages enable	runnable=true hidden=false aliases=[]
+cli:device packages hide	runnable=true hidden=false aliases=[]
+cli:device packages list	runnable=true hidden=false aliases=[]
+cli:device packages unhide	runnable=true hidden=false aliases=[]
+cli:device power	runnable=true hidden=false aliases=[]
+cli:device_handsoff	runnable=true hidden=false aliases=[]
+cli:device_packages	runnable=true hidden=false aliases=[]
+cli:file_list	runnable=true hidden=true aliases=[]
+cli:file_pull	runnable=true hidden=true aliases=[]
+cli:file_push	runnable=true hidden=true aliases=[]
+cli:file_receipt	runnable=true hidden=true aliases=[]
+cli:file_transfers_list	runnable=true hidden=false aliases=[]
+cli:files	runnable=false hidden=false aliases=[]
+cli:files ls	runnable=true hidden=false aliases=[]
+cli:files pull	runnable=true hidden=false aliases=[]
+cli:files push	runnable=true hidden=false aliases=[]
+cli:grant_history	runnable=true hidden=false aliases=[]
+cli:grant_list	runnable=true hidden=false aliases=[]
+cli:grant_revoke	runnable=true hidden=false aliases=[]
+cli:hub	runnable=false hidden=false aliases=[]
+cli:hub backup	runnable=true hidden=false aliases=[]
+cli:hub identity	runnable=true hidden=false aliases=[]
+cli:hub identity change-passphrase	runnable=true hidden=false aliases=[]
+cli:hub identity reissue	runnable=true hidden=false aliases=[]
+cli:hub identity rotate-master	runnable=true hidden=false aliases=[rotate]
+cli:hub identity set-passphrase	runnable=true hidden=false aliases=[]
+cli:hub identity status	runnable=true hidden=false aliases=[]
+cli:hub restore	runnable=true hidden=false aliases=[]
+cli:hub serve	runnable=true hidden=false aliases=[]
+cli:hub upgrade-helper	runnable=true hidden=true aliases=[]
+cli:hub worker	runnable=false hidden=false aliases=[]
+cli:hub worker approve	runnable=true hidden=false aliases=[]
+cli:hub-updater	runnable=true hidden=false aliases=[]
+cli:hub_diagnostics	runnable=true hidden=false aliases=[]
+cli:hub_identity_status	runnable=true hidden=false aliases=[]
+cli:hub_update	runnable=true hidden=false aliases=[]
+cli:hub_update_check	runnable=true hidden=false aliases=[]
+cli:hub_update_policy	runnable=true hidden=false aliases=[]
+cli:hub_update_refresh	runnable=true hidden=false aliases=[]
+cli:identity_detach	runnable=true hidden=false aliases=[]
+cli:identity_list	runnable=true hidden=false aliases=[]
+cli:invitation_create	runnable=true hidden=false aliases=[]
+cli:invitation_list	runnable=true hidden=false aliases=[]
+cli:invitation_revoke	runnable=true hidden=false aliases=[]
+cli:llm-help	runnable=true hidden=false aliases=[]
+cli:login	runnable=true hidden=false aliases=[]
+cli:logout	runnable=true hidden=false aliases=[]
+cli:master	runnable=false hidden=false aliases=[]
+cli:master claude	runnable=true hidden=false aliases=[]
+cli:master mcp	runnable=true hidden=true aliases=[]
+cli:mcp	runnable=true hidden=false aliases=[]
+cli:oidc_link_policy_list	runnable=true hidden=false aliases=[]
+cli:oidc_link_policy_set	runnable=true hidden=false aliases=[]
+cli:oidc_provider_list	runnable=true hidden=false aliases=[]
+cli:oidc_provider_set	runnable=true hidden=false aliases=[]
+cli:oidc_registration_policy_list	runnable=true hidden=false aliases=[]
+cli:oidc_registration_policy_set	runnable=true hidden=false aliases=[]
+cli:password_change	runnable=true hidden=false aliases=[]
+cli:pipe_read	runnable=true hidden=false aliases=[]
+cli:pipe_send	runnable=true hidden=false aliases=[]
+cli:pipe_wait	runnable=true hidden=false aliases=[]
+cli:registration_request_approve	runnable=true hidden=false aliases=[]
+cli:registration_request_list	runnable=true hidden=false aliases=[]
+cli:registration_request_reject	runnable=true hidden=false aliases=[]
+cli:role_rule_set	runnable=true hidden=false aliases=[]
+cli:send_keys	runnable=true hidden=false aliases=[]
+cli:send_text	runnable=true hidden=false aliases=[]
+cli:session_capture	runnable=true hidden=false aliases=[]
+cli:session_create	runnable=true hidden=false aliases=[]
+cli:session_keep_set	runnable=true hidden=false aliases=[]
+cli:session_snapshot	runnable=true hidden=false aliases=[]
+cli:sessions_list	runnable=true hidden=false aliases=[]
+cli:set_task	runnable=true hidden=false aliases=[]
+cli:settings_list	runnable=true hidden=false aliases=[]
+cli:settings_set	runnable=true hidden=false aliases=[]
+cli:share_get	runnable=true hidden=false aliases=[]
+cli:share_set	runnable=true hidden=false aliases=[]
+cli:trust_list	runnable=true hidden=false aliases=[]
+cli:trust_set	runnable=true hidden=false aliases=[]
+cli:update	runnable=true hidden=false aliases=[]
+cli:usage_account_set	runnable=true hidden=false aliases=[]
+cli:usage_bucket_list	runnable=true hidden=false aliases=[]
+cli:usage_bucket_set	runnable=true hidden=false aliases=[]
+cli:usage_collector_set	runnable=true hidden=false aliases=[]
+cli:usage_list	runnable=true hidden=false aliases=[]
+cli:usage_nomination_list	runnable=true hidden=false aliases=[]
+cli:usage_nomination_set	runnable=true hidden=false aliases=[]
+cli:usage_publication_set	runnable=true hidden=false aliases=[]
+cli:usage_readback	runnable=true hidden=false aliases=[]
+cli:usage_shared_list	runnable=true hidden=false aliases=[]
+cli:user_create	runnable=true hidden=false aliases=[]
+cli:user_deactivate	runnable=true hidden=false aliases=[]
+cli:user_reset_password	runnable=true hidden=false aliases=[]
+cli:user_set_password	runnable=true hidden=false aliases=[]
+cli:user_set_role	runnable=true hidden=false aliases=[]
+cli:users_list	runnable=true hidden=false aliases=[]
+cli:version	runnable=true hidden=false aliases=[]
+cli:worker	runnable=false hidden=false aliases=[]
+cli:worker access	runnable=false hidden=false aliases=[]
+cli:worker access log	runnable=true hidden=false aliases=[]
+cli:worker apk-verify	runnable=true hidden=true aliases=[]
+cli:worker config	runnable=false hidden=false aliases=[]
+cli:worker config set	runnable=true hidden=false aliases=[]
+cli:worker config share	runnable=true hidden=false aliases=[]
+cli:worker config unset	runnable=true hidden=false aliases=[]
+cli:worker config usage	runnable=true hidden=false aliases=[]
+cli:worker config usage integrate	runnable=false hidden=false aliases=[]
+cli:worker config usage integrate _claude-export	runnable=true hidden=true aliases=[]
+cli:worker config usage integrate _codex-export	runnable=true hidden=true aliases=[]
+cli:worker config usage integrate claude	runnable=true hidden=false aliases=[]
+cli:worker config usage prepare-enrollment	runnable=true hidden=true aliases=[]
+cli:worker config usage record	runnable=true hidden=false aliases=[]
+cli:worker discover	runnable=true hidden=false aliases=[]
+cli:worker down	runnable=true hidden=false aliases=[]
+cli:worker files-probe	runnable=true hidden=true aliases=[]
+cli:worker install-login	runnable=true hidden=true aliases=[]
+cli:worker launch	runnable=true hidden=true aliases=[]
+cli:worker pause	runnable=true hidden=false aliases=[]
+cli:worker pause-work	runnable=true hidden=false aliases=[]
+cli:worker pre-start-owner	runnable=true hidden=true aliases=[]
+cli:worker reconnect	runnable=true hidden=false aliases=[]
+cli:worker reset	runnable=true hidden=false aliases=[]
+cli:worker resume	runnable=true hidden=false aliases=[]
+cli:worker resume-work	runnable=true hidden=false aliases=[]
+cli:worker run	runnable=true hidden=false aliases=[]
+cli:worker service-run	runnable=true hidden=true aliases=[]
+cli:worker setup	runnable=true hidden=false aliases=[]
+cli:worker start	runnable=true hidden=false aliases=[]
+cli:worker status	runnable=true hidden=false aliases=[]
+cli:worker up	runnable=true hidden=false aliases=[]
+cli:worker verify-hub	runnable=true hidden=false aliases=[]
+cli:worker_access_get	runnable=true hidden=false aliases=[]
+cli:worker_app_update_set	runnable=true hidden=false aliases=[]
+cli:worker_approve	runnable=true hidden=false aliases=[]
+cli:worker_debug	runnable=true hidden=false aliases=[]
+cli:worker_diag_status	runnable=true hidden=false aliases=[]
+cli:worker_enrollment_reissue	runnable=true hidden=false aliases=[]
+cli:worker_hidden_sessions_set	runnable=true hidden=false aliases=[]
+cli:worker_logs	runnable=true hidden=false aliases=[]
+cli:worker_pause_state	runnable=true hidden=false aliases=[]
+cli:worker_reassign	runnable=true hidden=false aliases=[]
+cli:worker_remove	runnable=true hidden=false aliases=[]
+cli:worker_rename	runnable=true hidden=false aliases=[]
+cli:worker_restrict	runnable=true hidden=false aliases=[]
+cli:worker_resume_work	runnable=true hidden=false aliases=[]
+cli:worker_retire	runnable=true hidden=false aliases=[]
+cli:worker_rights_get	runnable=true hidden=false aliases=[]
+cli:worker_unattended	runnable=true hidden=false aliases=[]
+cli:worker_unattended_panel	runnable=true hidden=false aliases=[]
+cli:worker_unattended_set	runnable=true hidden=false aliases=[]
+cli:worker_update	runnable=true hidden=false aliases=[]
+cli:worker_update_status	runnable=true hidden=false aliases=[]
+cli:worker_usage	runnable=true hidden=false aliases=[]
+cli:workers_list	runnable=true hidden=false aliases=[]
+desktop:claude_idle	order=8
+desktop:connector	order=4
+desktop:core	order=2
+desktop:hubpipe	order=7
+desktop:lifecycle	order=1
+desktop:localapi	order=5
+desktop:log_sinks	order=3
+desktop:opserver	order=6
+feature:android.controller.v1	internal/proto/controller.go FeatureAndroidControllerV1
+feature:android.managed_update.idle.v1	internal/proto/managed_update.go FeatureManagedUpdateIdleV1
+feature:android.status.v1	internal/proto/diag.go FeatureAndroidStatusV1
+feature:answer.reviewed	internal/proto/features.go FeatureAnswerReviewed
+feature:app.install.cancel.forward	internal/proto/features.go FeatureAppInstallCancelForward
+feature:app.install.forward	internal/proto/features.go FeatureAppInstallForward
+feature:app.install.jobs.v1	internal/proto/features.go FeatureAppInstallJobsV1
+feature:app.install.v1	internal/proto/features.go FeatureAppInstallV1
+feature:call.sign	internal/proto/features.go FeatureCallSign
+feature:diag.read.v1	internal/proto/diag.go FeatureDiagReadV1
+feature:diag.report.v1	internal/proto/diag.go FeatureDiagReportV1
+feature:enroll.code	internal/proto/features.go FeatureEnrollCode
+feature:files.v1	internal/proto/features.go FeatureFilesV1
+feature:files.worker_scope.v1	internal/proto/features.go FeatureFilesWorkerScopeV1
+feature:hub.policy.v1	internal/proto/features.go FeatureHubPolicyV1
+feature:master.session.v1	internal/proto/features.go FeatureMasterSessionV1
+feature:pipe.causal	internal/proto/features.go FeaturePipeCausal
+feature:policy.map	internal/proto/features.go FeaturePolicyMap
+feature:register	internal/proto/features.go FeatureRegister
+feature:register.check	internal/proto/features.go FeatureRegisterCheck
+feature:register.page_choice	internal/proto/features.go FeatureRegisterPageChoice
+feature:self.update	internal/proto/features.go FeatureSelfUpdate
+feature:self.update.component.v1	internal/proto/features.go FeatureSelfUpdateComponent
+feature:send_text.agent_only	internal/proto/features.go FeatureSendTextAgentOnly
+feature:send_text.shell	internal/proto/features.go FeatureSendTextShell
+feature:send_text.submit	internal/proto/features.go FeatureSendTextSubmit
+feature:session.forward	internal/proto/features.go FeatureSessionForward
+feature:session.instance.v1	internal/proto/features.go FeatureSessionInstanceV1
+feature:session.instance_id.list.v1	internal/proto/features.go FeatureSessionInstanceIDListV1
+feature:session.keep.v1	internal/proto/features.go FeatureSessionKeepV1
+feature:text.verbatim	internal/proto/features.go FeatureTextVerbatim
+feature:usage.restricted.v1	internal/proto/diag.go FeatureUsageRestrictedV1
+feature:usage_readback_v1	internal/proto/features.go FeatureUsageReadbackV1
+feature:worker.retire.v1	internal/proto/features.go FeatureWorkerRetireV1
+frame:error	internal/proto/types.go TypeError
+frame:event	internal/proto/types.go TypeEvent
+frame:events.snapshot	internal/proto/types.go TypeEventsSnap
+frame:hello	internal/proto/types.go TypeHello
+frame:hub.policy	internal/proto/types.go TypeHubPolicyApply
+frame:invite.secret	internal/proto/types.go TypeInviteSecret
+frame:master.open	internal/proto/master.go TypeMasterOpen
+frame:master.report	internal/proto/master.go TypeMasterReport
+frame:master.state	internal/proto/master.go TypeMasterState
+frame:not_enrolled	internal/proto/types.go TypeNotEnrolled
+frame:op.progress	internal/proto/types.go TypeOpProgress
+frame:op.request	internal/proto/types.go TypeOpRequest
+frame:op.result	internal/proto/types.go TypeOpResult
+frame:pake.confirm	internal/proto/types.go TypePakeConfirm
+frame:pake.msg	internal/proto/types.go TypePakeMsg
+frame:ping	internal/proto/types.go TypePing
+frame:policy.ack	internal/proto/policy.go TypePolicyAck
+frame:policy.map	internal/proto/policy.go TypePolicyMap
+frame:pong	internal/proto/types.go TypePong
+frame:readback.apply	internal/proto/types.go TypeReadbackApply
+frame:register.choose	internal/proto/types.go TypeRegisterChoose
+frame:register.pending	internal/proto/types.go TypeRegisterPending
+frame:revoke	internal/proto/types.go TypeRevoke
+frame:share.probe	internal/proto/types.go TypeShareProbe
+frame:sig	internal/proto/types.go TypeSig
+frame:turn	internal/proto/types.go TypeTurn
+frame:turn.ack	internal/proto/types.go TypeTurnAck
+frame:turns.open	internal/proto/types.go TypeTurnsOpen
+frame:welcome	internal/proto/types.go TypeWelcome
+http:/api/v1/	internal/hub/api/router.go
+http:/api/v1/events	internal/hub/server/mod_events.go
+http:/api/v1/ops	internal/hub/server/mod_catalog.go
+http:/api/v1/ops/{name}	internal/hub/api/router.go
+http:/api/v1/sessions	internal/hub/server/mod_events.go
+http:/files/v1/transfers/	internal/hub/server/mod_files.go
+http:GET /account/password	internal/hub/web/web.go
+http:GET /api/v1/audit	internal/hub/server/mod_api.go OpAuditList
+http:GET /api/v1/worker/connect	internal/hub/server/mod_workers.go
+http:GET /auth/oidc/callback	internal/hub/auth/oidc/login.go
+http:GET /auth/oidc/{provider}/login	internal/hub/auth/oidc/login.go
+http:GET /healthz	internal/hub/server/health.go
+http:GET /login	internal/hub/web/web.go
+http:GET /readyz	internal/hub/server/health.go
+http:GET /v1/identity/status	internal/hub/adminsock/server.go
+http:GET /{$}	internal/hub/web/web.go
+http:HEAD /healthz	internal/hub/server/health.go
+http:HEAD /readyz	internal/hub/server/health.go
+http:POST /api/v1/auth/cli/poll	internal/hub/api/h_auth_cli.go
+http:POST /api/v1/auth/cli/start	internal/hub/api/h_auth_cli.go
+http:POST /auth/login	internal/hub/auth/local/login.go
+http:POST /auth/logout	internal/hub/auth/local/login.go
+http:POST /auth/reauth	internal/hub/auth/local/login.go
+http:POST /auth/reauth/oidc	internal/hub/auth/oidc/login.go
+http:POST /v1/identity/change-passphrase	internal/hub/adminsock/server.go
+http:POST /v1/identity/reissue	internal/hub/adminsock/server.go
+http:POST /v1/identity/rotate-master	internal/hub/adminsock/server.go
+http:POST /v1/identity/set-passphrase	internal/hub/adminsock/server.go
+hub:accounts	order=17
+hub:actas	order=18
+hub:adminops	order=22
+hub:api	order=15
+hub:apikey	order=19
+hub:app-update	order=31
+hub:app_jobs	order=34
+hub:audit	order=6
+hub:auth	order=10
+hub:auth_cli	order=25
+hub:authz	order=5
+hub:bound_master	order=36
+hub:catalog	order=16
+hub:core	order=1
+hub:diagnostics	order=26
+hub:events	order=35
+hub:files	order=38
+hub:grant_bind	order=39
+hub:grant_history	order=32
+hub:grants	order=28
+hub:hub_identity	order=23
+hub:hubid	order=9
+hub:invitations	order=20
+hub:logging	order=8
+hub:minion_control	order=24
+hub:obs	order=2
+hub:oidc	order=12
+hub:oidc-refresh	order=13
+hub:pipe	order=43
+hub:registration	order=41
+hub:request_log	order=4
+hub:route	order=29
+hub:self-update	order=27
+hub:session_purge	order=40
+hub:settings	order=7
+hub:share	order=37
+hub:store	order=3
+hub:updates	order=14
+hub:usage	order=42
+hub:web	order=44
+hub:worker_diag	order=33
+hub:worker_kinds	order=21
+hub:workers	order=11
+hub:workers_remove	order=30
+internal:app_job_v1	internal/proto/app_job.go OpAppJobV1
+internal:diag_report_v1	internal/proto/diag.go OpDiagReportV1
+internal:local_audit_v1	internal/proto/local_audit.go OpLocalAuditV1
+internal:master_call_v1	internal/proto/master.go OpMasterCallV1
+local:claude_attach	internal/worker/agent/claude_endpoint.go OpLocalAttach
+local:worker_access	internal/worker/agent/access_view.go OpLocalAccess
+local:worker_app_files_local	internal/worker/agent/local_app_install.go OpLocalAppFiles
+local:worker_app_install_local	internal/worker/agent/local_app_install.go OpLocalAppInstall
+local:worker_pause	internal/worker/agent/pause.go OpLocalPause
+local:worker_pause_work	internal/worker/agent/pause_work.go OpLocalPauseWork
+local:worker_reconnect	internal/worker/agent/mod_localapi.go OpLocalReconnect
+local:worker_register_choose	internal/worker/agent/mod_localapi.go OpLocalRegisterChoose
+local:worker_status	internal/worker/agent/status_local.go OpLocalStatus
+local:worker_stop	internal/worker/agent/status_local.go OpLocalStop
+local:worker_verify_hub	internal/worker/agent/hubexpect.go OpLocalVerifyHub
+migration:hub/0001_audit	internal/hub/store/migrations/0001_audit.sql
+migration:hub/0002_settings	internal/hub/store/migrations/0002_settings.sql
+migration:hub/0003_users_sessions	internal/hub/store/migrations/0003_users_sessions.sql
+migration:hub/0004_workers	internal/hub/store/migrations/0004_workers.sql
+migration:hub/0005_invitations	internal/hub/store/migrations/0005_invitations.sql
+migration:hub/0006_pairings	internal/hub/store/migrations/0006_pairings.sql
+migration:hub/0007_api_keys	internal/hub/store/migrations/0007_api_keys.sql
+migration:hub/0008_oidc	internal/hub/store/migrations/0008_oidc.sql
+migration:hub/0009_trust_kinds	internal/hub/store/migrations/0009_trust_kinds.sql
+migration:hub/0010_pipe	internal/hub/store/migrations/0010_pipe.sql
+migration:hub/0011_key_transitions	internal/hub/store/migrations/0011_key_transitions.sql
+migration:hub/0012_act_as	internal/hub/store/migrations/0012_act_as.sql
+migration:hub/0013_account_linking	internal/hub/store/migrations/0013_account_linking.sql
+migration:hub/0014_api_key_last_used	internal/hub/store/migrations/0014_api_key_last_used.sql
+migration:hub/0015_pipe_commit_pos	internal/hub/store/migrations/0015_pipe_commit_pos.sql
+migration:hub/0016_pipe_turn_quota	internal/hub/store/migrations/0016_pipe_turn_quota.sql
+migration:hub/0017_worker_share	internal/hub/store/migrations/0017_worker_share.sql
+migration:hub/0018_worker_share_pending	internal/hub/store/migrations/0018_worker_share_pending.sql
+migration:hub/0019_effective_grants	internal/hub/store/migrations/0019_effective_grants.sql
+migration:hub/0020_worker_approval	internal/hub/store/migrations/0020_worker_approval.sql
+migration:hub/0021_hub_identity_v2	internal/hub/store/migrations/0021_hub_identity_v2.sql
+migration:hub/0022_session_auth	internal/hub/store/migrations/0022_session_auth.sql
+migration:hub/0023_pairing_resume	internal/hub/store/migrations/0023_pairing_resume.sql
+migration:hub/0024_session_control	internal/hub/store/migrations/0024_session_control.sql
+migration:hub/0025_minion_control	internal/hub/store/migrations/0025_minion_control.sql
+migration:hub/0026_user_prefs	internal/hub/store/migrations/0026_user_prefs.sql
+migration:hub/0027_worker_hub_check	internal/hub/store/migrations/0027_worker_hub_check.sql
+migration:hub/0028_usage	internal/hub/store/migrations/0028_usage.sql
+migration:hub/0029_bound_master	internal/hub/store/migrations/0029_bound_master.sql
+migration:hub/0030_usage_nominations	internal/hub/store/migrations/0030_usage_nominations.sql
+migration:hub/0031_user_prefs_harnesses	internal/hub/store/migrations/0031_user_prefs_harnesses.sql
+migration:hub/0032_session_grant	internal/hub/store/migrations/0032_session_grant.sql
+migration:hub/0033_audit_attribution	internal/hub/store/migrations/0033_audit_attribution.sql
+migration:hub/0034_grant_audit	internal/hub/store/migrations/0034_grant_audit.sql
+migration:hub/0035_op_requests	internal/hub/store/migrations/0035_op_requests.sql
+migration:hub/0036_audit_export	internal/hub/store/migrations/0036_audit_export.sql
+migration:hub/0037_invitation_worker_name	internal/hub/store/migrations/0037_invitation_worker_name.sql
+migration:hub/0038_worker_hidden_sessions	internal/hub/store/migrations/0038_worker_hidden_sessions.sql
+migration:hub/0039_session_codes	internal/hub/store/migrations/0039_session_codes.sql
+migration:hub/0040_grant_command_shell	internal/hub/store/migrations/0040_grant_command_shell.sql
+migration:hub/0041_session_instance	internal/hub/store/migrations/0041_session_instance.sql
+migration:hub/0042_worker_app_update	internal/hub/store/migrations/0042_worker_app_update.sql
+migration:hub/0043_file_transfer	internal/hub/store/migrations/0043_file_transfer.sql
+migration:hub/0044_apps_install	internal/hub/store/migrations/0044_apps_install.sql
+migration:hub/0045_grant_source_scope	internal/hub/store/migrations/0045_grant_source_scope.sql
+migration:hub/0046_invitation_codes	internal/hub/store/migrations/0046_invitation_codes.sql
+migration:hub/0047_registration	internal/hub/store/migrations/0047_registration.sql
+migration:hub/0048_api_key_origin	internal/hub/store/migrations/0048_api_key_origin.sql
+migration:hub/0049_retire_pairing	internal/hub/store/migrations/0049_retire_pairing.sql
+migration:hub/0050_worker_last_seen	internal/hub/store/migrations/0050_worker_last_seen.sql
+migration:hub/0051_policy_revision	internal/hub/store/migrations/0051_policy_revision.sql
+migration:hub/0052_usage_bucket_visibility	internal/hub/store/migrations/0052_usage_bucket_visibility.sql
+migration:hub/0053_access_unify	internal/hub/store/migrations/0053_access_unify.sql
+migration:hub/0054_access_removal	internal/hub/store/migrations/0054_access_removal.sql
+migration:hub/0055_worker_diag	internal/hub/store/migrations/0055_worker_diag.sql
+migration:hub/0056_worker_unattended	internal/hub/store/migrations/0056_worker_unattended.sql
+migration:hub/0057_app_install_jobs	internal/hub/store/migrations/0057_app_install_jobs.sql
+migration:hub/0058_worker_policy_delivery	internal/hub/store/migrations/0058_worker_policy_delivery.sql
+migration:hub/0059_worker_app_update_manual	internal/hub/store/migrations/0059_worker_app_update_manual.sql
+migration:hub/0060_worker_diag_earlier	internal/hub/store/migrations/0060_worker_diag_earlier.sql
+migration:hub/0061_android_controllers	internal/hub/store/migrations/0061_android_controllers.sql
+migration:hub/0062_android_update_attempt	internal/hub/store/migrations/0062_android_update_attempt.sql
+migration:hub/0063_app_install_controller	internal/hub/store/migrations/0063_app_install_controller.sql
+migration:hub/0064_managed_worker_updates	internal/hub/store/migrations/0064_managed_worker_updates.sql
+migration:hub/0065_android_recovery_submission	internal/hub/store/migrations/0065_android_recovery_submission.sql
+migration:worker/0001_session_counter	internal/worker/store/migrations/0001_session_counter.sql
+migration:worker/0002_share_selection	internal/worker/store/migrations/0002_share_selection.sql
+migration:worker/0003_results_audit	internal/worker/store/migrations/0003_results_audit.sql
+migration:worker/0004_pipe	internal/worker/store/migrations/0004_pipe.sql
+migration:worker/0005_enrollment	internal/worker/store/migrations/0005_enrollment.sql
+migration:worker/0006_pipe_outbox_message	internal/worker/store/migrations/0006_pipe_outbox_message.sql
+migration:worker/0007_share_revision	internal/worker/store/migrations/0007_share_revision.sql
+migration:worker/0008_audit_origin	internal/worker/store/migrations/0008_audit_origin.sql
+migration:worker/0009_cert_ratchet	internal/worker/store/migrations/0009_cert_ratchet.sql
+migration:worker/0010_hub_check	internal/worker/store/migrations/0010_hub_check.sql
+migration:worker/0011_hub_check_lineage	internal/worker/store/migrations/0011_hub_check_lineage.sql
+migration:worker/0012_usage_registration	internal/worker/store/migrations/0012_usage_registration.sql
+migration:worker/0013_harness_events	internal/worker/store/migrations/0013_harness_events.sql
+migration:worker/0014_harness_titles	internal/worker/store/migrations/0014_harness_titles.sql
+migration:worker/0015_enroll_resume	internal/worker/store/migrations/0015_enroll_resume.sql
+migration:worker/0016_register_resume	internal/worker/store/migrations/0016_register_resume.sql
+migration:worker/0017_policy_log	internal/worker/store/migrations/0017_policy_log.sql
+migration:worker/0018_usage_intent_registration	internal/worker/store/migrations/0018_usage_intent_registration.sql
+migration:worker/0019_usage_intent_registration_end	internal/worker/store/migrations/0019_usage_intent_registration_end.sql
+migration:worker/0020_usage_baseline	internal/worker/store/migrations/0020_usage_baseline.sql
+op:access_explain	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AccessExplainArgs -> ops.AccessExplainResult
+op:access_matrix	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AccessMatrixArgs -> ops.AccessMatrixResult
+op:account_prefs	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AccountPrefsArgs -> ops.AccountPrefsResult
+op:account_prefs_set	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AccountPrefsSetArgs -> ops.WriteResult
+op:act_as_start	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.ActAsStartArgs -> ops.WriteResult
+op:act_as_stop	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.ActAsStopArgs -> ops.WriteResult
+op:adb_disable	worker POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=true defaultMCP=false desktopMCP=false ops.AdbDisableArgs -> ops.AdbDisableResult
+op:adb_input	worker POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=true defaultMCP=false desktopMCP=false ops.AdbInputArgs -> ops.AdbRunResult
+op:adb_screencap	worker POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=true defaultMCP=false desktopMCP=false ops.AdbScreencapArgs -> ops.AdbRunResult
+op:adb_shell	worker POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=true defaultMCP=false desktopMCP=false ops.AdbShellArgs -> ops.AdbRunResult
+op:adb_status	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=true defaultMCP=false desktopMCP=false ops.AdbStatusArgs -> ops.AdbStatusResult
+op:admin_link_consent	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AdminLinkConsentArgs -> ops.WriteResult
+op:answer	worker POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.AnswerArgs -> ops.WriteResult
+op:apikey_create	hub POST,GET actions=operate write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.APIKeyCreateArgs -> ops.APIKeyCreateResult
+op:apikey_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.APIKeyListArgs -> ops.APIKeyListResult
+op:apikey_revoke	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.APIKeyRevokeArgs -> ops.WriteResult
+op:app_install	worker POST actions=app_install write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.AppInstallArgs -> ops.AppInstallResult
+op:app_install_cancel	worker POST actions=app_install write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.AppInstallCancelArgs -> ops.AppInstallResult
+op:app_install_status	worker POST,GET actions=app_install write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.AppInstallStatusArgs -> ops.AppInstallStatus
+op:audit_list	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AuditListArgs -> ops.AuditListResult
+op:control_list	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.ControlListArgs -> ops.ControlListResult
+op:control_set_worker	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.ControlSetWorkerArgs -> ops.WriteResult
+op:device_handsoff	worker POST actions=app_install write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.DeviceHandsoffArgs -> ops.DeviceHandsoffResult
+op:device_packages	worker POST actions=app_install write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.DevicePackagesArgs -> ops.DevicePackagesResult
+op:file_list	worker POST,GET actions=file_read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.FileListArgs -> ops.FileListResult
+op:file_pull	worker POST actions=file_read write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.FilePullArgs -> ops.FileTransferResult
+op:file_push	worker POST actions=file_write write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.FilePushArgs -> ops.FileTransferResult
+op:file_receipt	hub POST actions=file_read|file_write write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.FileReceiptArgs -> ops.FileReceiptResult
+op:file_transfers_list	hub POST,GET actions=file_read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.FileTransfersListArgs -> ops.FileTransfersListResult
+op:grant_approve	hub POST actions=manage write=false mutates=true sessionOnly=true stream=false unreleased=false defaultMCP=false desktopMCP=false ops.GrantApproveArgs -> ops.GrantSetResult
+op:grant_bind	hub POST actions=operate write=false mutates=true sessionOnly=true stream=false unreleased=false defaultMCP=false desktopMCP=false ops.GrantBindArgs -> ops.GrantSetResult
+op:grant_history	hub POST,GET actions=operate write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.GrantHistoryArgs -> ops.GrantHistoryResult
+op:grant_list	hub POST,GET actions=operate write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.GrantListArgs -> ops.GrantListResult
+op:grant_revoke	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.GrantRevokeArgs -> ops.WriteResult
+op:grant_set	hub POST actions=operate write=false mutates=true sessionOnly=true stream=false unreleased=false defaultMCP=false desktopMCP=false ops.GrantSetArgs -> ops.GrantSetResult
+op:hub_diagnostics	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.HubDiagnosticsArgs -> ops.HubDiagnosticsResult
+op:hub_identity_change_passphrase	hub POST actions=manage write=false mutates=true sessionOnly=true stream=false unreleased=false defaultMCP=false desktopMCP=false ops.HubIdentityChangePassphraseArgs -> ops.HubIdentityResult
+op:hub_identity_reissue	hub POST actions=manage write=false mutates=true sessionOnly=true stream=false unreleased=false defaultMCP=false desktopMCP=false ops.HubIdentityReissueArgs -> ops.HubIdentityResult
+op:hub_identity_rotate	hub POST actions=manage write=false mutates=true sessionOnly=true stream=false unreleased=false defaultMCP=false desktopMCP=false ops.HubIdentityRotateArgs -> ops.HubIdentityResult
+op:hub_identity_set_passphrase	hub POST actions=manage write=false mutates=true sessionOnly=true stream=false unreleased=false defaultMCP=false desktopMCP=false ops.HubIdentitySetPassphraseArgs -> ops.HubIdentityResult
+op:hub_identity_status	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.HubIdentityStatusArgs -> ops.HubIdentityStatusResult
+op:hub_update	hub POST actions=manage write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.HubUpdateArgs -> ops.HubUpdateResult
+op:hub_update_check	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.HubUpdateCheckArgs -> ops.HubUpdateCheckResult
+op:hub_update_policy	hub POST actions=manage write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.HubUpdatePolicyArgs -> ops.HubUpdateCheckResult
+op:hub_update_refresh	hub POST actions=manage write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.HubUpdateRefreshArgs -> ops.HubUpdateCheckResult
+op:identity_detach	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.IdentityDetachArgs -> ops.WriteResult
+op:identity_list	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.IdentityListArgs -> ops.IdentityListResult
+op:invitation_create	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.InvitationCodeCreateArgs -> ops.InvitationCodeCreateResult
+op:invitation_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.InvitationCodeListArgs -> ops.InvitationCodeListResult
+op:invitation_reveal	hub POST actions=operate write=false mutates=true sessionOnly=true stream=false unreleased=false defaultMCP=false desktopMCP=false ops.InvitationRevealArgs -> ops.InvitationRevealResult
+op:invitation_revoke	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.InvitationCodeRevokeArgs -> ops.WriteResult
+op:oidc_link_policy_list	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.OIDCLinkPolicyListArgs -> ops.OIDCLinkPolicyListResult
+op:oidc_link_policy_set	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.OIDCLinkPolicySetArgs -> ops.WriteResult
+op:oidc_provider_list	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.OIDCProviderListArgs -> ops.OIDCProviderListResult
+op:oidc_provider_set	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.OIDCProviderSetArgs -> ops.WriteResult
+op:oidc_registration_policy_list	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.OIDCRegistrationPolicyListArgs -> ops.OIDCRegistrationPolicyListResult
+op:oidc_registration_policy_set	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.OIDCRegistrationPolicySetArgs -> ops.WriteResult
+op:password_change	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.PasswordChangeArgs -> ops.WriteResult
+op:pipe_read	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.PipeReadArgs -> ops.PipeReadResult
+op:pipe_send	worker POST actions=message|operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.PipeSendArgs -> ops.WriteResult
+op:pipe_wait	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=true unreleased=false defaultMCP=true desktopMCP=false ops.PipeWaitArgs -> ops.PipeTurn
+op:registration_request_approve	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.RegistrationRequestApproveArgs -> ops.RegistrationRequestApproveResult
+op:registration_request_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.RegistrationRequestListArgs -> ops.RegistrationRequestListResult
+op:registration_request_reject	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.RegistrationRequestRejectArgs -> ops.WriteResult
+op:role_rule_set	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.RoleRuleSetArgs -> ops.WriteResult
+op:send_keys	worker POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.SendKeysArgs -> ops.WriteResult
+op:send_text	worker POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.SendTextArgs -> ops.WriteResult
+op:session_capture	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.SessionCaptureArgs -> ops.SessionCaptureResult
+op:session_create	worker POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.SessionCreateArgs -> ops.WriteResult
+op:session_keep_set	worker POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.SessionKeepSetArgs -> ops.WriteResult
+op:session_snapshot	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.SessionSnapshotArgs -> ops.SessionSnapshotResult
+op:sessions_list	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.SessionsListArgs -> ops.SessionsListResult
+op:set_task	worker POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.SetTaskArgs -> ops.WriteResult
+op:settings_list	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.SettingsListArgs -> ops.SettingsListResult
+op:settings_set	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.SettingsSetArgs -> ops.WriteResult
+op:share_get	worker POST,GET actions=operate write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.ShareGetArgs -> ops.ShareResult
+op:share_set	worker POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.ShareSetArgs -> ops.ShareResult
+op:trust_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.TrustListArgs -> ops.TrustListResult
+op:trust_set	hub POST actions=read write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.TrustSetArgs -> ops.WriteResult
+op:usage_account_set	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageAccountSetArgs -> ops.UsageAccountSetArgs
+op:usage_bucket_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageBucketListArgs -> ops.UsageBucketListResult
+op:usage_bucket_set	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageBucketSetArgs -> ops.UsageBucketSetResult
+op:usage_collector_set	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageCollectorSetArgs -> ops.UsageCollector
+op:usage_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageListArgs -> ops.UsageListResult
+op:usage_nomination_list	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageNominationListArgs -> ops.UsageNominationListResult
+op:usage_nomination_set	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageNominationSetArgs -> ops.UsageNominationSetResult
+op:usage_publication_set	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsagePublicationSetArgs -> ops.UsagePublicationSetArgs
+op:usage_readback	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageReadbackArgs -> ops.UsageMeters
+op:usage_shared_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsageSharedListArgs -> ops.UsageSharedListResult
+op:user_create	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UserCreateArgs -> ops.WriteResult
+op:user_deactivate	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UserDeactivateArgs -> ops.WriteResult
+op:user_reset_password	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UserResetPasswordArgs -> ops.WriteResult
+op:user_set_password	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UserSetPasswordArgs -> ops.WriteResult
+op:user_set_role	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UserSetRoleArgs -> ops.WriteResult
+op:users_list	hub POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.UsersListArgs -> ops.UsersListResult
+op:worker_access_get	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerAccessGetArgs -> ops.WorkerAccessGetResult
+op:worker_app_update_set	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerAppUpdateSetArgs -> ops.WriteResult
+op:worker_approve	hub POST actions=manage|operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerApproveArgs -> ops.WriteResult
+op:worker_debug	worker POST actions=manage|operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerDebugArgs -> ops.WorkerDebugState
+op:worker_diag_status	hub POST,GET actions=manage|operate write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerDiagStatusArgs -> ops.WorkerDiagStatusResult
+op:worker_enrollment_reissue	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerEnrollmentReissueArgs -> ops.InvitationCodeCreateResult
+op:worker_hidden_sessions_set	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerHiddenSessionsSetArgs -> ops.WriteResult
+op:worker_logs	worker POST actions=manage|operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerLogsArgs -> ops.WorkerLogsResult
+op:worker_pause_state	worker POST,GET actions=manage|operate write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerPauseStateArgs -> ops.WorkPauseState
+op:worker_reassign	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerReassignArgs -> ops.WriteResult
+op:worker_remove	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerRemoveArgs -> ops.WriteResult
+op:worker_rename	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerRenameArgs -> ops.WriteResult
+op:worker_restrict	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerRestrictArgs -> ops.WriteResult
+op:worker_resume_work	worker POST actions=manage|operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerResumeWorkArgs -> ops.WorkPauseState
+op:worker_retire	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerRetireArgs -> ops.WriteResult
+op:worker_rights_get	hub POST,GET actions=app_install|file_read|file_write|operate|read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerRightsGetArgs -> ops.WorkerRightsGetResult
+op:worker_unattended	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerUnattendedArgs -> ops.WorkerUnattendedResult
+op:worker_unattended_panel	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerUnattendedArgs -> ops.WorkerUnattendedResult
+op:worker_unattended_set	hub POST actions=manage write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerUnattendedSetArgs -> ops.WriteResult
+op:worker_update	worker POST actions=manage write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerUpdateArgs -> ops.WorkerUpdateResult
+op:worker_update_status	worker POST,GET actions=manage write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerUpdateStatusArgs -> ops.WorkerUpdateStatus
+op:worker_usage	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerUsageArgs -> ops.UsageReport
+op:workers_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.WorkersListArgs -> ops.WorkersListResult
+prestart:enroll_invite	order=1
+setting:access_conversion	hub secret=false supervisor=false flag=false
+setting:admin_password	hub secret=true supervisor=false flag=false
+setting:admin_username	hub secret=false supervisor=false flag=false
+setting:allow_debug_remote	worker secret=false supervisor=false flag=true
+setting:allow_new_sessions	worker secret=false supervisor=false flag=true
+setting:call_api_key_file	worker secret=false supervisor=false flag=true
+setting:channel	worker secret=false supervisor=false flag=true
+setting:compliance_monitoring	hub secret=false supervisor=false flag=false
+setting:data_dir	any secret=false supervisor=false flag=true
+setting:debug	worker secret=false supervisor=false flag=true
+setting:file_transfer	worker secret=false supervisor=false flag=true
+setting:file_transfer_allow_home	worker secret=false supervisor=false flag=true
+setting:file_transfer_policy	hub secret=false supervisor=false flag=false
+setting:file_transfer_protected	worker secret=false supervisor=false flag=true
+setting:file_transfer_retention_days	hub secret=false supervisor=false flag=false
+setting:hidden_sessions	hub secret=false supervisor=false flag=false
+setting:hub_ca_file	worker secret=false supervisor=false flag=true
+setting:hub_fingerprint	worker secret=false supervisor=false flag=true
+setting:hub_insecure	worker secret=false supervisor=false flag=true
+setting:infra_default_owner	hub secret=false supervisor=false flag=false
+setting:infra_invite_key_days	hub secret=false supervisor=false flag=false
+setting:invite_key	worker secret=true supervisor=false flag=true
+setting:listen	hub secret=false supervisor=false flag=false
+setting:log_format	any secret=false supervisor=false flag=true
+setting:log_level	any secret=false supervisor=false flag=true
+setting:managed_host	worker secret=false supervisor=true flag=true
+setting:management_listen	hub secret=false supervisor=false flag=false
+setting:mcp_allow_writes	worker secret=false supervisor=false flag=true
+setting:name	worker secret=false supervisor=false flag=true
+setting:oidc_admin_values	hub secret=false supervisor=false flag=false
+setting:oidc_client_id	hub secret=false supervisor=false flag=false
+setting:oidc_client_secret	hub secret=true supervisor=false flag=false
+setting:oidc_issuer	hub secret=false supervisor=false flag=false
+setting:oidc_name	hub secret=false supervisor=false flag=false
+setting:oidc_refresh_interval	hub secret=false supervisor=false flag=false
+setting:oidc_role_claim	hub secret=false supervisor=false flag=false
+setting:oidc_scopes	hub secret=false supervisor=false flag=false
+setting:oidc_timeout	hub secret=false supervisor=false flag=false
+setting:oidc_tls_insecure_skip_verify	hub secret=false supervisor=false flag=false
+setting:oidc_user_values	hub secret=false supervisor=false flag=false
+setting:otel	any secret=false supervisor=false flag=true
+setting:otel_ca_file	any secret=false supervisor=false flag=true
+setting:otel_client_cert_file	any secret=false supervisor=false flag=true
+setting:otel_client_key_file	any secret=false supervisor=false flag=true
+setting:otel_endpoint	any secret=false supervisor=false flag=true
+setting:otel_headers	hub secret=true supervisor=false flag=false
+setting:otel_headers_path	worker secret=false supervisor=false flag=true
+setting:otel_level	any secret=false supervisor=false flag=true
+setting:otel_metrics	hub secret=false supervisor=false flag=false
+setting:pipe_accept_from	worker secret=false supervisor=false flag=true
+setting:pipe_budget_per_day	hub secret=false supervisor=false flag=false
+setting:preview_only	worker secret=false supervisor=false flag=true
+setting:psmux_offer	worker secret=false supervisor=false flag=true
+setting:public_url	hub secret=false supervisor=false flag=false
+setting:registration_local_accounts	hub secret=false supervisor=false flag=false
+setting:registration_max_open_per_identity	hub secret=false supervisor=false flag=false
+setting:registration_pending_days	hub secret=false supervisor=false flag=false
+setting:remote_update	worker secret=false supervisor=false flag=true
+setting:self_update	hub secret=false supervisor=false flag=false
+setting:server	worker secret=false supervisor=false flag=true
+setting:session_host	worker secret=false supervisor=false flag=true
+setting:session_poll_interval	worker secret=false supervisor=false flag=true
+setting:session_ttl	hub secret=false supervisor=false flag=false
+setting:sessions_visible	worker secret=false supervisor=false flag=true
+setting:share_existing	worker secret=false supervisor=false flag=true
+setting:share_lock	worker secret=false supervisor=false flag=true
+setting:state_dir	any secret=false supervisor=false flag=true
+setting:syslog	any secret=false supervisor=false flag=true
+setting:syslog_ca_file	any secret=false supervisor=false flag=true
+setting:syslog_client_cert_file	any secret=false supervisor=false flag=true
+setting:syslog_client_key_file	any secret=false supervisor=false flag=true
+setting:syslog_endpoint	any secret=false supervisor=false flag=true
+setting:syslog_level	any secret=false supervisor=false flag=true
+setting:syslog_max_bytes	any secret=false supervisor=false flag=true
+setting:tls	hub secret=false supervisor=false flag=false
+setting:tmux_binary	worker secret=false supervisor=true flag=true
+setting:tmux_config	worker secret=false supervisor=true flag=true
+setting:tmux_socket	worker secret=false supervisor=false flag=true
+setting:trusted_proxies	hub secret=false supervisor=false flag=false
+setting:update_api_url	worker secret=false supervisor=false flag=true
+setting:update_cache_dir	worker secret=false supervisor=false flag=true
+setting:update_channel	hub secret=false supervisor=false flag=false
+setting:update_check	hub secret=false supervisor=false flag=false
+setting:usage_claude_exporter	worker secret=false supervisor=false flag=true
+setting:usage_codex_exporter	worker secret=false supervisor=false flag=true
+setting:verbose	any secret=false supervisor=false flag=true
+setting:worker_auto_remove_offline_days	hub secret=false supervisor=false flag=false
+setting:worker_traffic_log	any secret=false supervisor=false flag=true
+setting:worker_traffic_log_to	any secret=false supervisor=false flag=true
+setting:worker_traffic_log_workers	hub secret=false supervisor=false flag=false
+thin:send_keys	clients/core/mt_worker.c
+thin:send_text	clients/core/mt_worker.c
+thin:session_capture	clients/core/mt_worker.c
+thin:session_snapshot	clients/core/mt_worker.c
+thin:sessions_list	clients/core/mt_worker.c
+thin:share_get	clients/core/mt_worker.c
+thin:share_set	clients/core/mt_worker.c
+web:GET /access	page=access.html public=false roles=[] embed=false inspector=false
+web:GET /access.csv	handler public=false roles=[]
+web:GET /access/control	handler public=false roles=[]
+web:GET /access/grants	handler public=false roles=[]
+web:GET /access/why	handler public=false roles=[]
+web:GET /account	page=account.html public=false roles=[] embed=false inspector=false
+web:GET /admin	page=admin.html public=false roles=[admin] embed=false inspector=false
+web:GET /admin/audit	page=audit.html public=false roles=[] embed=false inspector=false
+web:GET /admin/diagnostics	page=diagnostics.html public=false roles=[] embed=false inspector=false
+web:GET /admin/identity	page=identity.html public=false roles=[] embed=false inspector=false
+web:GET /admin/oidc	page=oidc.html public=false roles=[] embed=false inspector=false
+web:GET /admin/session-control	handler public=false roles=[]
+web:GET /admin/settings	page=settings.html public=false roles=[] embed=false inspector=false
+web:GET /admin/updates	page=updates.html public=false roles=[] embed=false inspector=false
+web:GET /admin/users	page=users.html public=false roles=[] embed=false inspector=false
+web:GET /admin/users/{id}	page=users.html public=false roles=[] embed=false inspector=false
+web:GET /api-keys	page=apikeys.html public=false roles=[] embed=false inspector=false
+web:GET /files/history	page=files_history.html public=false roles=[] embed=false inspector=false
+web:GET /harnesses	page=harnesses.html public=false roles=[] embed=false inspector=false
+web:GET /inspector/principal	handler public=false roles=[]
+web:GET /invitations	page=invitations.html public=false roles=[] embed=false inspector=false
+web:GET /invitations/{id}/devices	handler public=false roles=[]
+web:GET /join	page=join.html public=true roles=[] embed=false inspector=false
+web:GET /live/dashboard	handler public=false roles=[]
+web:GET /live/registrations	handler public=false roles=[]
+web:GET /live/sessions	handler public=false roles=[]
+web:GET /live/workers	handler public=false roles=[]
+web:GET /live/workers/{worker}	handler public=false roles=[]
+web:GET /login/cli/{id}	page=cli_login.html public=false roles=[] embed=false inspector=false
+web:GET /onboarding.js	handler public=false roles=[]
+web:GET /register	page=preregister.html public=true roles=[] embed=false inspector=false
+web:GET /register/{id}	page=register.html public=true roles=[] embed=false inspector=false
+web:GET /registrations	page=registrations.html public=false roles=[] embed=false inspector=false
+web:GET /s/{worker}/{session}	page=session.html public=false roles=[] embed=true inspector=false
+web:GET /s/{worker}/{session}/context	handler public=false roles=[]
+web:GET /s/{worker}/{session}/pipe/turns	handler public=false roles=[]
+web:GET /s/{worker}/{session}/screen	handler public=false roles=[]
+web:GET /sessions	page=sessionlist.html public=false roles=[] embed=false inspector=true
+web:GET /usage	page=usage.html public=false roles=[] embed=false inspector=false
+web:GET /w/{worker}/access	handler public=false roles=[]
+web:GET /w/{worker}/app-update	handler public=false roles=[]
+web:GET /w/{worker}/apps	handler public=false roles=[]
+web:GET /w/{worker}/debug	handler public=false roles=[]
+web:GET /w/{worker}/device-control	handler public=false roles=[]
+web:GET /w/{worker}/diag	handler public=false roles=[]
+web:GET /w/{worker}/handsoff	handler public=false roles=[]
+web:GET /w/{worker}/hidden-sessions	handler public=false roles=[]
+web:GET /w/{worker}/packages	handler public=false roles=[]
+web:GET /w/{worker}/share	handler public=false roles=[]
+web:GET /w/{worker}/unattended	handler public=false roles=[]
+web:GET /w/{worker}/work	handler public=false roles=[]
+web:GET /workers	page=workers.html public=false roles=[] embed=false inspector=true
+web:GET /workers/add	page=addworker.html public=false roles=[] embed=false inspector=false
+web:GET /workers/add/android-apk	handler public=false roles=[]
+web:GET /workers/esphome	page=esphome.html public=false roles=[] embed=false inspector=false
+web:GET /workers/{worker}	page=worker.html public=false roles=[] embed=false inspector=true
+web:GET /{$}	page=sessions.html public=false roles=[] embed=false inspector=true
+web:POST /access/grants/{action}	handler public=false roles=[]
+web:POST /access/workers/people	handler public=false roles=[]
+web:POST /account/sessions	handler public=false roles=[]
+web:POST /admin/oidc/providers	handler public=false roles=[]
+web:POST /admin/oidc/providers/{id}/delete	handler public=false roles=[]
+web:POST /admin/oidc/providers/{id}/registration	handler public=false roles=[]
+web:POST /admin/oidc/providers/{id}/roles	handler public=false roles=[]
+web:POST /admin/settings-section	handler public=false roles=[]
+web:POST /admin/settings/{key}	handler public=false roles=[]
+web:POST /admin/updates/check	handler public=false roles=[]
+web:POST /admin/updates/hub	handler public=false roles=[]
+web:POST /admin/updates/policy	handler public=false roles=[]
+web:POST /admin/users	handler public=false roles=[]
+web:POST /admin/users/{id}/act-as	handler public=false roles=[]
+web:POST /admin/users/{id}/deactivate	handler public=false roles=[]
+web:POST /admin/users/{id}/identities/{identity}/detach	handler public=false roles=[]
+web:POST /admin/users/{id}/reset-password	handler public=false roles=[]
+web:POST /admin/users/{id}/role	handler public=false roles=[]
+web:POST /api-keys	handler public=false roles=[]
+web:POST /api-keys/{id}/revoke	handler public=false roles=[]
+web:POST /harnesses/{action}	handler public=false roles=[]
+web:POST /invitations/keys/{id}/revoke	handler public=false roles=[]
+web:POST /invitations/{id}/devices/{worker}/approve	handler public=false roles=[]
+web:POST /invitations/{id}/devices/{worker}/reject	handler public=false roles=[]
+web:POST /invitations/{id}/reveal	handler public=false roles=[]
+web:POST /invitations/{id}/revoke	handler public=false roles=[]
+web:POST /login/cli/{id}/confirm	handler public=false roles=[]
+web:POST /login/cli/{id}/decline	handler public=false roles=[]
+web:POST /register/{id}/approve	handler public=false roles=[]
+web:POST /register/{id}/reject	handler public=false roles=[]
+web:POST /register/{id}/signin	handler public=true roles=[]
+web:POST /registrations/{id}/approve	handler public=false roles=[]
+web:POST /registrations/{id}/reject	handler public=false roles=[]
+web:POST /s/{worker}/{session}/answer	handler public=false roles=[]
+web:POST /s/{worker}/{session}/files/list	handler public=false roles=[]
+web:POST /s/{worker}/{session}/files/pull	handler public=false roles=[]
+web:POST /s/{worker}/{session}/files/push	handler public=false roles=[]
+web:POST /s/{worker}/{session}/keep	handler public=false roles=[]
+web:POST /s/{worker}/{session}/keys	handler public=false roles=[]
+web:POST /s/{worker}/{session}/pipe	handler public=false roles=[]
+web:POST /s/{worker}/{session}/task	handler public=false roles=[]
+web:POST /s/{worker}/{session}/text	handler public=false roles=[]
+web:POST /usage/{action}	handler public=false roles=[]
+web:POST /w/{worker}/app-update	handler public=false roles=[]
+web:POST /w/{worker}/apps	handler public=false roles=[]
+web:POST /w/{worker}/debug	handler public=false roles=[]
+web:POST /w/{worker}/device-control	handler public=false roles=[]
+web:POST /w/{worker}/diag	handler public=false roles=[]
+web:POST /w/{worker}/handsoff	handler public=false roles=[]
+web:POST /w/{worker}/hidden-sessions	handler public=false roles=[]
+web:POST /w/{worker}/packages	handler public=false roles=[]
+web:POST /w/{worker}/sessions	handler public=false roles=[]
+web:POST /w/{worker}/share	handler public=false roles=[]
+web:POST /w/{worker}/unattended	handler public=false roles=[]
+web:POST /w/{worker}/work	handler public=false roles=[]
+web:POST /workers/add/code	handler public=false roles=[]
+web:POST /workers/add/dedicated-android	handler public=false roles=[]
+web:POST /workers/add/key	handler public=false roles=[]
+web:POST /workers/update-all	handler public=false roles=[]
+web:POST /workers/{worker}/approve	handler public=false roles=[]
+web:POST /workers/{worker}/refresh	handler public=false roles=[]
+web:POST /workers/{worker}/remove	handler public=false roles=[]
+web:POST /workers/{worker}/rename	handler public=false roles=[]
+web:POST /workers/{worker}/update	handler public=false roles=[]
+web:PUT /s/{worker}/{session}/files/upload/{transfer}	handler public=false roles=[]
+worker:connector	order=10
+worker:core	order=2
+worker:devctl	order=7
+worker:exporter	order=4
+worker:files	order=5
+worker:hubpipe	order=13
+worker:keep	order=8
+worker:lifecycle	order=1
+worker:localapi	order=11
+worker:log_sinks	order=3
+worker:master	order=9
+worker:opserver	order=12
+worker:pipe	order=6
+worker:presence	order=14
+workflow:android-apk.yml	.github/workflows/android-apk.yml
+workflow:android-native.yml	.github/workflows/android-native.yml
+workflow:android-release.yml	.github/workflows/android-release.yml
+workflow:android-sign.yml	.github/workflows/android-sign.yml
+workflow:ci.yml	.github/workflows/ci.yml
+workflow:e2e.yml	.github/workflows/e2e.yml
+workflow:oidc.yml	.github/workflows/oidc.yml
+workflow:publish.yml	.github/workflows/publish.yml
+workflow:release.yml	.github/workflows/release.yml
+workflow:smoke.yml	.github/workflows/smoke.yml
+workflow:thin-workers.yml	.github/workflows/thin-workers.yml
+workflow:tray.yml	.github/workflows/tray.yml
+workflow:windows.yml	.github/workflows/windows.yml

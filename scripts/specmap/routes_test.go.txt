@@ -1,0 +1,18 @@
+// This probe is added to the web test package with go test -overlay.
+// Read the final registry so loops, constants and path prefixes are resolved.
+package web
+
+import "testing"
+
+func TestOpenSpecRegistry(t *testing.T) {
+	s := DefaultRegistry.snapshot()
+	if len(s.pages) == 0 || len(s.routes) == 0 {
+		t.Fatal("empty web registration")
+	}
+	for _, p := range s.pages {
+		t.Logf("registry web:%s\tpage=%s public=%t roles=%v embed=%t inspector=%t", p.Pattern, p.Template, p.Public, p.Roles, p.Embeddable, p.Inspector)
+	}
+	for _, r := range s.routes {
+		t.Logf("registry web:%s\thandler public=%t roles=%v", r.Pattern, r.Public, r.Roles)
+	}
+}

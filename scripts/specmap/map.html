@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'none'; base-uri 'none'">
+<title>Minion · Process map</title>
+<style>/* STYLE */</style>
+</head>
+<body>
+<header>
+ <div class="brand">
+  <svg aria-hidden="true" width="36" height="36" viewBox="0 0 36 36">
+   <rect width="36" height="36" rx="10" fill="#b5f292"/>
+   <path d="M9 25V11l9 9 9-9v14" fill="none" stroke="#122d2d" stroke-width="3.1" stroke-linejoin="round"/>
+   <circle cx="18" cy="25" r="2" fill="#122d2d"/>
+  </svg>
+  <strong>Minion</strong><span>Process map</span>
+ </div>
+ <div class="metrics" id="metrics"></div>
+ <button id="info" class="help">Reading the map</button>
+</header>
+<div class="layout">
+ <aside>
+  <div class="tools">
+   <button id="return" class="link">← Return to the scenario</button>
+   <nav aria-label="Index"><button data-mode="flows" aria-pressed="true">Scenarios</button><button data-mode="routes">Interfaces</button><button data-mode="files">Files</button></nav>
+   <div class="search">
+    <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="8.5" cy="8.5" r="5.6"/><path d="m13 13 5 5"/></svg>
+    <input type="search" id="query" placeholder="Search the whole map" aria-label="Search the whole map" autocomplete="off"><kbd>/</kbd>
+   </div>
+   <select id="cap" aria-label="Capability"></select>
+   <div class="filters"><select id="actor" aria-label="Actor"></select><select id="mode" aria-label="Evidence"><option value="">All evidence</option><option value="test">Test reference</option><option value="manual">Manual review</option></select></div>
+   <div class="line"><span id="matches" aria-live="polite"></span><button id="clear" class="link">Clear filters</button></div>
+  </div>
+  <div id="results" class="results" tabindex="0" aria-label="Matching items"></div>
+ </aside>
+ <main id="detail" tabindex="-1">
+  <div class="breadcrumbs"><button id="browse" class="link">Browse</button><button class="link" id="domain"></button><span> / </span><span id="identifier"></span></div>
+  <h1 id="title"></h1>
+  <div class="byline" id="subtitle"></div>
+  <div class="diagram">
+   <div class="legend"><span>Incoming</span><strong>Selected transition</strong><span>Outgoing</span></div>
+   <div id="graph">
+    <svg id="arcs" aria-hidden="true"></svg>
+    <div id="from" class="neighbors"></div>
+    <div id="focus"></div>
+    <div id="to" class="neighbors"></div>
+   </div>
+   <div class="caption"><span id="paths"></span><span>Choose a step to follow it</span></div>
+  </div>
+  <div id="story"></div>
+  <section id="proof"></section>
+  <section id="more"></section>
+  <footer><span id="edition"></span><a id="repo" target="_blank" rel="noopener noreferrer">Open the specifications on GitHub ↗</a></footer>
+ </main>
+</div>
+<dialog id="options">
+ <button class="close" aria-label="Close related transitions">×</button>
+ <h2 id="option-title"></h2>
+ <p class="note" id="option-state"></p>
+ <input id="option-query" type="search" aria-label="Filter related transitions" placeholder="Filter by actor, action or outcome">
+ <div id="steps"></div>
+</dialog>
+<dialog id="guide">
+ <form method="dialog"><button autofocus aria-label="Close guide">×</button></form>
+ <h2>Reading the map</h2>
+ <p>Each step points to an OpenSpec scenario. Follow incoming and outgoing arrows to see which state another actor can consume. Conditions still apply. A possible path through the map does not prove that the same caller is authorized at every step.</p>
+ <p><b>Search</b> by operation, actor, file path, test or outcome. Press <kbd>/</kbd> to search across capabilities. Use the interface and file indexes to find the scenarios connected to a registration or the primary capability for a file.</p>
+ <p><b>Evidence</b> names a test or a manual check. It is a reading list, not a live system report. Open the linked scenario for the normative rule and its source. Some observations span processes, accounts or devices and need separate integration evidence.</p>
+ <p>The map is generated locally. Only the links to the public repository need a network.</p>
+</dialog>
+<script id="data" type="application/json">/* MODEL */</script>
+<script>/* BEHAVIOR */</script>
+</body></html>

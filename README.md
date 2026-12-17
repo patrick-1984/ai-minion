@@ -239,4 +239,4 @@ Deploy examples: [`deploy/compose/hub.yaml`](deploy/compose/hub.yaml) (Hub from 
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+Start with the [Minion behavior and process map](openspec/README.md) to trace an operation across the Hub and Workers. The [contribution guide](CONTRIBUTING.md) covers builds, tests and releases.

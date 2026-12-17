@@ -32,7 +32,7 @@ TESTTAGS := $(if $(TAGS),-tags $(TAGS))
 LINT_TARGETS := linux/amd64 linux/arm64 linux/arm windows/amd64 windows/arm64 darwin/amd64 darwin/arm64
 LINT_TAGS    := tmux,e2e
 
-.PHONY: tray check-headless build cross test test-race lint lint-checks lint-contexts lint-negative check-english check-private-names check-tmux check-docs check-compose check-skeleton vuln e2e snapshot clean help
+.PHONY: tray check-headless build cross test test-race lint lint-checks lint-contexts lint-negative check-english check-private-names check-tmux check-docs check-spec check-compose check-skeleton vuln e2e snapshot clean help
 
 help: ## List the targets
 	@grep -E '^[a-z-]+:.*## ' $(MAKEFILE_LIST) | sed -E 's/:.*## /\t/'
@@ -67,7 +67,7 @@ test-race: ## Run all tests with the race detector, needs CGO (TAGS=tmux adds th
 
 lint: lint-checks lint-contexts ## Run go vet, release-context golangci-lint, tmux, English, private-name, documentation-link, skeleton and headless checks
 
-lint-checks: check-tmux check-english check-private-names check-docs check-skeleton check-headless
+lint-checks: check-spec check-tmux check-english check-private-names check-docs check-skeleton check-headless
 	go vet -tags $(LINT_TAGS) ./...
 
 lint-contexts:
@@ -78,6 +78,11 @@ lint-contexts:
 
 lint-negative: ## Check forbidden and allowed import fixtures in batches (scratch copy)
 	GOLANGCI_LINT='$(GOLANGCI_LINT)' scripts/lint-negative.sh
+
+check-spec: ## Check OpenSpec, transitions, evidence selectors and source registration coverage
+	python3 -B -m unittest discover -s scripts/specmap
+	node --check scripts/specmap/map.js
+	python3 -B scripts/specmap/check.py --strict $(if $(filter Linux,$(shell uname -s)),--live)
 
 check-private-names: ## Fail if an owner-internal name (private domain or Hub host name, internal address, device or Wi-Fi name; the app ID is allowed) is in the tree
 	scripts/check-private-names.sh
