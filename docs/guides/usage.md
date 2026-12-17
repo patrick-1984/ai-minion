@@ -75,6 +75,8 @@ The Hub checks for a newer stable release independently of subscription usage. I
 
 For a dedicated Codex monitor, run `minion worker codex-monitor` in the foreground of a Linux tmux pane that uses the desired signed-in profile. The Worker uses that pane's HOME and CODEX_HOME. This mode supports the official npm CLI in the user's `~/.local` or `~/.npm-global` prefix, with a compatible local npm, a standard profile without custom or managed Codex configuration and verified private standard-stream operation. Codex 0.178.0 or later must prove the required behavior. Choose the session in the Hub and enable updates as above. Detach when leaving it to monitor. Press Ctrl-C to return to the shell.
 
+On Linux, tmux panes started by the packaged per-user `minion-worker@.service` are eligible when they share the Worker’s exact systemd unit and Unix identity on cgroup v2. Other system services, protected workbench processes and inference services remain excluded.
+
 An attached client, another consumer of the installation, a managed update policy, a draft, an open question or insufficient identity evidence can block maintenance or delay a restart. Check **Updates** for the last result, running version and available version. An installed package alone does not establish a successful restart. An uncertain change pauses further maintenance. Check the actual session and release before disabling and re-enabling the option. A newer CLI does not guarantee access to a model.
 
 ## Show a bucket to everyone on this Hub (shared buckets)

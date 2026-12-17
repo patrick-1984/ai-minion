@@ -59,7 +59,7 @@ func TestDedicatedCodexMonitorLease(t *testing.T) {
 			workerID, owner, _, _ := maintenanceTestEnrollment(t, ex)
 			ex.registerUsage(ex.state.(usageRegistration))
 			runtimeDir := startDedicatedMonitorLocalAPI(t, ex)
-			home := t.TempDir()
+			home := maintenanceFixtureHome(t, clientBin)
 			profile := filepath.Join(home, "isolated-codex")
 			maintenanceTestWrite(t, filepath.Join(profile, "fixture-profile"), nil, 0o600)
 			maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)

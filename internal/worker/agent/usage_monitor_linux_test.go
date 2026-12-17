@@ -54,6 +54,17 @@ func (h *monitorChangingHost) SubmitUsageMonitor(ctx context.Context, p term.Pan
 	return h.Host.SubmitUsageMonitor(ctx, p, sid, c, row)
 }
 
+// A process umask of 0002 otherwise leaves the test home writable by
+// its group. A real Worker correctly refuses such a profile.
+func privateMonitorFixtureDir(t *testing.T) string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
 func TestUsageMonitorCodexNeedsPositiveSignOut(t *testing.T) {
 	for _, tc := range []struct {
 		name, result string
@@ -245,7 +256,7 @@ func TestUsageMonitorTmux(t *testing.T) {
 				t.Fatal("capable Worker did not advertise monitor support")
 			}
 
-			dir := t.TempDir()
+			dir := privateMonitorFixtureDir(t)
 			profile := filepath.Join(dir, "profile")
 			if err := os.Mkdir(profile, 0o700); err != nil {
 				t.Fatal(err)

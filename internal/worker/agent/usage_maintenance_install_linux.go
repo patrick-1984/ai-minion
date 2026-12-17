@@ -225,6 +225,41 @@ func nativeConversationID(id string) bool {
 	return true
 }
 
+// Read the group of the already verified process. Keep this separate
+// from the policy so private tmux fixtures can model a real service.
+var maintenanceProcessGroup = func(dir *os.File) (string, bool) {
+	raw, ok := readProcFile(dir, "cgroup", 16<<10)
+	return strings.TrimSuffix(string(raw), "\n"), ok
+}
+
+// The distributed minion-worker@.service runs as its Unix user. A tmux
+// server started by that Worker and its panes inherit the same unit.
+// Only accept this exact unit on a unified hierarchy, never a sibling,
+// a nested service or a different instance with a similar name.
+func sameWorkerService(target, worker string) bool {
+	const prefix = "0::/system.slice/"
+	if target != worker || !strings.HasPrefix(target, prefix) {
+		return false
+	}
+	unit := strings.TrimPrefix(target, prefix)
+	unit = strings.TrimPrefix(unit, `system-minion\x2dworker.slice/`)
+	instance, ok := strings.CutPrefix(unit, "minion-worker@")
+	if !ok {
+		return false
+	}
+	instance, ok = strings.CutSuffix(instance, ".service")
+	if !ok || instance == "" || instance == "." || instance == ".." {
+		return false
+	}
+	for _, r := range instance {
+		if r >= 'A' && r <= 'Z' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.' {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 func protectedHarnessProcess(dir *os.File, env []byte) bool {
 	for entry := range bytes.SplitSeq(env, []byte{0}) {
 		k, _, _ := bytes.Cut(entry, []byte{'='})
@@ -235,13 +270,27 @@ func protectedHarnessProcess(dir *os.File, env []byte) bool {
 			return true
 		}
 	}
-	cgroup, ok := readProcFile(dir, "cgroup", 16<<10)
-	if !ok {
+	cgroup, ok := maintenanceProcessGroup(dir)
+	if !ok || cgroup == "" {
 		return true
 	}
-	name := strings.ToLower(string(cgroup))
-	for _, protect := range []string{"coder", "inference", "litellm", "ollama", "vllm", "llama-server", "claude-app", "code-server", "workbench", "/system.slice/"} {
+	name := strings.ToLower(cgroup)
+	for _, protect := range []string{"coder", "inference", "litellm", "ollama", "vllm", "llama-server", "claude-app", "code-server", "workbench"} {
 		if strings.Contains(name, protect) {
+			return true
+		}
+	}
+	if strings.Contains(name, "/system.slice/") {
+		if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() || !usageProcHasWorkerUID(dir) {
+			return true
+		}
+		self := openOwnedProc(os.Getpid())
+		if self == nil {
+			return true
+		}
+		own, found := maintenanceProcessGroup(self)
+		_ = self.Close()
+		if !found || !sameWorkerService(cgroup, own) {
 			return true
 		}
 	}

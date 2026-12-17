@@ -55,6 +55,76 @@ func maintenanceTestClient(t *testing.T, handler maintenanceReleaseTransport) {
 	t.Cleanup(func() { maintenanceReleaseClient = old })
 }
 
+const maintenanceFixtureService = `0::/system.slice/system-minion\x2dworker.slice/minion-worker@fixture.service`
+
+// A private tmux socket inherits the test runner's cgroup. Model only
+// the group of the test Worker, its private synthetic executables and
+// its deliberately launched foreground CLI. All real UID, process,
+// filesystem, policy, account and terminal checks still run.
+func maintenanceFixtureHome(t *testing.T, client string) string {
+	t.Helper()
+	home := privateMonitorFixtureDir(t)
+	original := maintenanceProcessGroup
+	t.Cleanup(func() { maintenanceProcessGroup = original })
+	maintenanceProcessGroup = func(dir *os.File) (string, bool) {
+		exe, err := os.Readlink(filepath.Join(dir.Name(), "exe"))
+		if err == nil && (dir.Name() == filepath.Join(procRoot, fmt.Sprint(os.Getpid())) ||
+			strings.HasPrefix(exe, home+"/") || client != "" && exe == client) {
+			return maintenanceFixtureService, true
+		}
+		return original(dir)
+	}
+	return home
+}
+
+func TestUsageMaintenanceWorkerService(t *testing.T) {
+	const service = maintenanceFixtureService
+	const direct = "0::/system.slice/minion-worker@engineer-01.service"
+	for _, tc := range []struct {
+		name, target, worker string
+		want                 bool
+	}{
+		{"template slice", service, service, true},
+		{"direct", direct, direct, true},
+		{"another worker", service, direct, false},
+		{"unrelated service", "0::/system.slice/hosted-compute-agent.service", "0::/system.slice/hosted-compute-agent.service", false},
+		{"nested", direct + "/child", direct + "/child", false},
+		{"child service", direct + "/sub.service", direct + "/sub.service", false},
+		{"empty user", "0::/system.slice/minion-worker@.service", "0::/system.slice/minion-worker@.service", false},
+		{"unavailable", "", "", false},
+		{"unknown controller", "1:cpu:/system.slice/minion-worker@fixture.service", "1:cpu:/system.slice/minion-worker@fixture.service", false},
+		{"extra hierarchy", direct + "\n1:cpu:/", direct + "\n1:cpu:/", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if sameWorkerService(tc.target, tc.worker) != tc.want {
+				t.Fatal("wrong service boundary")
+			}
+		})
+	}
+	// The service match never overrides a protected launch or unreadable
+	// evidence. All cases here are refusals, even on an unsupported host.
+	self := openOwnedProc(os.Getpid())
+	if self == nil {
+		t.Fatal("cannot read test process")
+	}
+	defer func() { _ = self.Close() }()
+	saved := maintenanceProcessGroup
+	t.Cleanup(func() { maintenanceProcessGroup = saved })
+	for _, group := range []string{"", "0::/system.slice/other.service", "0::/system.slice/minion-worker@inference.service",
+		"0::/system.slice/minion-worker@coder.service", "0::/system.slice/minion-worker@vllm.service"} {
+		maintenanceProcessGroup = func(*os.File) (string, bool) { return group, group != "" }
+		if !protectedHarnessProcess(self, nil) {
+			t.Fatal("protected service admitted")
+		}
+	}
+	maintenanceProcessGroup = func(*os.File) (string, bool) { return service, true }
+	for _, key := range []string{"CODER_AGENT_ID", "CODE_SERVER_CONFIG", "CLAUDE_CODE_ENTRYPOINT", "WSL_DISTRO_NAME", "CODEX_THREAD_ID", "AI_WORKBENCH_SESSION"} {
+		if !protectedHarnessProcess(self, []byte(key+"=fixture\x00")) {
+			t.Fatalf("protected launch %s admitted", key)
+		}
+	}
+}
+
 func maintenanceTestBinary(t *testing.T) []byte {
 	t.Helper()
 	if os.Geteuid() == 0 || runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
@@ -279,7 +349,7 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 				return host
 			})
 			workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
-			home := t.TempDir()
+			home := maintenanceFixtureHome(t, "")
 			profile := filepath.Join(home, ".claude")
 			launcher := filepath.Join(home, ".local", "bin", "claude")
 			installed := filepath.Join(home, ".local", "share", "claude", "versions", maintenanceClaudeOld)
@@ -433,7 +503,7 @@ func TestUsageMaintenanceCodexPackagesStayOnTheirRunningThread(t *testing.T) {
 	})
 	ex, srv := realExecutor(t)
 	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
-	home := t.TempDir()
+	home := maintenanceFixtureHome(t, "")
 	profile := filepath.Join(home, ".codex")
 	prefix := filepath.Join(home, ".npm-global")
 	platform, triple := "linux-x64", "x86_64-unknown-linux-musl"
