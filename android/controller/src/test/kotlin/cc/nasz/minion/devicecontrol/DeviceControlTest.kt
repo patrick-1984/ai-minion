@@ -30,7 +30,7 @@ private class FakeAdbd(private val behaviour: (service: String, reply: (AdbMessa
     lateinit var peer: Socket
     val opened = java.util.concurrent.CopyOnWriteArrayList<String>()
     val closedByClient = CountDownLatch(1)
-    @Volatile var stdinClosed = false
+    val stdinClosed = CountDownLatch(1)
 
     fun connect(): AdbConnection {
         val client = Socket(server.inetAddress, server.localPort)
@@ -55,7 +55,7 @@ private class FakeAdbd(private val behaviour: (service: String, reply: (AdbMessa
                             .apply { isDaemon = true }.start()
                     }
                     AdbMessage.A_WRTE -> {
-                        if (ShellV2.Parser().feed(m.data).any { it.first == ShellV2.CLOSE_STDIN }) stdinClosed = true
+                        if (ShellV2.Parser().feed(m.data).any { it.first == ShellV2.CLOSE_STDIN }) stdinClosed.countDown()
                         reply(AdbMessage(AdbMessage.A_OKAY, m.arg1, m.arg0))
                     }
                     AdbMessage.A_CLSE -> closedByClient.countDown()
@@ -78,9 +78,13 @@ class DeviceControlTest {
 
     @After fun tearDown() { fake?.close() }
 
-    private fun shellAnswer(stdout: String, stderr: String, exit: Int, split: Boolean = false): (String, (AdbMessage) -> Unit, Int) -> Unit =
+    private fun shellAnswer(stdout: String, stderr: String, exit: Int, split: Boolean = false, waitForInput: Boolean = false): (String, (AdbMessage) -> Unit, Int) -> Unit =
         { _, reply, _ ->
             reply(FakeAdbd.okay())
+            // The input-close test needs a service that is still listening.
+            // A fast exit is otherwise free to close the stream before the
+            // client can write. Keep the immediate and split replies separate.
+            if (waitForInput) fake!!.stdinClosed.await(2, TimeUnit.SECONDS)
             val bytes = ShellV2.packet(ShellV2.STDOUT, stdout.toByteArray()) + ShellV2.packet(ShellV2.STDERR, stderr.toByteArray()) +
                 ShellV2.packet(ShellV2.EXIT, byteArrayOf(exit.toByte()))
             if (split) for (b in bytes) reply(FakeAdbd.wrte(byteArrayOf(b))) else reply(FakeAdbd.wrte(bytes))
@@ -93,14 +97,14 @@ class DeviceControlTest {
     }
 
     @Test fun shellV2ReturnsRemoteExitCodeAndSeparatesStreams() {
-        fake = FakeAdbd(shellAnswer("2000\n", "warn\n", 7))
+        fake = FakeAdbd(shellAnswer("2000\n", "warn\n", 7, waitForInput = true))
         val conn = fake!!.connect()
         val (sink, out) = collect()
         assertEquals(7, AdbOps.shell(conn, "sh -c 'exit 7'", 5_000, sink))
         assertEquals("2000\n", out[1].toString())
         assertEquals("warn\n", out[2].toString())
         assertEquals("shell,v2,raw:sh -c 'exit 7'", fake!!.opened.single())
-        assertTrue("stdin is closed for a non-interactive command", fake!!.stdinClosed)
+        assertTrue("stdin is closed for a non-interactive command", fake!!.stdinClosed.count == 0L)
         conn.close()
     }
 
