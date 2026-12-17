@@ -14,6 +14,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -121,6 +122,7 @@ type claudeMaintenanceProcess struct {
 	explicitProfile                     bool
 	bin, versions, running              string
 	binary                              os.FileInfo
+	launch                              claudeMaintenanceArgs
 }
 
 // Do not run a direct installer in a stripped environment when the
@@ -146,11 +148,11 @@ func maintenancePolicyRestricted(raw []byte) bool {
 }
 
 // Read ownership, runtime policy and native layout from the same foreground
-// process. The native vendor restart is supported for a plain process that
-// owns the pane, with a known configuration and local installation.
-func readClaudeMaintenance(current monitorSession) (claudeMaintenanceProcess, bool) {
+// process. A waiting shell is supported only when tmux itself can still
+// distinguish its foreground Claude job from the shell in the key queue.
+func readClaudeMaintenance(ctx context.Context, current monitorSession) (claudeMaintenanceProcess, bool) {
 	p := current.process
-	if p.pid != current.pane.PID || os.Geteuid() == 0 || os.Geteuid() != os.Getuid() ||
+	if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() || !claudeMaintenanceForeground(ctx, current) ||
 		agentdetect.ProcessBirth(p.pid) != p.birth {
 		return claudeMaintenanceProcess{}, false
 	}
@@ -161,8 +163,9 @@ func readClaudeMaintenance(current monitorSession) (claudeMaintenanceProcess, bo
 	defer func() { _ = dir.Close() }()
 	raw, ok := readProcFile(dir, "environ", processEnvLimit)
 	src, sourceOK := procClaudeSrc(dir)
-	if !ok || !sourceOK || src.Cwd == "" || src.Settings != "" || !plainClaudeArgs(procCommandArgs(dir)) ||
-		protectedHarnessProcess(dir, raw) {
+	launch, argsOK := parseClaudeMaintenanceArgs(procCommandArgs(dir))
+	if !ok || !sourceOK || src.Cwd == "" || src.Settings != "" || !argsOK ||
+		!usageProcHasWorkerUID(dir) || protectedHarnessProcess(dir, raw) {
 		return claudeMaintenanceProcess{}, false
 	}
 	home := procEnvValue(raw, "HOME")
@@ -175,7 +178,7 @@ func readClaudeMaintenance(current monitorSession) (claudeMaintenanceProcess, bo
 	if p.home != "" && home != p.home {
 		return claudeMaintenanceProcess{}, false
 	}
-	m := claudeMaintenanceProcess{home: home, profile: p.profile, cwd: src.Cwd, channel: "latest", explicitProfile: p.home == ""}
+	m := claudeMaintenanceProcess{home: home, profile: p.profile, cwd: src.Cwd, channel: "latest", explicitProfile: p.home == "", launch: launch}
 	m.bin = filepath.Join(home, ".local", "bin", "claude")
 	m.versions = filepath.Join(home, ".local", "share", "claude", "versions")
 	if !ownedMaintenanceDir(filepath.Dir(m.bin)) || !ownedMaintenanceDir(m.versions) {
@@ -190,20 +193,88 @@ func readClaudeMaintenance(current monitorSession) (claudeMaintenanceProcess, bo
 	}
 	_ = file.Close()
 	m.binary, m.running = info, release
-	if agentdetect.ProcessBirth(p.pid) != p.birth {
+	if agentdetect.ProcessBirth(p.pid) != p.birth || !claudeMaintenanceForeground(ctx, current) {
 		return claudeMaintenanceProcess{}, false
 	}
 	return m, true
 }
 
-func plainClaudeArgs(args []string) bool {
-	if agentdetect.ProcessHarness(args) != "claude" {
+func claudeMaintenanceForeground(ctx context.Context, current monitorSession) bool {
+	if ctx.Err() != nil {
 		return false
 	}
-	if len(args) == 1 {
+	pid, pane := current.process.pid, current.pane
+	if pid == pane.PID {
 		return true
 	}
-	return len(args) == 3 && (args[1] == "--resume" || args[1] == "-r") && nativeConversationID(args[2])
+	if agentdetect.ProcessHarness([]string{pane.Command}) != "claude" {
+		return false
+	}
+	tree, err := (agentdetect.ProcSource{Root: procRoot}).Ancestors(ctx, pid, pane.PID)
+	if err != nil || len(tree) != 2 || tree[1].PID != pane.PID {
+		return false
+	}
+	child, shell := tree[0], tree[1]
+	if !child.Running() || !shell.Running() || child.PGRP != pid || !child.Foreground() || shell.Foreground() ||
+		child.TTY == "" || child.TTY != shell.TTY || child.TPGID != shell.TPGID {
+		return false
+	}
+	parent := openOwnedProc(shell.PID)
+	if parent == nil {
+		return false
+	}
+	defer func() { _ = parent.Close() }()
+	var resolved [4096]byte
+	n, err := unix.Readlinkat(int(parent.Fd()), "exe", resolved[:])
+	if err != nil || n >= len(resolved) || !usageProcHasWorkerUID(parent) {
+		return false
+	}
+	switch string(resolved[:n]) {
+	case "/bin/sh", "/bin/bash", "/usr/bin/bash", "/bin/dash", "/usr/bin/dash", "/bin/zsh", "/usr/bin/zsh":
+		return true
+	default:
+		return false
+	}
+}
+
+type claudeMaintenanceArgs struct {
+	model, effort, resume string
+}
+
+var claudeMaintenanceModel = regexp.MustCompile(`^(?:default|opus|sonnet|haiku|fable|opusplan|claude-(?:opus|sonnet|haiku|fable)-[0-9]+(?:[.-][0-9]+){0,3})(?:\[1m\])?$`)
+
+func parseClaudeMaintenanceArgs(args []string) (claudeMaintenanceArgs, bool) {
+	var launch claudeMaintenanceArgs
+	if len(args) > 7 || agentdetect.ProcessHarness(args) != "claude" {
+		return launch, false
+	}
+	for i := 1; i < len(args); i++ {
+		flag, value, inline := strings.Cut(args[i], "=")
+		if !inline && i+1 < len(args) {
+			i++
+			value = args[i]
+		}
+		switch flag {
+		case "--model":
+			if launch.model != "" || len(value) > 64 || !claudeMaintenanceModel.MatchString(value) {
+				return launch, false
+			}
+			launch.model = value
+		case "--effort":
+			if launch.effort != "" || !slices.Contains([]string{"auto", "low", "medium", "high", "xhigh", "max"}, value) {
+				return launch, false
+			}
+			launch.effort = value
+		case "--resume", "-r":
+			if launch.resume != "" || !nativeConversationID(value) {
+				return launch, false
+			}
+			launch.resume = value
+		default:
+			return launch, false
+		}
+	}
+	return launch, true
 }
 
 func nativeConversationID(id string) bool {
@@ -459,6 +530,9 @@ func (m *claudeMaintenanceProcess) readPolicy(raw []byte) bool {
 		if !ok || !m.checkSettings(data, false) {
 			return false
 		}
+	}
+	if m.launch.model != "" || m.launch.effort != "" {
+		policy = append(policy, "model="+m.launch.model, "effort="+m.launch.effort)
 	}
 	m.policy = ops.UsageID("maintenance-claude-policy", policy...)
 	return true

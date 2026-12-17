@@ -2193,6 +2193,8 @@ internal/version/cache.go	runtime	worker-update
 internal/version/cache_test.go	test	worker-update
 internal/version/channel.go	runtime	worker-update
 internal/version/channel_test.go	test	worker-update
+internal/version/codex_verify_linux.go	runtime	worker-session-operations
+internal/version/codex_verify_linux_test.go	test	worker-session-operations
 internal/version/compat.go	runtime	worker-update
 internal/version/compat_test.go	test	worker-update
 internal/version/doc.go	reference	release-pipeline
@@ -2519,6 +2521,7 @@ internal/worker/agent/usage_acl_verification_test.go	test	worker-usage
 internal/worker/agent/usage_active_exporter_test.go	test	worker-linux-profiles
 internal/worker/agent/usage_claude_quota.go	runtime	worker-usage
 internal/worker/agent/usage_claude_quota_test.go	test	worker-usage
+internal/worker/agent/usage_claude_recovery_linux_test.go	test	worker-usage
 internal/worker/agent/usage_credential_boundary_test.go	test	worker-usage
 internal/worker/agent/usage_enrollment_verification_test.go	test	worker-usage
 internal/worker/agent/usage_maintenance.go	runtime	worker-session-operations
@@ -2527,6 +2530,8 @@ internal/worker/agent/usage_maintenance_install_linux.go	runtime	worker-session-
 internal/worker/agent/usage_maintenance_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_other.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_standalone_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_standalone_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_monitor.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor_linux_test.go	test	worker-session-operations

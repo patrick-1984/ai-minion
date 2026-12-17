@@ -20,7 +20,7 @@ type UsageMaintenanceArgs struct {
 func (a UsageMaintenanceArgs) Validate() error {
 	t, m := a.Target, a.Monitor
 	if t.Validate() != nil || t.WorkerID == "" || t.Pane != "" || t.SessionName != m.Name ||
-		m.Validate() != nil || m.AccountID == "" || m.AuthMode != "subscription" ||
+		m.PrivatePrompt || m.Validate() != nil || m.AccountID == "" || m.AuthMode != "subscription" ||
 		m.Harness == "claude" && m.Provider != "Anthropic" || m.Harness == "codex" && m.Provider != "OpenAI" ||
 		!ValidUUIDv7(a.Revision) || !ValidUUIDv7(a.AttemptID) {
 		return invalid("monitor", "a current, verified subscription monitor is required")

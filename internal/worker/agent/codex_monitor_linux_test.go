@@ -41,20 +41,13 @@ func TestDedicatedCodexMonitorLease(t *testing.T) {
 		name, result, release string
 	}{
 		{"resumes_the_dedicated_reader", "resumed", dedicatedCodexNew},
+		{"standalone_resumes_the_dedicated_reader", "resumed", dedicatedCodexNew},
 		{"different_provider_account", "uncertain", dedicatedCodexNew},
 		{"remote_control_not_disabled", "installed", "0.180.0"},
 		{"withdrawal_after_staging", "busy", dedicatedCodexNew},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			newer := maintenanceFixtureVersion(binary, tc.release)
-			maintenanceTestClient(t, func(req *http.Request) (string, bool) {
-				if req.URL.String() != codexNPMRegistry+"/@openai%2Fcodex/latest" {
-					t.Error("unexpected release metadata request")
-					return "", false
-				}
-				return fmt.Sprintf(`{"name":"@openai/codex","version":%q,"dist":{"tarball":%q,"integrity":%q}}`, tc.release,
-					codexNPMRegistry+"/@openai/codex/-/codex-"+tc.release+".tgz", "sha512-"+base64.StdEncoding.EncodeToString(make([]byte, 64))), true
-			})
 			ex, srv := realExecutor(t)
 			workerID, owner, _, _ := maintenanceTestEnrollment(t, ex)
 			ex.registerUsage(ex.state.(usageRegistration))
@@ -67,13 +60,29 @@ func TestDedicatedCodexMonitorLease(t *testing.T) {
 				maintenanceTestWrite(t, filepath.Join(home, "wrong-account.fixture"), nil, 0o600)
 			}
 			c := codexMaintenanceCandidates(home)[0]
-			writeDedicatedPackage(t, c, c.packageDir, dedicatedCodexOld, old)
-			launcher := filepath.Join(c.prefix, "bin", "codex")
-			if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.Symlink(filepath.Join(c.packageDir, "bin", "codex.js"), launcher); err != nil {
-				t.Fatal(err)
+			var npmCalls int
+			calls := &npmCalls
+			standalone := tc.name == "standalone_resumes_the_dedicated_reader"
+			if standalone {
+				_, _, triple := writeStandaloneFixture(t, profile, filepath.Join(home, ".local", "bin"), dedicatedCodexOld, old)
+				calls = fakeCodexStandaloneRelease(t, tc.release, triple, newer)
+			} else {
+				maintenanceTestClient(t, func(req *http.Request) (string, bool) {
+					if req.URL.String() != codexNPMRegistry+"/@openai%2Fcodex/latest" {
+						t.Error("unexpected release metadata request")
+						return "", false
+					}
+					return fmt.Sprintf(`{"name":"@openai/codex","version":%q,"dist":{"tarball":%q,"integrity":%q}}`, tc.release,
+						codexNPMRegistry+"/@openai/codex/-/codex-"+tc.release+".tgz", "sha512-"+base64.StdEncoding.EncodeToString(make([]byte, 64))), true
+				})
+				writeDedicatedPackage(t, c, c.packageDir, dedicatedCodexOld, old)
+				launcher := filepath.Join(c.prefix, "bin", "codex")
+				if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(filepath.Join(c.packageDir, "bin", "codex.js"), launcher); err != nil {
+					t.Fatal(err)
+				}
 			}
 			arg := `trap ':' INT
 "$1" -i HOME="$2" CODEX_HOME="$3" XDG_RUNTIME_DIR="$4" PATH=/usr/bin:/bin TERM=xterm-256color TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" "$5" worker codex-monitor
@@ -85,7 +94,8 @@ exec /bin/sh`
 				t.Fatal("the foreground command exposed private account or filesystem data")
 			}
 			a, lease := dedicatedUsageTarget(t, ex, workerID)
-			if lease.child.version != dedicatedCodexOld || lease.pane.process.profile != profile || lease.pane.process.home != home {
+			if lease.child.version != dedicatedCodexOld || lease.pane.process.profile != profile || lease.pane.process.home != home ||
+				lease.pkg.standalone() != standalone {
 				t.Fatal("the live dedicated process did not use the exact isolated profile")
 			}
 			originalChild := lease.child.process.Pid
@@ -96,11 +106,10 @@ exec /bin/sh`
 			if err != nil || !done || account.ID != a.Monitor.AccountID || len(account.Windows) != 1 {
 				t.Fatalf("attached dedicated quota read did not return the exact subscription: %v", err)
 			}
-			calls := 0
 			original := runCodexNPM
 			runCodexNPM = func(_ context.Context, h, stage, version string) bool {
-				calls++
-				if h != home || version != tc.release {
+				npmCalls++
+				if standalone || h != home || version != tc.release {
 					t.Fatal("unexpected staged release or installation")
 				}
 				writeDedicatedPackage(t, c, codexNPMPackage(stage), version, newer)
@@ -113,8 +122,8 @@ exec /bin/sh`
 			// An operator attaching before maintenance prevents even staging.
 			srv.AttachControlClient("dedicated")
 			waitDedicatedAttachment(t, srv, target, "1")
-			if r := maintenanceTestCall(t, ex, owner, a); r.Status != "busy" || calls != 0 {
-				t.Fatalf("attached dedicated monitor: %+v, staged %d", r, calls)
+			if r := maintenanceTestCall(t, ex, owner, a); r.Status != "busy" || *calls != 0 {
+				t.Fatalf("attached dedicated monitor: %+v, staged %d", r, *calls)
 			}
 			if _, err := srv.Tmux("detach-client", "-s", "=dedicated"); err != nil {
 				t.Fatal(err)
@@ -122,8 +131,8 @@ exec /bin/sh`
 			waitDedicatedAttachment(t, srv, target, "0")
 			a.AttemptID = ops.NewUUIDv7()
 			result := maintenanceTestCall(t, ex, owner, a)
-			if result.Status != tc.result || calls != 1 || result.AvailableVersion != tc.release {
-				t.Fatalf("dedicated maintenance result = %+v, staged %d", result, calls)
+			if result.Status != tc.result || *calls != 1 || result.AvailableVersion != tc.release {
+				t.Fatalf("dedicated maintenance result = %+v, staged %d", result, *calls)
 			}
 			if tc.result == "resumed" {
 				if result.RunningVersion != tc.release || result.Binding != a.Monitor.Binding || lease.child.process.Pid == originalChild {
@@ -155,8 +164,8 @@ exec /bin/sh`
 				}
 				_ = f.Close()
 			default:
-				if got := maintenanceTestCall(t, ex, owner, a); got.Status != tc.result || calls != 1 {
-					t.Fatalf("a duplicate maintenance request changed the outcome: %+v, staged %d", got, calls)
+				if got := maintenanceTestCall(t, ex, owner, a); got.Status != tc.result || *calls != 1 {
+					t.Fatalf("a duplicate maintenance request changed the outcome: %+v, staged %d", got, *calls)
 				}
 			}
 			starts := dedicatedCodexOld + "\n"
@@ -181,7 +190,7 @@ exec /bin/sh`
 				if !replaced || lease.summary.Load() == nil || lease.summary.Load().account.ID != a.Monitor.AccountID {
 					t.Fatal("lost caller stranded an authorized account reader")
 				}
-				if calls != 1 {
+				if *calls != 1 {
 					t.Fatal("recovery repeated a package installation")
 				}
 			}

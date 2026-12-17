@@ -71,7 +71,7 @@ func readMonitorProcess(harness string, pid int) (monitorProcess, string) {
 			return monitorProcess{}, "unsupported"
 		}
 	} else {
-		if hasMonitorEnv(raw, "OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL") || codexMonitorOverride(profile, args) {
+		if !usageCodexDedicatedEnv(raw) || codexMonitorOverride(profile, args) {
 			return monitorProcess{}, "unsupported"
 		}
 		if p.processHome == "" {
@@ -163,7 +163,8 @@ func codexMonitorOverride(profile string, args []string) bool {
 		}
 		key, _, _ := strings.Cut(line, "=")
 		switch strings.Trim(strings.TrimSpace(key), `"'`) {
-		case "model_provider", "base_url", "api_key", "auth_token", "forced_login_method", "profile":
+		case "model_provider", "base_url", "openai_base_url", "chatgpt_base_url", "api_key", "auth_token",
+			"forced_login_method", "forced_chatgpt_workspace_id", "experimental_realtime_ws_base_url", "profile":
 			return true
 		}
 	}

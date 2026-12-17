@@ -82,6 +82,9 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 			return []string{proto.FeatureClaudeQuotaV1}
 		}
 		if a.Monitor != nil {
+			if a.Monitor.PrivatePrompt {
+				return []string{proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1}
+			}
 			return []string{proto.FeatureUsageMonitorV1}
 		}
 	case OpSendText:
@@ -97,6 +100,9 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 		var need []string
 		if a.Monitor != nil {
 			need = append(need, proto.FeatureUsageMonitorV1, proto.FeatureSendTextAgentOnly)
+			if a.Monitor.PrivatePrompt {
+				need = append(need, proto.FeatureUsagePrivateMonitorV1)
+			}
 		}
 		if a.Submit {
 			need = append(need, proto.FeatureSendTextSubmit)

@@ -61,16 +61,49 @@ func (c *usageInventoryCache) claudeLimits(ctx context.Context, grant, accountID
 		key := usageAccountProfile{"claude", p.Dir}
 		b, ok := profiles[key]
 		if !ok || b.account.ID != accountID || b.account.Provider != "Anthropic" || b.account.AuthMode != "subscription" ||
-			b.home != p.Home || b.processHome != p.processHome || p.Ambiguous || !b.claudeQuotaEvidence(profileFiles(key, b.home), time.Now()) {
+			b.home != p.Home || b.processHome != p.processHome || p.Ambiguous {
 			continue
 		}
-		a, err := probeClaudeLimits(ctx, p, b.account)
-		if err != nil {
-			var code nativeQueryError
-			if errors.As(err, &code) {
-				return empty, nativeFailure{string(code), 0}
-			}
+		home := p.processHome
+		if p.Home != "" {
+			home = p.Home
+		}
+		if !filepath.IsAbs(home) {
+			return empty, nativeFailure{"unsupported", 0}
+		}
+		evidence := profileFiles(key, b.home)
+		// A later lease can prove the new generation of a known exact
+		// profile. Keep the new proof local to this query until a normal
+		// inventory scan can independently attribute it to the session.
+		if b.files.first != nil && evidence.first != nil {
+			b.files.first = evidence.first
+		}
+		if ctx.Err() != nil || !b.claudeQuotaEvidence(evidence, time.Now()) {
+			continue
+		}
+		stillCurrent := func() bool {
+			return ctx.Err() == nil && b.claudeQuotaEvidence(profileFiles(key, b.home), time.Now())
+		}
+		login, err := claudeQuotaLogin(ctx, p, b.account)
+		if !stillCurrent() {
 			return empty, nativeFailure{"unavailable", 0}
+		}
+		if err != nil {
+			return empty, claudeQuotaFailure(err)
+		}
+		a, err := probeClaudeLimits(ctx, p, home, b.account, login, stillCurrent)
+		if !stillCurrent() {
+			return empty, nativeFailure{"unavailable", 0}
+		}
+		if err != nil {
+			return empty, claudeQuotaFailure(err)
+		}
+		_, err = claudeQuotaLogin(ctx, p, b.account)
+		if !stillCurrent() {
+			return empty, nativeFailure{"unavailable", 0}
+		}
+		if err != nil {
+			return empty, claudeQuotaFailure(err)
 		}
 		// The profile can be switched, the pane closed or the inventory
 		// replaced while the CLI was waiting for its account data.
@@ -83,8 +116,7 @@ func (c *usageInventoryCache) claudeLimits(ctx context.Context, grant, accountID
 			!strings.EqualFold(b.account.NativeLabel, after.account.NativeLabel) || claudePlanKey(after.account.Plan) != claudePlanKey(b.account.Plan) {
 			return empty, nativeFailure{"account_changed", 0}
 		}
-		evidence := profileFiles(key, b.home)
-		if !b.claudeQuotaEvidence(evidence, time.Now()) || !after.claudeQuotaEvidence(evidence, time.Now()) {
+		if !stillCurrent() {
 			return empty, nativeFailure{"unavailable", 0}
 		}
 		return a, nil
@@ -92,6 +124,14 @@ func (c *usageInventoryCache) claudeLimits(ctx context.Context, grant, accountID
 	// A scan can temporarily miss a pane or return an expired binding.
 	// Neither identifies a replacement account.
 	return empty, nativeFailure{"unavailable", 0}
+}
+
+func claudeQuotaFailure(err error) nativeFailure {
+	var code nativeQueryError
+	if errors.As(err, &code) {
+		return nativeFailure{string(code), 0}
+	}
+	return nativeFailure{"unavailable", 0}
 }
 
 // Only the detached reader verifies the native login both before and after
@@ -153,19 +193,8 @@ func claudeQuotaLogin(ctx context.Context, p ClaudeUsageProfile, expected ops.Us
 	return n, nil
 }
 
-func probeClaudeLimits(ctx context.Context, p ClaudeUsageProfile, expected ops.UsageAccount) (ops.UsageAccount, error) {
+func probeClaudeLimits(ctx context.Context, p ClaudeUsageProfile, home string, expected ops.UsageAccount, login nativeAccount, stillCurrent func() bool) (ops.UsageAccount, error) {
 	var empty ops.UsageAccount
-	home := p.processHome
-	if p.Home != "" {
-		home = p.Home
-	}
-	if !filepath.IsAbs(home) {
-		return empty, claudeQueryUnsupported
-	}
-	login, err := claudeQuotaLogin(ctx, p, expected)
-	if err != nil {
-		return empty, err
-	}
 	child, cancel := context.WithTimeout(ctx, 6*time.Second)
 	defer cancel()
 	cmd, err := nativeCommand(child, "claude", "-p", "--input-format", "stream-json", "--output-format", "stream-json",
@@ -197,7 +226,7 @@ func probeClaudeLimits(ctx context.Context, p ClaudeUsageProfile, expected ops.U
 	if err := cmd.Start(); err != nil {
 		return empty, claudeQueryUnavailable
 	}
-	a, err := claudeQuotaExchange(in, out, expected, login)
+	a, err := claudeQuotaExchange(in, out, expected, login, stillCurrent)
 	_ = in.Close()
 	// EOF normally terminates the native reader. Bound a failed cleanup
 	// to this command and its helper processes.
@@ -211,16 +240,13 @@ func probeClaudeLimits(ctx context.Context, p ClaudeUsageProfile, expected ops.U
 	if child.Err() != nil || waitErr != nil {
 		return empty, claudeQueryUnavailable
 	}
-	if _, err := claudeQuotaLogin(ctx, p, expected); err != nil {
-		return empty, err
-	}
 	return a, nil
 }
 
 // The CLI emits notifications interleaved with control responses. Refuse
 // requests for work instead of answering them. Only decode the projected
 // fields used for the identity and quota checks, with a total input bound.
-func claudeQuotaExchange(in io.Writer, out io.Reader, expected ops.UsageAccount, login nativeAccount) (ops.UsageAccount, error) {
+func claudeQuotaExchange(in io.Writer, out io.Reader, expected ops.UsageAccount, login nativeAccount, stillCurrent func() bool) (ops.UsageAccount, error) {
 	var empty ops.UsageAccount
 	scan := bufio.NewScanner(io.LimitReader(out, 1<<20))
 	scan.Buffer(make([]byte, 16<<10), 512<<10)
@@ -285,6 +311,9 @@ func claudeQuotaExchange(in io.Writer, out io.Reader, expected ops.UsageAccount,
 		init.Account.PlanTier != "" && init.Account.PlanTier != login.PlanTier ||
 		init.Account.SubscriptionType != "" && expected.Plan != "" && titlePlan != claudePlanKey(expected.Plan) {
 		return empty, claudeQueryChanged
+	}
+	if stillCurrent != nil && !stillCurrent() {
+		return empty, claudeQueryUnavailable
 	}
 	var data claudePlanUsage
 	if err := call(map[string]any{"subtype": "get_usage", "skip_behaviors": true}, &data); err != nil {

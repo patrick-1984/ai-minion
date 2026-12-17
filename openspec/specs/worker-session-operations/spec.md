@@ -253,7 +253,7 @@ A Worker SHALL accept a monitor write only for an unexpired matching request on 
 
 #### Scenario: Retain authority during a rolling upgrade
 
-- **WHEN** the connected Worker does not advertise the monitor feature or the session is not shared
+- **WHEN** the connected Worker does not advertise the monitor feature or the unshared session lacks a supported private refresh selection
 - **THEN** regular usage collection can continue but the Hub cannot fall back to an unguarded message
 
 [Source](../../../internal/hub/server/usage_monitor.go) · [TestUsageMonitorBoundedChecks](../../../internal/hub/server/usage_monitor_test.go)
@@ -359,6 +359,51 @@ A Worker SHALL accept a monitor write only for an unexpired matching request on 
 
 <!-- transition {"id":"subscription-monitors.transient","from":"monitor.dispatched","to":"monitor.marked","actor":"hub","event":"settle","outcome":"defer","expect":{"forced":false,"staged":false,"retryable":true},"source":["code:internal/worker/agent/usage_monitor.go","op:send_text","feature:usage.monitor.v1","feature:send_text.agent_only","feature:send_text.submit"],"test":"internal/worker/agent/usage_monitor_linux_test.go::TestUsageMonitorTmux","via":["test"],"logs":["usage_monitor.prompt@hub-audit"],"paths":["internal/worker/term/tmux/monitor_linux.go","internal/hub/store/usage_monitor_prompt.go"],"guard":"temporary pane or deadline failure before staging"} -->
 
+#### Scenario: Deliver the fixed quota refresh through a live private monitor
+
+- **WHEN** the current owner has explicitly selected private monitoring and the approved Linux Worker verifies the live connection, access map, matching request, subscription and idle Claude pane
+- **THEN** the Worker can send only the fixed prompt under the active selection and ordinary console access remains subject to sharing
+
+[Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.private-monitor-selected","from":"monitor.dispatched","to":"monitor.waiting","actor":"worker","event":"apply-private-monitor-prompt","outcome":"fixed-prompt","expect":{"fixedPromptOnly":true,"ordinaryConsoleGranted":false,"sessionChoiceVerified":true},"source":["code:internal/worker/agent/usage_monitor.go","op:send_text","op:worker_usage","feature:usage.monitor.v1","feature:usage.monitor.private.v1"],"paths":["internal/worker/agent/opserver.go","internal/worker/agent/mod_connector.go","internal/worker/term/tmux/monitor_linux.go","internal/proto/features.go","internal/ops/usage_monitor.go"],"test":"internal/worker/agent/usage_monitor_linux_test.go::TestUsageMonitorTmux","via":["test"],"logs":[],"requires":["fixed-prompt","refused"],"noLog":"The fixture observes the operation result and affected local state directly."} -->
+
+#### Scenario: Refuse private input without current owner and terminal proof
+
+- **WHEN** a direct caller, preview-only Worker, changed subscription or occupied editor attempts or receives the private refresh
+- **THEN** the Worker withholds input without opening the console or changing the existing draft
+
+[Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.private-monitor-refused","from":"monitor.dispatched","to":"monitor.marked","actor":"worker","event":"apply-private-monitor-prompt","outcome":"refused","expect":{"draftPreserved":true,"indirectCallerAuthorized":false,"wrongAccountAccepted":false,"ordinaryConsoleGranted":false},"source":["code:internal/worker/agent/usage_monitor.go","op:send_text","op:worker_usage","feature:usage.monitor.v1","feature:usage.monitor.private.v1"],"paths":["internal/worker/agent/opserver.go","internal/worker/term/tmux/monitor_linux.go","internal/ops/worker_ops.go"],"test":"internal/worker/agent/usage_monitor_linux_test.go::TestUsageMonitorTmux","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly."} -->
+
+#### Scenario: Keep the partial result when the private stream ends after paste
+
+- **WHEN** the live private operation stream ends after the fixed text may have been pasted and before submission
+- **THEN** the Worker withholds Enter, keeps the composer contents and records a partial or uncertain result that a replay cannot repeat
+
+[Source](../../../internal/worker/agent/opserver.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.private-monitor-stream-reset","from":"monitor.dispatched","to":"monitor.waiting","actor":"worker","event":"fence-private-monitor-submit","outcome":"stream-ended","expect":{"enterSent":false,"partialResultRetained":true,"replayInputSent":false},"source":["code:internal/worker/agent/opserver.go","op:send_text","op:worker_usage","feature:usage.monitor.v1","feature:usage.monitor.private.v1"],"paths":["internal/worker/agent/usage_monitor.go","internal/worker/agent/exec_write.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_monitor_linux_test.go::TestUsageMonitorTmux","via":["test"],"logs":[],"requires":["stream-ended","paused"],"noLog":"The fixture observes the operation result and affected local state directly."} -->
+
+#### Scenario: Honor a Worker pause before submission
+
+- **WHEN** work pauses after staging the fixed text on the private pane
+- **THEN** the Worker withholds Enter and preserves the partial result
+
+[Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.private-monitor-pause-after-paste","from":"monitor.dispatched","to":"monitor.waiting","actor":"worker","event":"fence-private-monitor-submit","outcome":"paused","expect":{"enterSent":false,"partialResultRetained":true},"source":["code:internal/worker/agent/usage_monitor.go","op:send_text","op:worker_usage","feature:usage.monitor.v1","feature:usage.monitor.private.v1"],"paths":["internal/worker/agent/mod_opserver.go","internal/worker/agent/opserver.go","internal/worker/agent/pause_work.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_monitor_linux_test.go::TestUsageMonitorTmux","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly."} -->
+
+#### Scenario: Require the private refresh capability on the guarded protocol
+
+- **WHEN** a monitored status or write request specifies private Claude refresh
+- **THEN** the operation requires the private-prompt capability, limits the prompt to the fixed text and refuses unrelated harnesses and combined maintenance
+
+[Source](../../../internal/ops/features.go) · [TestPrivateMonitorScope](../../../internal/ops/usage_monitor_test.go)
+
+<!-- transition {"id":"worker-session-operations.private-monitor-feature","from":"monitor.checking","to":"monitor.checking","actor":"worker","event":"validate-private-monitor-shape","outcome":"feature-required","expect":{"negotiatedFeatureRequired":true,"arbitraryTextAccepted":false,"maintenanceAllowsPrivatePrompt":false},"source":["code:internal/ops/features.go","op:send_text","op:worker_usage","feature:usage.monitor.v1","feature:usage.monitor.private.v1"],"paths":["internal/ops/usage_monitor.go","internal/ops/worker_ops.go","internal/ops/usage_maintenance.go","internal/proto/features.go"],"test":"internal/ops/usage_monitor_test.go::TestPrivateMonitorScope","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
 ### Requirement: Constrain maintenance to the selected local harness and work boundary
 
 The Worker MUST recheck the selected enrollment, process, account and safe pane state before a maintenance effect. Installation SHALL use a verified supported user-local distribution. A reported restart MUST verify the actual process, conversation or reader, and running release. Incomplete evidence SHALL preserve existing work or record uncertainty.
@@ -374,7 +419,7 @@ The Worker MUST recheck the selected enrollment, process, account and safe pane 
 
 #### Scenario: Keep an unsafe or busy Claude pane intact
 
-- **WHEN** the terminal has a draft, acquires an attachment, lacks a safe restart offer, or installation scope is shared or restricted
+- **WHEN** the terminal has a draft, acquires an attachment, lacks a safe restart offer, or an installation mutation would affect a shared or restricted installation
 - **THEN** the Worker reports installed, busy or unsupported as appropriate and withholds unsafe restart input
 
 [Source](../../../internal/worker/agent/usage_maintenance_linux.go) · [TestUsageMaintenanceClaudeNativeTmux](../../../internal/worker/agent/usage_maintenance_linux_test.go)
@@ -425,6 +470,60 @@ The Worker MUST recheck the selected enrollment, process, account and safe pane 
 [Source](../../../internal/worker/store/usage_maintenance.go) · [TestUsageMaintenanceReceiptSurvivesRestartAndFencesConcurrentChanges](../../../internal/worker/store/usage_maintenance_test.go)
 
 <!-- transition {"id":"worker-session-operations.maintain-worker-receipt","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"advance-maintenance-receipt","outcome":"one-current-transition","expect":{"receiptRecovered":true,"concurrentTransitions":1,"transferredGrantCanWrite":false},"source":["code:internal/worker/store/usage_maintenance.go","scheduler:usage_maintenance","migration:worker/0021_usage_maintenance"],"test":"internal/worker/store/usage_maintenance_test.go::TestUsageMaintenanceReceiptSurvivesRestartAndFencesConcurrentChanges","via":["test"],"logs":[],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/agent/usage_maintenance_codex_linux.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Maintain a selected unshared harness through its own authorization
+
+- **WHEN** an independent maintenance selection reaches the approved owner's connection with a current access map, matching enrollment, exact session and verified subscription
+- **THEN** the Worker can perform the supported maintenance without granting console access or authorizing other sessions
+
+[Source](../../../internal/worker/agent/usage_maintenance_linux.go) · [TestUsageMaintenanceClaudeNativeTmux](../../../internal/worker/agent/usage_maintenance_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.private-maintenance-owner","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"apply-private-maintenance","outcome":"selected","expect":{"ordinaryConsoleWriteAllowed":false,"independentMaintenanceVerified":true},"source":["code:internal/worker/agent/usage_maintenance_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/opserver.go","internal/worker/store/usage_maintenance.go","internal/ops/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_linux_test.go::TestUsageMaintenanceClaudeNativeTmux","via":["test"],"logs":[],"requires":["selected","forbidden","map-required"],"noLog":"The fixture observes the operation result and affected local state directly."} -->
+
+#### Scenario: Refuse indirect and unverified maintenance authority
+
+- **WHEN** the caller lacks the current owner's approved enrollment, attempts through an indirect principal or cannot prove current private maintenance authority
+- **THEN** the Worker refuses the effect without opening the console
+
+[Source](../../../internal/worker/agent/opserver.go) · [TestUsageMaintenanceWireRefusesIndirectCallers](../../../internal/worker/agent/usage_maintenance_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.private-maintenance-refused","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"apply-private-maintenance","outcome":"forbidden","expect":{"indirectAuthorized":false,"ordinaryConsoleGranted":false},"source":["code:internal/worker/agent/opserver.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_linux_test.go::TestUsageMaintenanceWireRefusesIndirectCallers","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+#### Scenario: Keep maintenance of an unshared session behind the current access map
+
+- **WHEN** the authenticated owner reaches an unshared Linux session on a connection without access-map enforcement
+- **THEN** the Worker refuses maintenance and preserves the existing private console state
+
+[Source](../../../internal/worker/agent/usage_maintenance_linux.go) · [TestUsageMaintenanceClaudeNativeTmux](../../../internal/worker/agent/usage_maintenance_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.private-maintenance-requires-map","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"apply-private-maintenance","outcome":"map-required","expect":{"legacyUnsharedMaintenanceAllowed":false,"ordinaryConsoleGranted":false,"installationMutation":false},"source":["code:internal/worker/agent/usage_maintenance_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/opserver.go","internal/worker/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_linux_test.go::TestUsageMaintenanceClaudeNativeTmux","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+#### Scenario: Verify a native Claude foreground job below its waiting shell
+
+- **WHEN** a supported native Claude child owns the pane foreground and uses only verified launch options while its shell waits
+- **THEN** the Worker confirms the observed role, launch settings and exact conversation throughout the restart, and withholds input if the pane returns to the shell
+
+[Source](../../../internal/worker/agent/usage_maintenance_install_linux.go) · [TestUsageMaintenanceClaudeNativeTmux](../../../internal/worker/agent/usage_maintenance_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.maintain-claude-waiting-shell","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"maintain-native-claude-foreground","outcome":"verified-child","expect":{"nativeChildRequired":true,"waitingShellReceivesInput":false,"launchPolicyPreserved":true,"matchingConversation":true},"source":["code:internal/worker/agent/usage_maintenance_install_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/term/tmux/monitor_linux.go","internal/worker/agentdetect/procsource.go","internal/worker/agent/testdata/usage-maintenance/main.go"],"test":"internal/worker/agent/usage_maintenance_linux_test.go::TestUsageMaintenanceClaudeNativeTmux","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly."} -->
+
+#### Scenario: Adopt an already verified release without touching a sibling
+
+- **WHEN** a private native Claude job offers a restart and an independently verified newer release is already installed while a sibling uses the installation
+- **THEN** only the selected job adopts the new version, the sibling remains on its old release and no installation mutation is made
+
+[Source](../../../internal/worker/agent/usage_maintenance_linux.go) · [TestUsageMaintenanceClaudeNativeTmux](../../../internal/worker/agent/usage_maintenance_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.maintain-claude-already-installed","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"maintain-native-claude-foreground","outcome":"already-installed","expect":{"siblingVersionPreserved":true,"packageMutation":false,"selectedVersionVerified":true},"source":["code:internal/worker/agent/usage_maintenance_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_install_linux.go","internal/worker/term/tmux/monitor_linux.go","internal/worker/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_linux_test.go::TestUsageMaintenanceClaudeNativeTmux","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly."} -->
+
+#### Scenario: Withhold handoff across an unverified launcher or changed runtime policy
+
+- **WHEN** the selected program lacks current foreground job control, uses an unsupported launch option or copied launcher, or resumes with a different validated model, effort or conversation
+- **THEN** the Worker withholds unsafe input or reports an uncertain handoff after possible commitment
+
+[Source](../../../internal/worker/agent/usage_maintenance_install_linux.go) · [TestUsageMaintenanceClaudeNativeTmux](../../../internal/worker/agent/usage_maintenance_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.maintain-claude-unsupported-launcher","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"maintain-native-claude-foreground","outcome":"unverified","expect":{"unknownLauncherExecuted":false,"changedPolicyConfirmed":false,"wrongConversationConfirmed":false},"source":["code:internal/worker/agent/usage_maintenance_install_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/store/usage_maintenance.go","internal/worker/agent/usage_maintenance_linux_test.go"],"test":"internal/worker/agent/usage_maintenance_linux_test.go::TestUsageMaintenanceClaudeNativeTmux","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
 
 ### Requirement: Maintain a dedicated Codex reader through its local foreground lease
 
@@ -483,3 +582,92 @@ The Linux Worker SHALL bind a dedicated Codex account reader to a verified same-
 [Source](../../../internal/cli/worker_codex_monitor_linux.go) · [TestDedicatedCodexMonitorLease](../../../internal/worker/agent/codex_monitor_linux_test.go)
 
 <!-- transition {"id":"worker-session-operations.dedicated-codex-close","from":"worker.ready","to":"worker.ready","actor":"operator","event":"close-dedicated-reader","outcome":"shell-restored","expect":{"originalShellAvailable":true,"leaseReleased":true},"source":["code:internal/cli/worker_codex_monitor_linux.go","cli:worker codex-monitor","local:worker_codex_monitor"],"test":"internal/worker/agent/codex_monitor_linux_test.go::TestDedicatedCodexMonitorLease","via":["test","worker"],"logs":[],"paths":["internal/worker/agent/codex_monitor_linux.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+### Requirement: Maintain a supported signed standalone Codex installation
+
+On Linux amd64 and arm64 the Worker MAY maintain a supported user-owned standalone Codex installation for the exact isolated profile. It MUST verify the exact signed vendor release and authenticated transparency evidence before staging. It SHALL preserve earlier releases, coordinate with the vendor installer and fence the selector change with current authorization and a durable receipt.
+
+#### Scenario: Install a verified standalone package without restarting the ordinary conversation
+
+- **WHEN** a current selected Codex subscription uses a supported tracked layout without a conflicting installer or consumer and the vendor offers a newer verified release
+- **THEN** the Worker installs and selects the verified package while the existing interactive process, account and binding continue unchanged
+
+[Source](../../../internal/worker/agent/usage_maintenance_standalone_linux.go) · [TestUsageMaintenanceStandaloneCodexPreservesRunningProfile](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.maintain-standalone-codex","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"stage-codex-standalone","outcome":"installed-only","expect":{"previousReleasePreserved":true,"ordinaryProcessPreserved":true,"packageSelectorAdvanced":true,"bindingChanged":false},"source":["code:internal/worker/agent/usage_maintenance_standalone_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go","internal/worker/store/usage_maintenance.go","internal/version/codex_verify_linux.go"],"test":"internal/worker/agent/usage_maintenance_standalone_linux_test.go::TestUsageMaintenanceStandaloneCodexPreservesRunningProfile","via":["test"],"logs":[],"requires":["installed-only","wrong-layout","local-policy-refused"],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+#### Scenario: Honor the pinned release and competing vendor installer
+
+- **WHEN** the selected standalone installation is pinned or its vendor installation lock is held
+- **THEN** the Worker withholds the update without downloading a package or changing the selector
+
+[Source](../../../internal/worker/agent/usage_maintenance_standalone_linux.go) · [TestUsageMaintenanceStandaloneCodexPreservesRunningProfile](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.maintain-standalone-codex-local-policy","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"stage-codex-standalone","outcome":"local-policy-refused","expect":{"pinnedReleasePreserved":true,"competingInstallerHonored":true,"downloads":0},"source":["code:internal/worker/agent/usage_maintenance_standalone_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go","internal/worker/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_standalone_linux_test.go::TestUsageMaintenanceStandaloneCodexPreservesRunningProfile","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+#### Scenario: Refuse an archive outside the supported installation layout
+
+- **WHEN** a candidate archive contains a path outside the allowed package entries, a link or a special file
+- **THEN** the Worker rejects the archive before changing the current selector
+
+[Source](../../../internal/worker/agent/usage_maintenance_standalone_linux.go) · [TestCodexStandaloneArchiveRefusesUnownedEntries](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.maintain-standalone-codex-archive-refused","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"stage-codex-standalone","outcome":"wrong-layout","expect":{"selectorChanged":false,"externalPathWritten":false,"linkAccepted":false},"source":["code:internal/worker/agent/usage_maintenance_standalone_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/version/codex_verify_linux.go"],"test":"internal/worker/agent/usage_maintenance_standalone_linux_test.go::TestCodexStandaloneArchiveRefusesUnownedEntries","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+#### Scenario: Require the exact signed release and transparency proof
+
+- **WHEN** the Worker checks a standalone release for staging
+- **THEN** only the exact signed bytes for the requested tag with an authenticated inclusion proof can serve as release evidence
+
+[Source](../../../internal/version/codex_verify_linux.go) · [TestCodexStandaloneReleaseAuthenticity](../../../internal/version/codex_verify_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.maintain-standalone-codex-signature","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"verify-codex-standalone-source","outcome":"verified-exact-release","expect":{"validSignatureAccepted":true,"wrongTagAccepted":false,"changedBytesAccepted":false,"missingProofAccepted":false},"source":["code:internal/version/codex_verify_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_standalone_linux.go"],"test":"internal/version/codex_verify_linux_test.go::TestCodexStandaloneReleaseAuthenticity","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+#### Scenario: Reconcile a verified selector after a lost checkpoint
+
+- **WHEN** the standalone selector already points to the exact verified candidate and the durable receipt can prove the switched directory
+- **THEN** the Worker reconciles the stale tracking marker from that receipt and reports the installation without downloading or installing it again
+
+[Source](../../../internal/worker/agent/usage_maintenance_standalone_linux.go) · [TestUsageMaintenanceStandaloneCodexPreservesRunningProfile](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.maintain-standalone-codex-checkpoint","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"reconcile-codex-standalone","outcome":"checkpoint-recovered","expect":{"committedDirectoryVerified":true,"repeatedDownload":false,"extraSelectorChange":false,"trackingReconciled":true},"source":["code:internal/worker/agent/usage_maintenance_standalone_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go","internal/worker/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_standalone_linux_test.go::TestUsageMaintenanceStandaloneCodexPreservesRunningProfile","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+#### Scenario: Report a newer selection installed by the vendor
+
+- **WHEN** the foreground executable is an older verified version and the same tracked installation already selects a newer verified version without a Worker receipt
+- **THEN** the Worker reports the installed version without changing the selection, downloading another package or restarting the active process
+
+[Source](../../../internal/worker/agent/usage_maintenance_standalone_linux.go) · [TestUsageMaintenanceStandaloneCodexObservesVendorUpdate](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.standalone-vendor-selected","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"observe-vendor-selection","outcome":"vendor-selected","expect":{"selectorUnchanged":true,"existingProcessPreserved":true,"downloads":0},"source":["code:internal/worker/agent/usage_maintenance_standalone_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go","internal/worker/store/usage_maintenance.go","internal/version/codex_verify_linux.go"],"test":"internal/worker/agent/usage_maintenance_standalone_linux_test.go::TestUsageMaintenanceStandaloneCodexObservesVendorUpdate","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+#### Scenario: Recover a dead Worker lock and retain locks belonging to other installers
+
+- **WHEN** the Worker holds the vendor file lock and encounters a fallback installation lock
+- **THEN** it reclaims only its positively identified orphan after verifying the former owner is gone. It preserves live, unmarked and unrelated installer locks
+
+[Source](../../../internal/worker/agent/usage_maintenance_standalone_linux.go) · [TestCodexStandaloneLockRecoversOnlyDeadWorker](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.standalone-fallback-lock","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"recover-vendor-lock","outcome":"fallback-lock","expect":{"vendorLockPreserved":true,"liveLockPreserved":true,"deadWorkerRecovered":true},"source":["code:internal/worker/agent/usage_maintenance_standalone_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go","internal/worker/store/usage_maintenance.go","internal/version/codex_verify_linux.go"],"test":"internal/worker/agent/usage_maintenance_standalone_linux_test.go::TestCodexStandaloneLockRecoversOnlyDeadWorker","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+#### Scenario: Keep unsupported startup actions outside the native update check
+
+- **WHEN** the selected standalone client profile configures executable startup actions or an unsupported provider
+- **THEN** the Worker declines that configuration without running the configured action or borrowing an unrelated subscription
+
+[Source](../../../internal/worker/agent/usage_maintenance_standalone_linux.go) · [TestCodexStandalonePreferencesRefuseExecutableConfig](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.standalone-preferences","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"check-startup-preferences","outcome":"preferences","expect":{"unsupportedSettingsAccepted":false},"source":["code:internal/worker/agent/usage_maintenance_standalone_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go","internal/worker/store/usage_maintenance.go","internal/version/codex_verify_linux.go"],"test":"internal/worker/agent/usage_maintenance_standalone_linux_test.go::TestCodexStandalonePreferencesRefuseExecutableConfig","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+### Requirement: Resume only a verified standalone dedicated Codex reader
+
+The Worker MAY replace its own standalone Codex reader under its existing local foreground lease. It MUST verify the replacement release, account and private runtime capability before reporting resume. The ordinary interactive Codex process SHALL remain available to its owner.
+
+#### Scenario: Resume only the Worker-owned standalone reader
+
+- **WHEN** an isolated tracked standalone installation supplies a verified replacement binary that passes the dedicated reader preflight
+- **THEN** the Worker closes the previously selected reader and confirms the replacement for the same account through the local lease
+
+[Source](../../../internal/worker/agent/codex_monitor_linux.go) · [TestDedicatedCodexMonitorLease](../../../internal/worker/agent/codex_monitor_linux_test.go)
+
+<!-- transition {"id":"worker-session-operations.dedicated-standalone-codex-resume","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"maintain-codex-standalone-reader","outcome":"resumed","expect":{"sameAccountConfirmed":true,"dedicatedLeaseRequired":true,"interactiveConversationRestarted":false},"source":["code:internal/worker/agent/codex_monitor_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_standalone_linux.go","internal/version/codex_verify_linux.go","internal/worker/agent/usage_maintenance_codex_linux.go","internal/worker/store/usage_maintenance.go"],"test":"internal/worker/agent/codex_monitor_linux_test.go::TestDedicatedCodexMonitorLease","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly."} -->

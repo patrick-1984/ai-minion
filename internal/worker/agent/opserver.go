@@ -504,14 +504,32 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		// Hub learns the rule in force from the event stream on reconnect.
 		write = op.ChangesState()
 	}
-	// A write is not cut off by the loss of the link: whatever it does to the
-	// pane is recorded in the result cache either way.
+	// Only the approved live owner's operation stream can carry a
+	// private quota prompt. The text handler still requires its exact
+	// validated monitor shape, matching process, account and usage grant.
+	privatePrompt := false
+	if rq.Op == ops.OpSendText && mrq != nil && l != nil && !l.Welcome.Pending &&
+		l.Welcome.WorkerID == s.cfg.Policy.WorkerID() && l.Welcome.OwnerID == s.cfg.Policy.OwnerID() &&
+		rq.Origin != nil && rq.Origin.Kind == proto.OriginUser && rq.Origin.ActorID == "" &&
+		rq.Origin.UserID == l.Welcome.OwnerID && rq.FrameRequestID != "" {
+		var args ops.SendTextArgs
+		privatePrompt = json.Unmarshal(rq.Args, &args) == nil && args.Monitor != nil &&
+			args.Monitor.PrivatePrompt && args.Validate() == nil && args.RequestID == rq.FrameRequestID
+	}
+	// Ordinary writes finish and record what happened to the pane even
+	// after disconnect. A private refresh needs the live scheduler stream
+	// at both terminal effects. The writer still stores its durable result.
 	base := linkCtx
-	if write {
+	if write && !privatePrompt {
 		base = context.WithoutCancel(linkCtx)
 	}
 	ctx, cancel := context.WithTimeout(base, s.cfg.ExecTimeout)
 	defer cancel()
+	if privatePrompt {
+		ctx = context.WithValue(ctx, privatePromptLinkKey{}, privatePromptLink{
+			ctx: linkCtx, owner: l.Welcome.OwnerID, worker: l.Welcome.WorkerID, paused: s.cfg.WorkPaused,
+		})
+	}
 	maintenance := rq.Op == ops.OpUsageMaintenance
 	if maintenance {
 		if l == nil || l.Welcome.Pending || l.Welcome.WorkerID != s.cfg.Policy.WorkerID() || l.Welcome.OwnerID != rq.Origin.UserID {
@@ -520,8 +538,8 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		}
 		ctx = context.WithValue(ctx, usageMaintenanceLinkKey{}, usageMaintenanceLink{ctx: linkCtx, paused: s.cfg.WorkPaused})
 	}
-	if !write {
-		// A read also ends when the server stops.
+	if !write || privatePrompt {
+		// Reads and unshared scheduled refreshes end when the server stops.
 		defer context.AfterFunc(s.stopCtx, cancel)()
 	}
 	// The Hub resets the stream when its caller goes away and sends nothing
@@ -541,7 +559,7 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 			return
 		}
 		abandoned.Store(true)
-		if maintenance {
+		if maintenance || privatePrompt {
 			cancel()
 		}
 		if !write {

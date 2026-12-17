@@ -36,7 +36,12 @@ var runCodexNPM = runCodexNPMInstall
 // executing its existing inode when the package directory is exchanged.
 type codexMaintenanceInstall struct {
 	home, prefix, packageDir, platform, triple string
+	standaloneLauncher                         string
+	standalonePolicy                           string
+	standaloneProbeConfig                      bool
 }
+
+func (c codexMaintenanceInstall) standalone() bool { return c.standaloneLauncher != "" }
 
 func readCodexMaintenance(current monitorSession, receipt store.UsageMaintenanceReceipt) (codexMaintenanceInstall, bool) {
 	p := current.process
@@ -66,6 +71,16 @@ func readCodexMaintenance(current monitorSession, receipt store.UsageMaintenance
 		hasMonitorEnv(raw, "NPM_CONFIG_REGISTRY", "npm_config_registry", "NPM_CONFIG_USERCONFIG", "npm_config_userconfig",
 			"NPM_CONFIG_GLOBALCONFIG", "npm_config_globalconfig", "LD_PRELOAD", "LD_LIBRARY_PATH") {
 		return codexMaintenanceInstall{}, false
+	}
+	if c, ok := standaloneCodexInstall(p, raw); ok && c.standaloneLaunchMatches(args[0], raw) {
+		c.standalonePolicy, c.standaloneProbeConfig = standaloneOrdinaryPolicy(p.profile, dir, args)
+		if c.standalonePolicy == "" {
+			return codexMaintenanceInstall{}, false
+		}
+		if file, match := c.runningBinary(current, receipt); match {
+			_ = file.Close()
+			return c, true
+		}
 	}
 	for _, c := range codexMaintenanceCandidates(home) {
 		if c.supportsNPMConfig(raw) && ownedMaintenanceDir(c.packageDir) && ownedMaintenanceDir(filepath.Join(c.prefix, "bin")) && c.launcherOK() {
@@ -133,6 +148,10 @@ func codexNPMPackage(prefix string) string {
 }
 
 func (c codexMaintenanceInstall) launcherOK() bool {
+	if c.standalone() {
+		_, _, ok := c.standaloneSelection()
+		return ok
+	}
 	launcher := filepath.Join(c.prefix, "bin", "codex")
 	info, err := os.Lstat(launcher)
 	if err != nil || info.Mode()&os.ModeSymlink == 0 {
@@ -184,6 +203,14 @@ func (c codexMaintenanceInstall) runningBinary(current monitorSession, receipt s
 		_ = f.Close()
 		return nil, false
 	}
+	if c.standalone() {
+		release := filepath.Dir(filepath.Dir(path))
+		if filepath.Dir(release) == filepath.Join(c.packageDir, "releases") && path == filepath.Join(release, "bin", "codex") {
+			return f, true
+		}
+		_ = f.Close()
+		return nil, false
+	}
 	for _, want := range c.binaryPaths(c.packageDir) {
 		if path == want {
 			return f, true
@@ -207,6 +234,9 @@ func codexRunningIdentity(current monitorSession, info os.FileInfo) string {
 }
 
 func (c codexMaintenanceInstall) installedBinary(dir string) (*os.File, string, bool) {
+	if c.standalone() {
+		return c.standaloneInstalledBinary(dir)
+	}
 	if !ownedMaintenanceDir(dir) {
 		return nil, "", false
 	}
@@ -273,7 +303,11 @@ func (c codexMaintenanceInstall) version(ctx context.Context, exe *os.File) stri
 func (c codexMaintenanceInstall) confirmAccount(ctx context.Context, exe *os.File, profile string, target ops.UsageMonitorTarget) string {
 	probe, stop := context.WithTimeout(ctx, 2*time.Second)
 	defer stop()
-	cmd := exec.CommandContext(probe, "/proc/self/fd/3", "app-server", "--listen", "stdio://")
+	args := []string{"app-server", "--listen", "stdio://"}
+	if c.standaloneProbeConfig {
+		args = []string{"--disable", "hooks", "--disable", "plugins", "--disable", "apps", "app-server", "--listen", "stdio://", "--strict-config"}
+	}
+	cmd := exec.CommandContext(probe, "/proc/self/fd/3", args...)
 	cmd.Args[0] = exe.Name()
 	cmd.ExtraFiles = []*os.File{exe}
 	cmd.Env = []string{"HOME=" + c.home, "CODEX_HOME=" + profile, "PATH=/usr/bin:/bin", "TERM=dumb", codexRemoteControlOff + "=1"}
@@ -358,6 +392,9 @@ func (c codexMaintenanceInstall) stage(ctx context.Context, desired string) (str
 	if _, ok := stableHarnessVersion(desired); !ok {
 		return "", nil, false
 	}
+	if c.standalone() {
+		return c.stageStandalone(ctx, desired)
+	}
 	// Use a private prefix on the same filesystem. npm never writes to the
 	// live prefix, a global lockfile, a shell profile or a shared npm cache.
 	stage, err := os.MkdirTemp(filepath.Dir(c.packageDir), ".minion-codex-")
@@ -403,9 +440,26 @@ func runCodexNPMInstall(ctx context.Context, home, stage, desired string) bool {
 }
 
 func (c codexMaintenanceInstall) exclusive(ctx context.Context, pid int) bool {
+	if c.standalone() {
+		return c.exclusiveStandalone(ctx, pid)
+	}
 	return exclusiveMaintenanceUse(ctx, pid, func(path string) bool {
 		return strings.HasPrefix(path, c.packageDir+string(filepath.Separator))
 	})
+}
+
+func (c codexMaintenanceInstall) lock() (func(), bool) {
+	if c.standalone() {
+		return lockStandaloneCodex(c.packageDir)
+	}
+	return lockMaintenanceDirectory(filepath.Dir(c.packageDir))
+}
+
+func (c codexMaintenanceInstall) latest(ctx context.Context) string {
+	if c.standalone() {
+		return c.standaloneLatest(ctx)
+	}
+	return codexLatestNPMRelease(ctx)
 }
 
 func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenanceResult {
@@ -423,10 +477,13 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 	if !ok {
 		return ops.UsageMaintenanceResult{Status: "unsupported"}
 	}
+	if c.standalone() && c.standaloneMarker() == "" {
+		return ops.UsageMaintenanceResult{Status: m.standaloneHold(c)}
+	}
 	result := ops.UsageMaintenanceResult{Status: "unavailable"}
 	// This directory survives a package exchange, so other Workers using the
 	// same prefix cannot take separate locks on the old and new package.
-	unlock, ok := lockMaintenanceDirectory(filepath.Dir(c.packageDir))
+	unlock, ok := c.lock()
 	if !ok {
 		result.Status = "busy"
 		return result
@@ -441,11 +498,22 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 	if err != nil {
 		return result
 	}
-	result.RunningVersion = c.version(ctx, running)
+	runsSelectedRelease := true
+	if c.standalone() {
+		result.RunningVersion, runsSelectedRelease = c.standaloneRunningVersion(ctx, running)
+	} else {
+		result.RunningVersion = c.version(ctx, running)
+	}
 	bin, installed, ok := c.installedBinary(c.packageDir)
 	candidateOK := false
 	if ok {
-		candidateOK = c.version(ctx, bin) == installed
+		if c.standalone() {
+			info, err := bin.Stat()
+			candidateOK = err == nil && (installed == result.RunningVersion && os.SameFile(info, runningInfo) ||
+				c.verifyStandaloneExecutable(ctx, bin, installed))
+		} else {
+			candidateOK = c.version(ctx, bin) == installed
+		}
 		_ = bin.Close()
 	}
 	if m.sameSelection() && m.receipt.Phase == "installing" && (!ok || installed != m.receipt.Available) {
@@ -458,11 +526,28 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 	if !candidateOK || result.RunningVersion == "" {
 		return result
 	}
+	if c.standaloneProbeConfig && compareHarnessVersions(result.RunningVersion, "0.178.0") < 0 {
+		result.Status = "unsupported"
+		return result
+	}
 	if reason := c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor); reason != "" {
 		result.Status = reason
 		return result
 	}
-	result.AvailableVersion = codexLatestNPMRelease(ctx)
+	if c.standalone() && !m.standaloneTracking(ctx, c, installed, func(ctx context.Context) bool { return m.codexCommitReady(ctx, current, c) }) {
+		result.Status = m.standaloneHold(c)
+		return result
+	}
+	executable := codexRunningIdentity(current, runningInfo)
+	if c.standalone() && !runsSelectedRelease && !m.standaloneCanAdvance(c, installed, result.RunningVersion, executable) {
+		// An update selected by the vendor can be observed independently.
+		// It confers no authority to advance the install during this TUI.
+		if compareHarnessVersions(installed, result.RunningVersion) > 0 && m.codexCommitReady(ctx, current, c) {
+			result.Status, result.AvailableVersion = "installed", installed
+		}
+		return result
+	}
+	result.AvailableVersion = c.latest(ctx)
 	if result.AvailableVersion == "" {
 		return result
 	}
@@ -484,7 +569,7 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 	guard := func(ctx context.Context) bool {
 		return m.codexCommitReady(ctx, current, c) && c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor) == ""
 	}
-	result.Status = m.stageCodexPackage(ctx, c, result, codexRunningIdentity(current, runningInfo), guard)
+	result.Status = m.stageCodexPackage(ctx, c, result, executable, guard)
 	return result
 }
 
@@ -500,6 +585,9 @@ func (m *usageMaintenanceRun) stageCodexPackage(ctx context.Context, c codexMain
 	defer cleanup()
 	if !guard(ctx) {
 		return "busy"
+	}
+	if c.standalone() {
+		return m.promoteStandaloneCodex(ctx, c, candidate, result, executable, guard)
 	}
 	before, err := os.Stat(c.packageDir)
 	if err != nil {
@@ -575,7 +663,7 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 	}
 	c := monitor.pkg
 	result := ops.UsageMaintenanceResult{Status: "unavailable", RunningVersion: monitor.child.version}
-	unlock, ok := lockMaintenanceDirectory(filepath.Dir(c.packageDir))
+	unlock, ok := c.lock()
 	if !ok {
 		result.Status = "busy"
 		return result
@@ -599,10 +687,19 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 	if m.sameSelection() && m.receipt.Phase == "installing" && (!ok || installed != m.receipt.Available) {
 		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
 	}
-	if !ok || c.version(ctx, binary) != installed || compareHarnessVersions(installed, result.RunningVersion) < 0 {
+	if !ok || compareHarnessVersions(installed, result.RunningVersion) < 0 {
 		return result
 	}
-	result.AvailableVersion = codexLatestNPMRelease(ctx)
+	guard := func(ctx context.Context) bool { return m.dedicatedCodexReady(ctx, monitor, current) }
+	if c.standalone() {
+		if !c.verifyStandaloneExecutable(ctx, binary, installed) || !m.standaloneTracking(ctx, c, installed, guard) {
+			result.Status = m.standaloneHold(c)
+			return result
+		}
+	} else if c.version(ctx, binary) != installed {
+		return result
+	}
+	result.AvailableVersion = c.latest(ctx)
 	if result.AvailableVersion == "" {
 		return result
 	}
@@ -614,7 +711,6 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 		result.Status = "unsupported"
 		return result
 	}
-	guard := func(ctx context.Context) bool { return m.dedicatedCodexReady(ctx, monitor, current) }
 	if installed != result.AvailableVersion {
 		result.Status = m.stageCodexPackage(ctx, c, result, ops.UsageID("dedicated-codex-child", monitor.child.birth), guard)
 		if result.Status != "installed" {
@@ -690,7 +786,7 @@ func (m *usageMaintenanceRun) dedicatedCodexReady(ctx context.Context, monitor *
 	host, ok := m.host.(codexMaintenancePaneHost)
 	return ok && lease == monitor && status == "" && !now.session.Attached && now.pane.Same(original.pane) &&
 		monitor.child.live() && monitor.pkg.exclusive(ctx, monitor.child.process.Pid) && m.check(ctx) == "" &&
-		host.UsageMonitorDetached(ctx, now.pane, now.session.HostID)
+		host.UsageMonitorDetached(ctx, now.pane, now.session.HostID) && monitor.standaloneLeaseInstallCurrent(now)
 }
 
 func (m *usageMaintenanceRun) confirmDedicatedCodex(ctx context.Context, monitor *codexOwnedMonitor) ops.UsageMaintenanceResult {

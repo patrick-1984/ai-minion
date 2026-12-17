@@ -16,17 +16,23 @@ const UsageMonitorPrompt = "Reply OK only. No tools."
 // UsageMonitorTarget binds one short-lived check to both the Hub's usage
 // incarnation and a Worker-attested process. No profile path or key travels.
 type UsageMonitorTarget struct {
-	SessionID string `json:"session_id"`
-	Name      string `json:"name"`
-	AccountID string `json:"account_id,omitempty"`
-	Provider  string `json:"provider,omitempty"`
-	Harness   string `json:"harness"`
-	AuthMode  string `json:"auth_mode"`
-	Binding   string `json:"binding"`
-	ExpiresAt int64  `json:"expires_at"`
+	// PrivatePrompt covers only the fixed, guarded Claude refresh for
+	// an explicitly selected subscription. It never grants console access.
+	PrivatePrompt bool   `json:"private_prompt,omitempty"`
+	SessionID     string `json:"session_id"`
+	Name          string `json:"name"`
+	AccountID     string `json:"account_id,omitempty"`
+	Provider      string `json:"provider,omitempty"`
+	Harness       string `json:"harness"`
+	AuthMode      string `json:"auth_mode"`
+	Binding       string `json:"binding"`
+	ExpiresAt     int64  `json:"expires_at"`
 }
 
 func (t UsageMonitorTarget) Validate() error {
+	if t.PrivatePrompt && (t.Harness != "claude" || t.Provider != "Anthropic" || t.AuthMode != "subscription" || t.AccountID == "") {
+		return invalid("monitor", "a private refresh requires a verified Claude subscription")
+	}
 	if !usageIDValid(t.SessionID) || !usageIDValid(t.Binding) || !ValidSessionName(t.Name) ||
 		(t.Harness != "claude" && t.Harness != "codex") || !usageMode(t.AuthMode) ||
 		!usageText(t.Provider, 64) || (t.AccountID != "" && !usageIDValid(t.AccountID)) || t.ExpiresAt <= 0 {
@@ -58,16 +64,22 @@ func (a WorkerUsageArgs) Validate() error {
 // UsageMonitorSetArgs uses the selection last displayed by the Hub. Removal
 // requires the current revision, so a stale tab cannot remove a new choice.
 type UsageMonitorSetArgs struct {
-	AutoUpdate *bool  `json:"auto_update,omitempty"`
-	WorkerID   string `json:"worker_id"`
-	SessionID  string `json:"session_id"`
-	AccountID  string `json:"account_id,omitempty"`
-	Binding    string `json:"binding,omitempty"`
-	Revision   string `json:"revision,omitempty"`
-	Enabled    bool   `json:"enabled"`
+	// PrivatePrompt covers only the fixed, guarded Claude refresh for
+	// an explicitly selected subscription. It never grants console access.
+	PrivatePrompt bool   `json:"private_prompt,omitempty"`
+	AutoUpdate    *bool  `json:"auto_update,omitempty"`
+	WorkerID      string `json:"worker_id"`
+	SessionID     string `json:"session_id"`
+	AccountID     string `json:"account_id,omitempty"`
+	Binding       string `json:"binding,omitempty"`
+	Revision      string `json:"revision,omitempty"`
+	Enabled       bool   `json:"enabled"`
 }
 
 func (a UsageMonitorSetArgs) Validate() error {
+	if a.PrivatePrompt && (!a.Enabled || a.AutoUpdate != nil || a.AccountID == "" || a.Binding == "") {
+		return invalid("private_prompt", "private refresh applies only to a new verified selection")
+	}
 	if !ValidUUIDv7(a.WorkerID) || !usageIDValid(a.SessionID) || (a.AccountID != "" && !usageIDValid(a.AccountID)) ||
 		(a.Binding != "" && !usageIDValid(a.Binding)) {
 		return invalid("session_id", "select the Worker and current session")
@@ -96,6 +108,9 @@ type UsageMonitorSetResult struct {
 // UsageMonitor is a private view of one saved designation. Times are Unix
 // milliseconds. Zero means that there has been no such event.
 type UsageMonitor struct {
+	// PrivatePrompt covers only the fixed, guarded Claude refresh for
+	// an explicitly selected subscription. It never grants console access.
+	PrivatePrompt    bool   `json:"private_prompt,omitempty"`
 	NativeLabel      string `json:"native_label,omitempty"`
 	AutoUpdate       bool   `json:"auto_update,omitempty"`
 	UpdateStatus     string `json:"update_status,omitempty"`

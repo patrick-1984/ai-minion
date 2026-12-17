@@ -82,8 +82,11 @@ func (e *Executor) Features() []string {
 	if term.ReportsInstances(e.host) {
 		out = append(out, proto.FeatureSessionInstanceIDListV1)
 	}
-	if _, ok := e.monitorHost(); ok && e.handles(ops.OpWorkerUsage) && e.handles(ops.OpSendText) {
+	if host, ok := e.monitorHost(); ok && e.handles(ops.OpWorkerUsage) && e.handles(ops.OpSendText) {
 		out = append(out, proto.FeatureUsageMonitorV1)
+		if runtime.GOOS == "linux" && host.UsageMonitorInputSupported() {
+			out = append(out, proto.FeatureUsagePrivateMonitorV1)
+		}
 	}
 	if _, ok := e.host.(usageProfileHost); ok && runtime.GOOS == "linux" && e.handles(ops.OpWorkerUsage) {
 		out = append(out, proto.FeatureClaudeQuotaV1)

@@ -92,7 +92,7 @@ func (registry *codexMonitorRegistry) open(ctx context.Context, e *Executor, rq 
 	}
 	pkg, ok := dedicatedCodexInstall(pane.process, raw)
 	if !ok {
-		return nil, apiErr(proto.CodeUnsupportedOp, "", "use a supported user-local Codex npm package and a profile without custom Codex settings")
+		return nil, apiErr(proto.CodeUnsupportedOp, "", "use a supported user-local Codex package and a profile without custom Codex settings")
 	}
 	lease := &codexOwnedMonitor{ctx: ctx, stopped: make(chan struct{}, 1), worker: worker, owner: owner, grant: grant, pane: pane, pkg: pkg}
 	if !registry.register(lease) {
@@ -191,12 +191,45 @@ func dedicatedCodexInstall(process monitorProcess, raw []byte) (codexMaintenance
 	if !dedicatedCodexProfileAllowed(process.profile) {
 		return codexMaintenanceInstall{}, false
 	}
+	if candidate, ok := standaloneCodexInstall(process, raw); ok {
+		if !standaloneDedicatedProfileAllowed(process.profile) {
+			return codexMaintenanceInstall{}, false
+		}
+		return candidate, true
+	}
+	link, _ := ownedStandaloneLink(filepath.Join(process.processHome, ".local", "bin", "codex"))
+	if procEnvValue(raw, "CODEX_INSTALL_DIR") != "" || standaloneCodexLauncher(link) {
+		return codexMaintenanceInstall{}, false
+	}
 	for _, candidate := range codexMaintenanceCandidates(process.home) {
 		if candidate.supportsNPMConfig(raw) && candidate.launcherOK() {
 			return candidate, true
 		}
 	}
 	return codexMaintenanceInstall{}, false
+}
+
+func (m *codexOwnedMonitor) standaloneLeaseInstallCurrent(current monitorSession) bool {
+	if !m.pkg.standalone() {
+		return true
+	}
+	p := current.process
+	dir := openOwnedProc(p.pid)
+	if dir == nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	raw, read := readProcFile(dir, "environ", processEnvLimit)
+	if !read || protectedHarnessProcess(dir, raw) || agentdetect.ProcessBirth(p.pid) != p.birth || !standaloneDedicatedProfileAllowed(p.profile) {
+		return false
+	}
+	fresh, ok := standaloneCodexInstall(p, raw)
+	return ok && fresh == m.pkg
+}
+
+func standaloneDedicatedProfileAllowed(profile string) bool {
+	_, err := os.Lstat(filepath.Join(profile, "hooks.json"))
+	return errors.Is(err, os.ErrNotExist) && dedicatedCodexProfileAllowed(profile)
 }
 
 func dedicatedCodexProfileAllowed(profile string) bool {
@@ -317,7 +350,8 @@ func (m *codexOwnedMonitor) dedicatedExecutable(ctx context.Context, release str
 		return nil, nil, "", false
 	}
 	info, err := f.Stat()
-	if err != nil || release != "" && release != version || !dedicatedCodexCapabilities(ctx, f, version) ||
+	if err != nil || release != "" && release != version || m.pkg.standalone() && !m.pkg.verifyStandaloneExecutable(ctx, f, version) ||
+		!dedicatedCodexCapabilities(ctx, f, version) ||
 		m.pkg.version(ctx, f) != version || !verifyCodexStdioStartup(ctx, f, info, version) {
 		_ = f.Close()
 		return nil, nil, "", false

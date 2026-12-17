@@ -87,3 +87,48 @@ func TestUsageMonitorReportIsClosed(t *testing.T) {
 		}
 	}
 }
+
+func TestPrivateMonitorScope(t *testing.T) {
+	worker := NewUUIDv7()
+	m := UsageMonitorTarget{SessionID: UsageID("id"), Name: "test", AccountID: UsageID("profile"), Provider: "Anthropic",
+		Harness: "claude", AuthMode: "subscription", Binding: UsageID("binding"), ExpiresAt: time.Now().Add(20 * time.Second).UnixMilli(), PrivatePrompt: true}
+	write := SendTextArgs{WriteArgs: WriteArgs{RequestID: NewUUIDv7()}, Target: Target{WorkerID: worker, SessionName: m.Name}, Monitor: &m, Text: UsageMonitorPrompt, AgentOnly: true, Submit: true}
+	read := WorkerUsageArgs{WorkerID: worker, Monitor: &m}
+	for op, value := range map[string]any{OpWorkerUsage: read, OpSendText: write} {
+		raw, _ := json.Marshal(value)
+		if !slices.Contains(RequiredFeatures(op, raw), proto.FeatureUsagePrivateMonitorV1) {
+			t.Fatalf("%s allowed downgrade", op)
+		}
+	}
+	if write.Validate() != nil || read.Validate() != nil {
+		t.Fatal("refused a guarded quota check")
+	}
+	for _, text := range []string{"", "/exit", "other text"} {
+		write.Text = text
+		if write.Validate() == nil {
+			t.Fatal("custom monitor text accepted")
+		}
+	}
+	if (UsageMaintenanceArgs{Monitor: m, Target: write.Target, Revision: NewUUIDv7(), AttemptID: NewUUIDv7()}).Validate() == nil {
+		t.Fatal("combined monitoring and maintenance")
+	}
+	m.Provider = "OpenAI"
+	m.Harness = "codex"
+	if read.Validate() == nil {
+		t.Fatal("accepted private input to a different harness")
+	}
+	set := UsageMonitorSetArgs{Enabled: true, WorkerID: worker, SessionID: m.SessionID, AccountID: m.AccountID, Binding: m.Binding, PrivatePrompt: true}
+	if set.Validate() != nil {
+		t.Fatal("refused owner selection")
+	}
+	set.AutoUpdate = new(true)
+	set.Revision = NewUUIDv7()
+	if set.Validate() == nil {
+		t.Fatal("maintenance granted input")
+	}
+	set.AutoUpdate = nil
+	set.Enabled = false
+	if set.Validate() == nil {
+		t.Fatal("removal granted input")
+	}
+}

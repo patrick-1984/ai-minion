@@ -78,7 +78,7 @@ func TestLinuxUsageMaintenanceSchedulerOwnsTheWorkerCall(t *testing.T) {
 		"MINION_E2E_MONITOR_PANE_PASSIVE=1",
 		"/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "fixture", process, "-test.run=^TestLinuxUsageMonitorPaneFixture$",
 	}}
-	c := startControllerPanes(t, h, owner, "fixture-maintenance-worker", "all", bin, profileWorkerBinary(t), false, []controllerPane{pane})
+	c := startControllerPanes(t, h, owner, "fixture-maintenance-worker", "none", bin, profileWorkerBinary(t), false, []controllerPane{pane})
 	e.wid = c.wid
 	socket, _, _ := strings.Cut(c.tmux[c.panes[name]], ",")
 	host, err := tmux.New(socket)
@@ -260,6 +260,10 @@ func TestLinuxUsageMaintenanceSchedulerOwnsTheWorkerCall(t *testing.T) {
 		saved.Revision != finished.Revision || saved.AccountID != finished.AccountID ||
 		saved.NativeLabel != finished.NativeLabel || saved.Binding != finished.Binding {
 		t.Fatal("independent read did not preserve the Worker outcome and provider identity")
+	}
+
+	if code, _ := e.read(headers, ops.OpSessionCapture, name); code != http.StatusForbidden {
+		t.Fatalf("private maintenance changed console visibility: capture HTTP %d", code)
 	}
 
 	records := auditRows()

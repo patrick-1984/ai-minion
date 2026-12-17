@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"testing"
@@ -47,6 +48,69 @@ const (
 // proc is a running process on the pane's terminal, in its foreground group.
 func proc(pid, ppid int, args ...string) Proc {
 	return Proc{PID: pid, PPID: ppid, PGRP: fgGroup, TTY: paneTTY, TPGID: fgGroup, State: "S", Args: args}
+}
+
+func TestLinuxCodexNPMForegroundNativeChild(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("Linux process evidence")
+	}
+	var platform, triple string
+	switch runtime.GOARCH {
+	case "amd64":
+		platform, triple = "linux-x64", "x86_64-unknown-linux-musl"
+	case "arm64":
+		platform, triple = "linux-arm64", "aarch64-unknown-linux-musl"
+	default:
+		t.Skip("no supported packaged Codex runtime")
+	}
+	dir := t.TempDir()
+	pkg := filepath.Join(dir, "lib", "node_modules", "@openai", "codex")
+	entry := filepath.Join(pkg, "bin", "codex.js")
+	if err := os.MkdirAll(filepath.Dir(entry), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(entry, nil, 0700); err != nil {
+		t.Fatal(err)
+	}
+	symlink := filepath.Join(dir, "codex")
+	if err := os.Symlink(entry, symlink); err != nil {
+		t.Fatal(err)
+	}
+	vendor := filepath.Join(pkg, "node_modules", "@openai", "codex-"+platform, "vendor", triple)
+	direct := filepath.Join(vendor, "codex", "codex")
+	const config = `sandbox_mode="danger-full-access"`
+	launcher := proc(20, 10, "node", entry, "-c", config)
+	aliasedLauncher := proc(20, 10, "node", symlink, "-c", config)
+	native := proc(21, 20, direct, "-c", config)
+	for _, tc := range []struct {
+		name string
+		tree []Proc
+		want int
+	}{
+		{"native child", []Proc{launcher, native}, 21},
+		{"symlink and other packaged layout", []Proc{aliasedLauncher, proc(21, 20, filepath.Join(vendor, "bin", "codex"), "-c", config)}, 21},
+		{"launcher only", []Proc{launcher}, 0},
+		{"wrong package", []Proc{launcher, proc(21, 20, "/another/codex", "-c", config)}, 0},
+		{"changed arguments", []Proc{launcher, proc(21, 20, direct, "--oss")}, 0},
+		{"native sibling", []Proc{launcher, proc(21, 10, direct, "-c", config)}, 0},
+		{"other terminal", []Proc{launcher, nestedProc(21, 20, direct, "-c", config)}, 0},
+		{"third matching process", []Proc{launcher, native, proc(22, 21, "codex")}, 0},
+		{"standalone binary", []Proc{proc(21, 10, direct)}, 21},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			entries := append([]Proc{proc(10, 1, "bash")}, tc.tree...)
+			d := New(WithProcessSource(&fakeProcs{procs: entries}))
+			if got := d.ForegroundPID(t.Context(), 10, "codex"); got != tc.want {
+				t.Fatalf("bound process %d, want %d", got, tc.want)
+			}
+			if tc.want != 0 {
+				r, got := d.Locate(t.Context(), Input{Command: "bash", PID: 10})
+				if r.ShownAgent() != "codex" || got != tc.want {
+					t.Fatalf("usage selected %d (%s), want %d", got, r.Shown(), tc.want)
+				}
+			}
+		})
+	}
 }
 
 // nestedProc is a process on another terminal (a pty created by "script"),
