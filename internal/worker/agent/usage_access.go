@@ -55,7 +55,7 @@ func managedSettingsFiles() []string {
 // set (the entry becomes NAME=1, or NAME=custom for an endpoint that is not
 // the vendor's own).
 var (
-	envValueNames    = []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME"}
+	envValueNames    = []string{"CLAUDE_CONFIG_DIR", "CODEX_HOME", "HOME"}
 	envPresenceNames = []string{"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY"}
 	envEndpointNames = map[string]string{"ANTHROPIC_BASE_URL": "api.anthropic.com", "OPENAI_BASE_URL": "api.openai.com"}
 )
@@ -98,14 +98,16 @@ func readProcessAccess(pid int, claude bool) ([]string, claudeSrc, bool) {
 // environment; secrets are reduced to NAME=1 and every other entry is dropped.
 func filterProcessEnv(raw []byte) []string {
 	var out []string
-	for _, kv := range strings.Split(string(raw), "\x00") {
-		name, value, ok := strings.Cut(kv, "=")
+	for kv := range bytes.SplitSeq(raw, []byte{0}) {
+		key, value, ok := bytes.Cut(kv, []byte{'='})
+		name := string(key)
 		switch {
-		case !ok || value == "":
+		case !ok:
 		case slices.Contains(envValueNames, name):
-			out = append(out, kv)
+			out = append(out, string(kv))
+		case len(value) == 0:
 		case envEndpointNames[name] != "":
-			out = append(out, name+"="+endpointKind(value, envEndpointNames[name]))
+			out = append(out, name+"="+endpointKind(string(value), envEndpointNames[name]))
 		case slices.Contains(envPresenceNames, name):
 			out = append(out, name+"=1")
 		}
@@ -167,17 +169,31 @@ func endpointKind(raw string, vendorHost string) string {
 // not readable as the same user) the access is unknown: the profile files are
 // never taken as the observed access of a process that could not be read.
 func detectSessionAccess(harness string, pid int) sessionAccess {
+	access, _, _ := detectSessionAccessProfile(harness, pid)
+	return access
+}
+
+func detectSessionAccessProfile(harness string, pid int) (access sessionAccess, dir, claudeHome string) {
 	env, src, ok := processAccess(pid, harness == "claude")
 	if !ok {
-		return sessionAccess{Mode: "unknown"}
+		return sessionAccess{Mode: "unknown"}, "", ""
 	}
 	switch harness {
 	case "claude":
-		return claudeAccess(env, src)
+		access = claudeAccess(env, src)
 	case "codex":
-		return codexAccess(env)
+		access = codexAccess(env)
+	default:
+		return sessionAccess{Mode: "unknown"}, "", ""
 	}
-	return sessionAccess{Mode: "unknown"}
+	if access.Mode != "subscription" {
+		return access, "", ""
+	}
+	dir = sessionUsageProfile(harness, env)
+	if harness == "claude" && dir != "" && envLookup(env, "CLAUDE_CONFIG_DIR") == "" {
+		claudeHome = filepath.Dir(dir)
+	}
+	return access, dir, claudeHome
 }
 
 // claudeAPIConfig reports whether the environment env and the settings of the
@@ -268,15 +284,35 @@ func claudeProjectDirs(cwd string) []string {
 	return []string{root, filepath.Clean(cwd)}
 }
 
-func claudeProfileDir(env []string) string {
-	dir := envLookup(env, "CLAUDE_CONFIG_DIR")
-	if dir == "" || !filepath.IsAbs(dir) {
-		dir = ""
-		if home, err := os.UserHomeDir(); err == nil {
-			dir = filepath.Join(home, ".claude")
+// processProfilePath resolves a profile only from the selected process's own
+// environment. Keep the path components intact for the Linux safety checks.
+func processProfilePath(override, home, base string) string {
+	if override != "" {
+		if filepath.IsAbs(override) {
+			return override
 		}
+		return ""
 	}
-	return dir
+	if filepath.IsAbs(home) {
+		return home + string(filepath.Separator) + base
+	}
+	return ""
+}
+
+func usageAccessProfileDir(env []string, name, base string) string {
+	home := envLookup(env, "HOME")
+	dir := envLookup(env, name)
+	if dir != "" && !filepath.IsAbs(dir) {
+		dir = ""
+	}
+	if home == "" {
+		home, _ = os.UserHomeDir()
+	}
+	return processProfilePath(dir, home, base)
+}
+
+func claudeProfileDir(env []string) string {
+	return usageAccessProfileDir(env, "CLAUDE_CONFIG_DIR", ".claude")
 }
 
 // ClaudeExporterAPIConfig classifies the Claude session that spawned an
@@ -319,12 +355,9 @@ func codexAccess(env []string) sessionAccess {
 	case envLookup(env, "OPENAI_API_KEY") != "":
 		return sessionAccess{Mode: "api", Kind: accessAPIKey}
 	}
-	home := envLookup(env, "CODEX_HOME")
-	if home == "" || !filepath.IsAbs(home) {
-		home = ""
-		if h, err := os.UserHomeDir(); err == nil {
-			home = filepath.Join(h, ".codex")
-		}
+	home := usageAccessProfileDir(env, "CODEX_HOME", ".codex")
+	if home == "" {
+		return sessionAccess{Mode: "unknown"}
 	}
 	if raw, ok := readProfileFile(filepath.Join(home, "auth.json")); ok {
 		var auth struct {

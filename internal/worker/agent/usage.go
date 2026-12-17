@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -35,7 +36,7 @@ type usageSessionHost interface {
 }
 
 func (e *Executor) registerUsage(reg usageRegistration) {
-	var cache usageInventoryCache
+	cache := usageInventoryCache{activeProfiles: e.ActiveUsageProfiles}
 	e.Handle(ops.OpWorkerUsage, func(ctx context.Context, rq Request) (any, error) {
 		_, a, err := prepare[ops.WorkerUsageArgs](rq)
 		if err != nil {
@@ -57,7 +58,7 @@ func (e *Executor) registerUsage(reg usageRegistration) {
 				return nil, apiErr(proto.CodeForbidden, "", "only the Hub account collector can request a native limit refresh")
 			}
 			probe, stop := context.WithTimeout(ctx, 8*time.Second)
-			account, queryErr := codexAccount(probe, a.AccountID)
+			account, queryErr := cache.codexLimits(probe, grant, a.AccountID)
 			stop()
 			r = ops.UsageReport{Version: ops.UsageVersion, ObservedAt: time.Now().UnixMilli(), Probe: &ops.UsageProbe{Status: "ready"}}
 			if queryErr == nil {
@@ -80,7 +81,7 @@ func (e *Executor) registerUsage(reg usageRegistration) {
 					return nil, err
 				}
 			}
-			r, err = usageSnapshot(ctx, e.host)
+			r, err = usageSnapshotWithProfiles(ctx, e.host, cache.profileAccounts(grant))
 			if err != nil {
 				return nil, err
 			}
@@ -119,6 +120,10 @@ var usageProcTimeout = agentdetect.SnapshotTimeout
 var usageHarnessProvider = map[string]string{"claude": "Anthropic", "codex": "OpenAI"}
 
 func usageSnapshot(ctx context.Context, host usageSessionHost) (ops.UsageReport, error) {
+	return usageSnapshotWithProfiles(ctx, host, nil)
+}
+
+func usageSnapshotWithProfiles(ctx context.Context, host usageSessionHost, profiles usageAccountProfiles) (ops.UsageReport, error) {
 	list := host.ListSessions
 	if h, ok := host.(interface {
 		ListUsageSessions(context.Context) ([]term.Session, error)
@@ -157,11 +162,15 @@ func usageSnapshot(ctx context.Context, host usageSessionHost) (ops.UsageReport,
 			if c, pid := detector.Locate(ctx, agentdetect.Input{Command: pane.Ref.Command, PID: pane.Ref.PID}); c.ShownIsAgent() {
 				row.Harness = c.ShownAgent()
 				row.Provider = usageHarnessProvider[row.Harness]
-				acc := detectSessionAccess(row.Harness, pid)
+				acc, dir, claudeHome := detectSessionAccessProfile(row.Harness, pid)
 				row.AuthMode, row.CustomEndpoint = acc.Mode, acc.Kind == accessCustomEndpoint
 				if a, ok := accessAccount(row.Provider, acc, at); ok {
 					row.AccountID = a.ID
 					accounts[a.ID] = a
+				} else if binding, ok := profiles[usageAccountProfile{row.Harness, dir}]; ok && dir != "" && acc.Mode == "subscription" && binding.claudeHome == claudeHome {
+					// Inventory attests the account. Repeating that attestation in
+					// snapshots would re-enable polling after an account change.
+					row.AccountID = binding.account.ID
 				}
 			}
 		}
@@ -231,8 +240,10 @@ func mergeUsageAccounts(discovered, fromSessions []ops.UsageAccount) []ops.Usage
 		seen[a.ID+"|"+a.SourceSessionID] = true
 	}
 	for _, a := range fromSessions {
-		if !seen[a.ID+"|"+a.SourceSessionID] {
+		key := a.ID + "|" + a.SourceSessionID
+		if !seen[key] {
 			out = append(out, a)
+			seen[key] = true
 		}
 	}
 	return out
@@ -285,9 +296,34 @@ func (b *usageOutput) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// The wire format has one exporter field. Report installed only when
+// all active Claude profiles have the integration. A successful install
+// invalidates the inventory, including this aggregate.
+func reportActiveClaudeExporter(inventory []ops.UsageHarness, dirs []string) {
+	if len(dirs) == 0 {
+		return
+	}
+	for i, h := range inventory {
+		if h.Name != "claude" || h.Status != "installed" {
+			continue
+		}
+		state := ops.UsageExporterInstalled
+		for _, dir := range dirs {
+			if s := claudeExporterStateIn(dir); s != ops.UsageExporterInstalled {
+				state = s
+				if issue := ClaudeExporterIssue(); issue != "" {
+					state = issue
+				}
+				break
+			}
+		}
+		inventory[i].Exporter = state
+	}
+}
+
 func refreshClaudeExporter(inventory []ops.UsageHarness) {
 	for i := range inventory {
-		if inventory[i].Name == "claude" && inventory[i].Status == "installed" {
+		if inventory[i].Name == "claude" && inventory[i].Status == "installed" && inventory[i].Exporter == "" {
 			inventory[i].Exporter = claudeExporterState()
 			return
 		}
@@ -303,14 +339,61 @@ var usageInventoryGeneration atomic.Uint64
 func InvalidateUsageInventory() { usageInventoryGeneration.Add(1) }
 
 type usageInventoryCache struct {
-	mu         sync.Mutex
-	running    chan struct{}
-	grant      string
-	report     ops.UsageReport
-	until      time.Time
-	generation uint64
-	nextForced time.Time
-	commits    uint64 // scans that finished and were kept
+	activeProfiles func(context.Context) ([]ClaudeUsageProfile, []string)
+	profiles       usageAccountProfiles
+	mu             sync.Mutex
+	running        chan struct{}
+	grant          string
+	report         ops.UsageReport
+	until          time.Time
+	generation     uint64
+	nextForced     time.Time
+	commits        uint64 // scans that finished and were kept
+}
+
+func (c *usageInventoryCache) profileAccounts(grant string) usageAccountProfiles {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	// An exporter change invalidates inventory, not account routing.
+	// Keep the last mapping until the next scan for this enrollment.
+	// The Codex reader verifies the account ID again before querying limits.
+	if grant != "" && c.grant == grant {
+		// A scan replaces this map atomically. Readers never mutate it.
+		return c.profiles
+	}
+	return nil
+}
+
+// A confirmed login change invalidates this profile's session attribution.
+// Keep other profiles usable and never let a late response evict a newer scan.
+func (c *usageInventoryCache) codexLimits(ctx context.Context, grant, accountID string) (ops.UsageAccount, error) {
+	c.mu.Lock()
+	revision := c.commits
+	dir := ""
+	if c.grant == grant {
+		dir = c.profiles.codexProfile(accountID)
+	}
+	c.mu.Unlock()
+	account, err := codexAccount(ctx, dir, accountID)
+	var failure nativeFailure
+	var status nativeAuthStatus
+	loginChanged := errors.As(err, &failure) && failure.status == "account_changed" || errors.As(err, &status)
+	if !loginChanged {
+		return account, err
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.grant == grant && c.commits == revision {
+		for k, v := range c.profiles {
+			if k.harness == "codex" && v.account.ID == accountID && (v.ambient && dir == "" || !v.ambient && k.dir == dir) {
+				c.profiles = maps.Clone(c.profiles)
+				delete(c.profiles, k)
+				c.until = time.Time{}
+				break
+			}
+		}
+	}
+	return account, err
 }
 
 func (c *usageInventoryCache) get(ctx context.Context, grant string, fresh bool) (ops.UsageReport, error) {
@@ -353,13 +436,14 @@ func (c *usageInventoryCache) get(ctx context.Context, grant string, fresh bool)
 		c.mu.Unlock()
 		harnesses := usageInventory(ctx)
 		hubPublic, _, _ := strings.Cut(grant, ":")
-		accounts := discoverUsageAccounts(ctx, harnesses, hubPublic)
+		accounts, profiles := discoverUsageAccounts(ctx, harnesses, hubPublic, c.activeProfiles)
 		at := time.Now()
 		ms := at.UnixMilli()
 		out := ops.UsageReport{Inventory: harnesses, Accounts: accounts, InventoryAt: &ms}
 		c.mu.Lock()
 		if ctx.Err() == nil {
 			c.grant, c.generation, c.until, c.report = grant, generation, at.Add(5*time.Minute), out
+			c.profiles = profiles
 			c.commits++
 			if force { // a cancelled scan spends no cooldown
 				c.nextForced = at.Add(usageForceInterval)

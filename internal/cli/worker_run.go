@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 
@@ -161,7 +162,13 @@ func runWorkerRun(cmd *cobra.Command, deps workerRunDeps) error {
 		autoDone := make(chan struct{})
 		go func() {
 			defer close(autoDone)
-			runUsageAutoInstall(autoCtx, policy, core.StateDir, lookupEnv)
+			var discover usageProfileLookup
+			if runtime.GOOS == "linux" {
+				if ex, ok := agent.Lookup[*agent.Executor](rt); ok {
+					discover = ex.ActiveUsageProfiles
+				}
+			}
+			runUsageAutoInstall(autoCtx, policy, core.StateDir, lookupEnv, discover)
 		}()
 		return func() { stopAuto(); <-autoDone }
 	}

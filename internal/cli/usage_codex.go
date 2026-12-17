@@ -47,22 +47,18 @@ func codexExporterEnabled(res *config.Resolver) bool {
 	return err == nil && value.Value == "auto"
 }
 
-func autoInstallCodexExporter(ctx context.Context, res *config.Resolver, stateDir string, lookup func(string) (string, bool)) bool {
+func autoInstallCodexExporter(ctx context.Context, res *config.Resolver, stateDir string, lookup func(string) (string, bool), active ...string) bool {
 	if !codexHookPlatform() || !codexExporterEnabled(res) || ctx.Err() != nil {
 		return false
 	}
 	dir, _ := lookup("CODEX_HOME")
 	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return false
+		if home, err := os.UserHomeDir(); err == nil {
+			dir = filepath.Join(home, ".codex")
 		}
-		dir = filepath.Join(home, ".codex")
 	}
-	if !filepath.IsAbs(dir) {
-		return false
-	}
-	if info, err := os.Stat(dir); err != nil || !info.IsDir() {
+	dirs := existingUsageDirs([]string{dir}, active)
+	if len(dirs) == 0 {
 		return false
 	}
 	st, err := store.OpenContext(ctx, stateDir)
@@ -96,7 +92,12 @@ func autoInstallCodexExporter(ctx context.Context, res *config.Resolver, stateDi
 	}
 	binary, err := os.Executable()
 	if err == nil {
-		_ = installCodexHooks(ctx, dir, binary, stateDir)
+		for _, profile := range dirs {
+			if ctx.Err() != nil {
+				break
+			}
+			_ = installCodexHooks(ctx, profile, binary, stateDir)
+		}
 	}
 	return false
 }
