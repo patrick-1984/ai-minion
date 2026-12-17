@@ -43,6 +43,10 @@ graph TD
   transport --> proto[internal/proto]
   transport --> identity[internal/identity]
   transport --> pake[internal/pake]
+  hub --> desktop[internal/desktop]
+  cli --> desktop
+  desktop --> ops
+  desktop --> proto
   hub --> ops[internal/ops]
   worker --> ops
   ops --> proto
@@ -77,6 +81,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
     | yamux, websocket | `transport` |
     | go-oidc, oauth2 | `hub/auth/oidc` |
     | argon2 | `hub/auth/local` |
+    | github.com/gen2brain/rdp | `desktop/rdpclient` |
     | MCP SDK | `mcp` |
     | cobra | `cli` |
     | kardianos/service | `worker/service` |
@@ -85,6 +90,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
   - The desktop, server and headless archive targets build with `CGO_ENABLED=0`.
     The sideloadable Android Worker uses the pinned Android NDK and Bionic DNS
     resolver on both ARM ABIs. Android ARMv7 also requires external linking.
+  - `internal/desktop` owns the private child protocol, the `canvas` framebuffer and the `rdpclient` adapter. Each authenticated desktop runs in a separate process of the same binary, with private bounded pipes and the Hub OS identity. No desktop listener is exposed.
   - Adding a top-level package under `internal/` requires a spine update.
 
 ### AD-2: One operation catalog
@@ -458,7 +464,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
     - `--invite-key` takes the literal `mnk_…` value (one-command provisioning, R85; the CLI prints a one-line warning that argv is visible in the process list and proceeds), a path, or `-` (stdin); `MINION_INVITE_KEY_FILE` is the container form. The Hub's invitation dialog renders the ready one-liner and a Compose snippet with a secret file. This is the third named exception to "no secrets in argv".
   - **Rate limits.** One limiter covers login, enroll, Worker connect, pairing and failed API-key attempts. It keys on the IP address (IPv6 by /64) and on the target, and adds a back-off per account for logins.
   - **Outbound connections.**
-    - The binary dials only the configured Hub and IdP.
+    - Ordinary connections go to the configured Hub and IdP. An administrator acting as themselves can also request one RDP destination from the Hub browser. The Hub resolves a host and port once per review, limits active sessions and inspections, pins the leaf per administrator and endpoint, and checks that leaf on the actual TLS route before the private child can receive a password. The original signed-in session owns the connection. A delegated Worker cannot select a destination.
     - It contacts the release host only during an explicit `minion update` or a bootstrap run, and (amended in v0.9.0, AM-16) the Hub's daily release check (`update_check`, on by default, one unauthenticated call to the fixed GitHub API; `off` contacts nothing) and an administrator's Worker update.
     - There is no telemetry.
 
@@ -470,6 +476,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
   - **Log format.** Logging uses `log/slog`, in JSON when not on a TTY and as text on a TTY.
   - **Redaction.** `logx.Secret` redacts its value through `LogValue`.
   - **Never logged, and never placed in argv or model context.** Terminal content, message bodies, passwords, keys and secrets.
+  - **Remote desktop data.** RDP passwords, frames, key bodies and clipboard bytes stay out of logs, persistent receipts and audit rows. A browser or expressly delegated Worker can request screen content. A clipboard grant is independent, and MCP raw clipboard access also needs explicit write enablement. Client transcripts are outside the Hub retention boundary.
   - **The only two exceptions, printed for the human:**
     - the pairing code, on the Worker console and in `docker logs`;
     - the generated initial admin password, printed once and marked must-change.
@@ -589,6 +596,7 @@ The edges in this diagram are the only dependency directions allowed. The rules:
 | golang.org/x/sys | v0.50.0 |
 | modernc.org/sqlite | v1.62.0 |
 | github.com/hashicorp/yamux | v0.1.2 |
+| github.com/gen2brain/rdp | v0.1.1 |
 | github.com/coder/websocket | v1.8.15 |
 | github.com/gtank/ristretto255 (in-house CPace) | v0.2.0 |
 | github.com/modelcontextprotocol/go-sdk | v1.8.0 |

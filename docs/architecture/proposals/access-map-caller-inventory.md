@@ -49,7 +49,8 @@ the `source_proof` when the request names its calling session.
 - **K3, a self call.** A call stream without `api_key` and without a grant of the calling session. Rule
   `own_worker`: read and message of the Worker identity on its own Worker and its sessions, no rule and no grant
   needed (decide.go:144-146, 367). The origin names the caller, which is the receiver. At a Worker it arrives
-  only as `pipe_send`; every other operation served to it is answered by the Hub.
+  only as `pipe_send`; every other operation served to it is answered by the Hub. For RDP, the Hub uses
+  this identity to find the live desktop grant, which supplies the desktop authority.
 - **K4, a session-control nomination.** The name-only nomination of the calling session (table
   `master_session`, into which migration 0025 moved the rows of `session_control`; `lookupGrant`,
   internal/hub/workers/callserver.go:757). A migrated row keeps its saved targets (`legacy_targets_json`), which
@@ -122,6 +123,12 @@ the `source_proof` when the request names its calling session.
 | pipe_read | K1 K2 K3 K4 K6 | - | session | target | - | yes | no | no | 64 KiB | hub |
 | pipe_send | K1 K2 K3 K4 K6 | - | session | target | message_id | no | no | no | 64 KiB | op_server |
 | pipe_wait | K1 K2 K3 K4 K6 | - | session | target | - | yes | no | no | 64 KiB | hub |
+| rdp_clipboard_copy | K1 K3 | - | desktop | none | - | yes | no | no | 64 KiB | hub |
+| rdp_clipboard_get | K1 K3 | - | desktop | none | - | yes | no | no | 64 KiB | hub |
+| rdp_clipboard_set | K1 K3 | - | desktop | none | - | yes | no | no | 1024 KiB | hub |
+| rdp_input | K1 K3 | - | desktop | none | - | yes | no | no | 1024 KiB | hub |
+| rdp_list | K1 K3 | - | desktop | none | - | yes | no | no | 64 KiB | hub |
+| rdp_observe | K1 K3 | - | desktop | none | - | yes | no | no | 64 KiB | hub |
 | send_keys | K1 K2 K4 K5 | command_shell | session | target | - | no | no | no | 64 KiB | op_server |
 | send_text | K1 K2 K4 K5 K7 | command_shell | session | target | agent_only, submit | no | no | no | 1024 KiB | op_server |
 | session_capture | K1 K2 K4 K5 | - | session | target | - | no | no | no | 64 KiB | op_server |
@@ -153,7 +160,7 @@ The columns:
   of its one target session (`origin.shell_ok`).
 - **Resource**: what the decision names. `caller` is the calling Worker's own enrollment, named by the
   connection, with no decision of authz; `workers` is a listing; `inner` is the master lane envelope, whose
-  facts are those of its operation.
+  facts are those of its operation. `desktop` is an RDP desktop with a current Hub grant to the Worker identity.
 - **Target Worker from**: `target` is `target.worker_id` of the arguments (a target given as text is resolved
   by the Hub first); `worker_id` is that member of the arguments; `request` is the `worker_id` of the request
   outside the typed arguments, which the routed request carries as `target_worker_id`; `caller` is the Worker

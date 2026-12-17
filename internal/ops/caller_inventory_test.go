@@ -30,7 +30,7 @@ func TestCallerInventory(t *testing.T) {
 		for _, op := range All() {
 			// The device control ops that only a local caller may run are
 			// never routed by the Hub.
-			if op.Scope == ScopeWorker && (!slices.Contains(AdbOpNames, op.Name) || slices.Contains(AdbHubOpNames, op.Name)) {
+			if RDPClientOp(op.Name) || op.Scope == ScopeWorker && (!slices.Contains(AdbOpNames, op.Name) || slices.Contains(AdbHubOpNames, op.Name)) {
 				want[op.Name] = true
 			}
 		}
@@ -243,7 +243,7 @@ func knownRuleFlag(f RuleFlag) bool {
 
 func knownCallResource(r CallResource) bool {
 	return slices.Contains([]CallResource{CallResourceSession, CallResourceWorker, CallResourceCaller,
-		CallResourceWorkers, CallResourceInner}, r)
+		CallResourceWorkers, CallResourceDesktop, CallResourceInner}, r)
 }
 
 func knownTargetSource(s TargetSource) bool {

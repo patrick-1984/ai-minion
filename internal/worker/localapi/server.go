@@ -365,6 +365,10 @@ func (s *Server) serveConn(conn net.Conn) {
 		return
 	}
 	rq.PeerPID = peerPID(conn)
+	logOp := rq.Op
+	if base, _ := SplitOp(rq.Op); ops.RDPClientOp(base) || base == ops.OpRDPManage {
+		logOp = base
+	}
 
 	// The operation ends when the client goes away: a client sends nothing
 	// after its request, so any read result means disconnect or misuse.
@@ -410,17 +414,21 @@ func (s *Server) serveConn(conn net.Conn) {
 		cancel()
 	})
 	if pf := progressFailure(); pf != nil {
-		s.log.Error("local op progress could not be sent", "op", rq.Op, "code", string(pf.Code), "error", pf.Message)
+		if ops.RDPClientOp(logOp) || logOp == ops.OpRDPManage {
+			s.log.Error("local op progress could not be sent", "op", logOp, "code", string(pf.Code))
+		} else {
+			s.log.Error("local op progress could not be sent", "op", logOp, "code", string(pf.Code), "error", pf.Message)
+		}
 		w.write(proto.NewError(proto.CodeInternal, "the operation produced a progress element that cannot be sent").Frame())
 		return
 	}
 	if err != nil {
 		if ctx.Err() != nil {
-			s.log.Debug("local op cancelled", "op", rq.Op, "duration", time.Since(start).String())
+			s.log.Debug("local op cancelled", "op", logOp, "duration", time.Since(start).String())
 			return
 		}
-		pe := s.mapError(rq.Op, err)
-		s.log.Debug("local op failed", "op", rq.Op, "code", string(pe.Code), "duration", time.Since(start).String())
+		pe := s.mapError(logOp, err)
+		s.log.Debug("local op failed", "op", logOp, "code", string(pe.Code), "duration", time.Since(start).String())
 		w.write(pe.Frame())
 		return
 	}
@@ -432,7 +440,7 @@ func (s *Server) serveConn(conn net.Conn) {
 		}
 		return
 	}
-	s.log.Debug("local op done", "op", rq.Op, "duration", time.Since(start).String())
+	s.log.Debug("local op done", "op", logOp, "duration", time.Since(start).String())
 }
 
 // execute calls the executor and turns a panic into an error.
@@ -478,7 +486,11 @@ func (s *Server) mapError(op string, err error) *proto.Error {
 			return pe
 		}
 	}
-	s.log.Error("local op failed", "op", op, "error", err)
+	if ops.RDPClientOp(op) || op == ops.OpRDPManage {
+		s.log.Error("local op failed", "op", op, "code", string(proto.CodeInternal))
+	} else {
+		s.log.Error("local op failed", "op", op, "error", err)
+	}
 	return proto.NewError(proto.CodeInternal, "the operation failed on the Worker")
 }
 

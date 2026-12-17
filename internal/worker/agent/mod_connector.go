@@ -197,6 +197,14 @@ func (d connectorDeps) start(ctx context.Context, env *Env) (StopFunc, error) {
 			return proto.NormaliseFeatures(append(baseFeatures(), proto.FeatureCallSign))
 		}
 	}
+	// The native Worker uses its two composed modules to forward desktop
+	// operations. The signed hello lets an owner choose an eligible Worker.
+	if supportsRDPForward(s.Managed) && env.rt.reg.has(ModuleLocalAPI) && env.rt.reg.has(ModuleHubPipe) {
+		baseFeatures := features
+		features = func() []string {
+			return proto.NormaliseFeatures(append([]string{proto.FeatureRDPForward}, baseFeatures()...))
+		}
+	}
 	// The read-back receiver exists before the connector dials, so that the
 	// very first signed hello already carries usage_readback_v1: a Hub decides
 	// once per connection whether to deliver, and a hello without the feature

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.35.15
+
+- Open [RDP desktops](docs/guides/rdp.md) from the Hub. Connect with a username and password, review an untrusted certificate once, and review a replacement before reconnecting.
+- Watch a live desktop, expand the viewer, or drag around one visible region. An unchanged view returns no new image. A selected region stays fixed if an application moves.
+- Share view, keyboard and pointer control, and optional Unicode clipboard access with specific enrolled Workers. The local CLI and MCP can request bounded observations and copy text between two eligible desktops through the Hub.
+- This release updates the Hub image, native Workers and Linux packages. Android and tray applications retain their previous builds.
+
 ## v0.35.14
 
 - A Worker owner can mark a Claude Code or Codex session for [subscription monitoring](docs/guides/usage.md#monitor-a-subscription-from-a-session) in **Usage → Sessions**. Private sign-in alerts and periodic checks leave ordinary session access intact.

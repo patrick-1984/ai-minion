@@ -253,13 +253,13 @@ func TestCommandInsecureHubWarnsOnEveryRunAndChangesNothingElse(t *testing.T) {
 	}
 }
 
-func TestEveryOpCommandHasTheHubFlagsAndNoFlagForTheKey(t *testing.T) {
+func TestOpCommandsExposeHubFlagsOnlyWhenTheyCanUseHubKeys(t *testing.T) {
 	root := &cobra.Command{Use: "minion"}
 	addOpCommands(root, testDeps(localAnswers(`{}`)), ops.All())
 	for _, c := range root.Commands() {
 		for _, name := range []string{"hub-url", "hub-ca-file", "hub-insecure", "hub-tls-pin", "hub-worker"} {
-			if c.Flags().Lookup(name) == nil {
-				t.Errorf("%s has no --%s", c.Name(), name)
+			if has := c.Flags().Lookup(name) != nil; has == ops.RDPClientOp(c.Name()) {
+				t.Errorf("%s flag --%s presence = %t", c.Name(), name, has)
 			}
 		}
 		c.Flags().VisitAll(func(f *pflag.Flag) {
@@ -346,18 +346,21 @@ func TestMCPEntrypointChoosesTheHubAndAddsReadOnlyUsageTools(t *testing.T) {
 	if strings.Contains(stderr.String(), hub.key) || strings.Contains(string(got[3]), hub.key) {
 		t.Error("the key reached a log or a result")
 	}
-	// The Hub adds two private telemetry queries to the read-only Solo tools.
+	// The Hub adds telemetry queries, while desktops require a local Worker.
 	hubTools := toolNamesOf(t, got[2])
 	localDeps, _ := testMCPDeps(map[string]string{}, local, mcp.TrustAll)
 	soloGot, _ := rpc(t, localDeps, nil, listRequest)
 	soloTools := toolNamesOf(t, soloGot[2])
-	if !hubTools[ops.OpUsageList] || !hubTools[ops.OpUsageBucketList] || !hubTools[ops.OpUsageReadback] || hubTools[ops.OpUsageBucketSet] || len(hubTools) != len(soloTools)+3 {
-		t.Errorf("tools differ: hub %v, solo %v", hubTools, soloTools)
+	if !hubTools[ops.OpUsageList] || !hubTools[ops.OpUsageBucketList] || !hubTools[ops.OpUsageReadback] || hubTools[ops.OpUsageBucketSet] {
+		t.Errorf("unexpected Hub usage tools: %v", hubTools)
 	}
 	for name := range soloTools {
-		if !hubTools[name] {
-			t.Errorf("tool %s is missing in Hub mode", name)
+		if hubTools[name] == ops.RDPClientOp(name) {
+			t.Errorf("unexpected Hub mode exposure for %s", name)
 		}
+	}
+	if !soloTools[ops.OpRDPList] || !soloTools[ops.OpRDPObserve] || len(hubTools) != len(soloTools)+3-2 {
+		t.Errorf("tools differ: hub %v, solo %v", hubTools, soloTools)
 	}
 	for _, w := range []string{ops.OpSendText, ops.OpSendKeys, ops.OpSessionCreate, ops.OpAnswer, ops.OpPipeSend, ops.OpSetTask} {
 		if hubTools[w] {

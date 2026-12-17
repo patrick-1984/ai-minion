@@ -455,6 +455,11 @@ func (c *CallClient) request(ctx context.Context, op string, args any) (callFram
 		body = b
 	}
 	f := callFrame{Type: proto.TypeOpRequest, Op: op, RequestID: ops.NewUUIDv7(), Args: body, SourceSession: sourceSession(ctx), ClientRule: clientRule(ctx)}
+	if ops.RDPClientOp(op) {
+		// The desktop grant belongs to the identity of this link.
+		f.SourceSession, f.ClientRule = "", ""
+		return f, nil
+	}
 	if skip, _ := ctx.Value(noCallKey{}).(bool); skip {
 		f.SourceSession = ""
 	} else if c.cfg.Key != nil {

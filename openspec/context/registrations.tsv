@@ -22,6 +22,7 @@ android:controller/main/PolicyComplianceActivity	activity exported=true permissi
 android:controller/main/ProvisioningModeActivity	activity exported=true permission=BIND_DEVICE_ADMIN actions=android.app.action.GET_PROVISIONING_MODE
 android:controller/main/ProvisioningSuccessfulActivity	activity exported=true permission=BIND_DEVICE_ADMIN actions=android.app.action.PROVISIONING_SUCCESSFUL
 android:controller/main/SetupRetryReceiver	receiver exported=false permission=- actions=-
+cli:_rdp-worker	runnable=true hidden=true aliases=[]
 cli:access_explain	runnable=true hidden=false aliases=[]
 cli:access_matrix	runnable=true hidden=false aliases=[]
 cli:account_prefs	runnable=true hidden=false aliases=[]
@@ -122,6 +123,12 @@ cli:password_change	runnable=true hidden=false aliases=[]
 cli:pipe_read	runnable=true hidden=false aliases=[]
 cli:pipe_send	runnable=true hidden=false aliases=[]
 cli:pipe_wait	runnable=true hidden=false aliases=[]
+cli:rdp_clipboard_copy	runnable=true hidden=false aliases=[]
+cli:rdp_clipboard_get	runnable=true hidden=false aliases=[]
+cli:rdp_clipboard_set	runnable=true hidden=false aliases=[]
+cli:rdp_input	runnable=true hidden=false aliases=[]
+cli:rdp_list	runnable=true hidden=false aliases=[]
+cli:rdp_observe	runnable=true hidden=false aliases=[]
 cli:registration_request_approve	runnable=true hidden=false aliases=[]
 cli:registration_request_list	runnable=true hidden=false aliases=[]
 cli:registration_request_reject	runnable=true hidden=false aliases=[]
@@ -241,6 +248,7 @@ feature:hub.policy.v1	internal/proto/features.go FeatureHubPolicyV1
 feature:master.session.v1	internal/proto/features.go FeatureMasterSessionV1
 feature:pipe.causal	internal/proto/features.go FeaturePipeCausal
 feature:policy.map	internal/proto/features.go FeaturePolicyMap
+feature:rdp.forward.v1	internal/proto/features.go FeatureRDPForward
 feature:register	internal/proto/features.go FeatureRegister
 feature:register.check	internal/proto/features.go FeatureRegisterCheck
 feature:register.page_choice	internal/proto/features.go FeatureRegisterPageChoice
@@ -344,6 +352,7 @@ hub:obs	order=2
 hub:oidc	order=12
 hub:oidc-refresh	order=13
 hub:pipe	order=43
+hub:rdp	order=44
 hub:registration	order=41
 hub:request_log	order=4
 hub:route	order=29
@@ -354,7 +363,7 @@ hub:share	order=37
 hub:store	order=3
 hub:updates	order=14
 hub:usage	order=42
-hub:web	order=44
+hub:web	order=45
 hub:worker_diag	order=33
 hub:worker_kinds	order=21
 hub:workers	order=11
@@ -440,6 +449,7 @@ migration:hub/0063_app_install_controller	internal/hub/store/migrations/0063_app
 migration:hub/0064_managed_worker_updates	internal/hub/store/migrations/0064_managed_worker_updates.sql
 migration:hub/0065_android_recovery_submission	internal/hub/store/migrations/0065_android_recovery_submission.sql
 migration:hub/0066_usage_monitors	internal/hub/store/migrations/0066_usage_monitors.sql
+migration:hub/0067_rdp_pins	internal/hub/store/migrations/0067_rdp_pins.sql
 migration:worker/0001_session_counter	internal/worker/store/migrations/0001_session_counter.sql
 migration:worker/0002_share_selection	internal/worker/store/migrations/0002_share_selection.sql
 migration:worker/0003_results_audit	internal/worker/store/migrations/0003_results_audit.sql
@@ -521,6 +531,13 @@ op:password_change	hub POST actions=operate write=true mutates=false sessionOnly
 op:pipe_read	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.PipeReadArgs -> ops.PipeReadResult
 op:pipe_send	worker POST actions=message|operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.PipeSendArgs -> ops.WriteResult
 op:pipe_wait	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=true unreleased=false defaultMCP=true desktopMCP=false ops.PipeWaitArgs -> ops.PipeTurn
+op:rdp_clipboard_copy	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.RDPClipboardCopyArgs -> ops.WriteResult
+op:rdp_clipboard_get	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.RDPClipboardGetArgs -> ops.RDPClipboardResult
+op:rdp_clipboard_set	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.RDPClipboardSetArgs -> ops.WriteResult
+op:rdp_input	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.RDPInputArgs -> ops.WriteResult
+op:rdp_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.RDPListArgs -> ops.RDPListResult
+op:rdp_manage	hub POST actions=manage write=false mutates=true sessionOnly=true stream=false unreleased=false defaultMCP=false desktopMCP=false ops.RDPManageArgs -> ops.RDPManageResult
+op:rdp_observe	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.RDPObserveArgs -> ops.RDPObserveResult
 op:registration_request_approve	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.RegistrationRequestApproveArgs -> ops.RegistrationRequestApproveResult
 op:registration_request_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.RegistrationRequestListArgs -> ops.RegistrationRequestListResult
 op:registration_request_reject	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.RegistrationRequestRejectArgs -> ops.WriteResult
@@ -707,6 +724,7 @@ web:GET /live/workers	handler public=false roles=[]
 web:GET /live/workers/{worker}	handler public=false roles=[]
 web:GET /login/cli/{id}	page=cli_login.html public=false roles=[] embed=false inspector=false
 web:GET /onboarding.js	handler public=false roles=[]
+web:GET /rdp	page=rdp.html public=false roles=[admin] embed=false inspector=false
 web:GET /register	page=preregister.html public=true roles=[] embed=false inspector=false
 web:GET /register/{id}	page=register.html public=true roles=[] embed=false inspector=false
 web:GET /registrations	page=registrations.html public=false roles=[] embed=false inspector=false

@@ -138,6 +138,11 @@ func (s *Server) reauthTarget(r *http.Request, providerID string) string {
 // marks such requests with [session.BackgroundHeader]: it must never count as
 // the person's activity. The server gives it to [session.Middleware.Polls].
 func PollRoute(r *http.Request) bool {
+	// Rendering a visible desktop and refreshing its list are automatic.
+	// Treat them as passive even if an old tab omits the background header.
+	if r.Method == http.MethodPost {
+		return r.URL.Path == "/api/v1/ops/rdp_observe" || r.URL.Path == "/api/v1/ops/rdp_list"
+	}
 	if r.Method != http.MethodGet {
 		return false
 	}

@@ -46,7 +46,7 @@ func buildTools(list []ops.Op, allowWrites bool) ([]tool, error) {
 		}
 		// The read-only server leaves out every op that changes state: a Write
 		// op and an op that Mutates (share_set) alike.
-		if op.ChangesState() && !allowWrites {
+		if (op.ChangesState() || op.Name == ops.OpRDPClipboardGet) && !allowWrites {
 			continue
 		}
 		schema, err := inputSchema(op)
@@ -140,7 +140,7 @@ func (c *caller) call(ctx context.Context, t tool, raw json.RawMessage) *sdk.Cal
 	default:
 		out, err := c.backend.Call(ctx, t.op.Name, body)
 		if err != nil {
-			return errorResult(err, requestID)
+			return toolError(t.op, err, requestID)
 		}
 		return c.shape(ctx, t, args, out, requestID)
 	}
@@ -178,6 +178,9 @@ func prepareArgs(t tool, raw json.RawMessage) (json.RawMessage, any, string, err
 		return nil, nil, "", argError("the arguments are not valid JSON")
 	}
 	if err := t.resolved.Validate(&generic); err != nil {
+		if ops.RDPClientOp(t.op.Name) {
+			return nil, nil, "", argError("the desktop arguments do not match the requested operation")
+		}
 		return nil, nil, "", argError(err.Error())
 	}
 
@@ -185,6 +188,9 @@ func prepareArgs(t tool, raw json.RawMessage) (json.RawMessage, any, string, err
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(args); err != nil {
+		if ops.RDPClientOp(t.op.Name) {
+			return nil, nil, "", argError("the desktop arguments do not match the requested operation")
+		}
 		return nil, nil, "", argError(err.Error())
 	}
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
@@ -206,6 +212,10 @@ func argError(msg string) error {
 // shape turns the backend result of a non-streaming op into a tool result.
 func (c *caller) shape(ctx context.Context, t tool, args any, out json.RawMessage, requestID string) *sdk.CallToolResult {
 	switch t.op.Name {
+	case ops.OpRDPClipboardGet:
+		return desktopClipboard(out)
+	case ops.OpRDPObserve:
+		return desktopObservation(out)
 	case ops.OpPipeRead:
 		var r ops.PipeReadResult
 		if err := json.Unmarshal(out, &r); err != nil {
@@ -217,7 +227,7 @@ func (c *caller) shape(ctx context.Context, t tool, args any, out json.RawMessag
 	if t.op.Write {
 		var r ops.WriteResult
 		if err := json.Unmarshal(out, &r); err != nil {
-			return errorResult(fmt.Errorf("%w: write result: %v", client.ErrProtocol, err), requestID)
+			return toolError(t.op, fmt.Errorf("%w: write result", client.ErrProtocol), requestID)
 		}
 		// The result tells the model which request id was sent, so that a
 		// retry after an unknown outcome can reuse it (AD-15).

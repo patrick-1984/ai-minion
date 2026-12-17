@@ -1,6 +1,7 @@
 package workers
 
 import (
+	"context"
 	"slices"
 	"testing"
 
@@ -20,6 +21,15 @@ func TestCallerInventoryCallOps(t *testing.T) {
 	if err := RegisterSessionControlCalls(cs, nil); err != nil {
 		t.Fatal(err)
 	}
+	for _, op := range ops.All() {
+		if ops.RDPClientOp(op.Name) {
+			if err := cs.Handle(op.Name, func(context.Context, *CallContext, func(any) error) (any, error) {
+				return nil, nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	has := func(r ops.OpCallers, c ops.CallerClass) bool { return slices.Contains(r.Classes, c) }
 	served := map[string]bool{}
 	for _, op := range cs.Ops() {
@@ -27,6 +37,13 @@ func TestCallerInventoryCallOps(t *testing.T) {
 		r, ok := ops.LookupCallers(op)
 		if !ok {
 			t.Errorf("%s is served on call streams but has no row in the caller inventory", op)
+			continue
+		}
+		if ops.RDPClientOp(op) {
+			if !slices.Equal(r.Classes, []ops.CallerClass{ops.CallerUser, ops.CallerWorkerSelf}) ||
+				!r.HubAnswers || r.Resource != ops.CallResourceDesktop || r.Target != ops.TargetFromNone || proofRequired(op) {
+				t.Errorf("%s must be a Hub-answered bare Worker call", op)
+			}
 			continue
 		}
 		// Every caller of a call stream may hold a session-control

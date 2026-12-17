@@ -77,7 +77,7 @@ func inputSchema(op ops.Op) (*jsonschema.Schema, error) {
 		s.Properties = map[string]*jsonschema.Schema{}
 	}
 	for name := range s.Properties {
-		if ops.HiddenMember(op.Name, name) {
+		if ops.HiddenMember(op.Name, name) || ops.RDPClientOp(op.Name) && name == "force" {
 			delete(s.Properties, name)
 			s.Required = slices.DeleteFunc(s.Required, func(r string) bool { return r == name })
 		}

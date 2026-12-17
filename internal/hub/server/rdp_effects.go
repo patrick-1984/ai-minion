@@ -1,0 +1,193 @@
+package server
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+)
+
+// The live desktop is the only replay domain. Reconnecting always gives a
+// new ID. Neither clipboard bytes nor the hashes of individual keystrokes
+// are written to the Hub's persistent operation receipt table.
+type rdpReceipt struct {
+	digest  [sha256.Size]byte
+	until   time.Time
+	outcome ops.WriteResult
+}
+
+func (s *rdpBroker) still(ctx context.Context, d *rdpLease, g rdpGrant) bool {
+	current, ok := s.allowed(ctx, d, g.actor)
+	return ok && current == g
+}
+
+func (s *rdpBroker) observe(ctx context.Context, a rdpActor, args ops.RDPObserveArgs) (ops.RDPObserveResult, error) {
+	var empty ops.RDPObserveResult
+	d, g, err := s.resolve(ctx, a, args.DesktopID)
+	if err != nil {
+		return empty, err
+	}
+	frame, err := d.process.Observe(ctx, args)
+	if err != nil {
+		return empty, rdpFailure(err)
+	}
+	// A long poll does not keep its original authorization alive.
+	if !s.still(ctx, d, g) {
+		return empty, rdpDenied()
+	}
+	if frame.DesktopID != d.id || frame.Layout != d.process.Info().Layout {
+		return empty, rdpError("stale_layout")
+	}
+	return frame, nil
+}
+
+func (s *rdpBroker) clipboard(ctx context.Context, a rdpActor, id string) (string, error) {
+	d, g, err := s.resolve(ctx, a, id)
+	if err != nil {
+		return "", err
+	}
+	if !g.clipboard {
+		return "", rdpDenied()
+	}
+	text, err := d.process.ReadClipboard(ctx)
+	if err != nil {
+		return "", rdpFailure(err)
+	}
+	if !s.still(ctx, d, g) {
+		return "", rdpDenied()
+	}
+	s.record(ctx, a, ops.OpRDPClipboardGet, d.id, "success")
+	return text, nil
+}
+
+func rdpRefused(reason string) ops.WriteResult {
+	return ops.WriteResult{Outcome: ops.OutcomeFailedNotSent, Reason: reason}
+}
+
+func (s *rdpBroker) write(ctx context.Context, a rdpActor, op, id, requestID string, args any) (ops.WriteResult, error) {
+	d, g, err := s.resolve(ctx, a, id)
+	if err != nil {
+		return ops.WriteResult{}, err
+	}
+	if !g.control || op != ops.OpRDPInput && !g.clipboard {
+		return ops.WriteResult{}, rdpDenied()
+	}
+	// Serialize the clipboard and keyboard. A bounded wait avoids old
+	// pointer events accumulating behind a slow or unavailable server.
+	wait := time.NewTimer(2 * time.Second)
+	defer wait.Stop()
+	select {
+	case <-ctx.Done():
+		return rdpRefused("timeout"), nil
+	case <-wait.C:
+		return rdpRefused("writer_busy"), nil
+	case d.lane <- struct{}{}:
+	}
+	defer func() { <-d.lane }()
+	if !s.still(ctx, d, g) {
+		return ops.WriteResult{}, rdpDenied()
+	}
+	body, err := json.Marshal(args)
+	if err != nil {
+		return rdpRefused("input_invalid"), nil
+	}
+	digest := sha256.New()
+	for _, x := range []string{op, a.owner.user, a.owner.session, a.worker, g.revision} {
+		_, _ = digest.Write([]byte(x))
+		_, _ = digest.Write([]byte{0})
+	}
+	_, _ = digest.Write(body)
+	sum := [sha256.Size]byte(digest.Sum(nil))
+	now := s.now()
+	if now.After(d.pruneAt) {
+		for id, r := range d.receipts {
+			if !now.Before(r.until) {
+				delete(d.receipts, id)
+			}
+		}
+		d.pruneAt = now.Add(time.Minute)
+	}
+	if r, ok := d.receipts[requestID]; ok && now.Before(r.until) {
+		if r.digest != sum {
+			return ops.WriteResult{}, proto.NewError(proto.CodeConflict, "The request ID already names a different desktop operation.")
+		}
+		return r.outcome, nil
+	}
+	if len(d.receipts) >= 24000 {
+		return rdpRefused("rate_limited"), nil
+	}
+	if !s.refreshDrag(d) {
+		return rdpRefused("connection_lost"), nil
+	}
+	in, _ := args.(*ops.RDPInputArgs)
+	if d.drag != nil {
+		if d.drag.grant != g || in == nil || in.Kind != "move" && in.Kind != "up" {
+			return rdpRefused("writer_busy"), nil
+		}
+		if in.Layout != d.drag.release.Layout || in.Kind == "up" && in.Button != d.drag.release.Button {
+			return rdpRefused("input_invalid"), nil
+		}
+	} else if in != nil && in.Kind == "up" {
+		return rdpRefused("input_invalid"), nil
+	}
+	if d.writer != a && now.Before(d.writerUntil) {
+		return rdpRefused("writer_busy"), nil
+	}
+
+	var set *ops.RDPClipboardSetArgs
+	var source *rdpLease
+	var sourceGrant rdpGrant
+	switch v := args.(type) {
+	case *ops.RDPClipboardSetArgs:
+		set = v
+	case *ops.RDPClipboardCopyArgs:
+		source, sourceGrant, err = s.resolve(ctx, a, v.DesktopID)
+		if err != nil || !sourceGrant.clipboard {
+			return ops.WriteResult{}, rdpDenied()
+		}
+		text, err := source.process.ReadClipboard(ctx)
+		if err != nil {
+			return ops.WriteResult{}, rdpFailure(err)
+		}
+		set = &ops.RDPClipboardSetArgs{WriteArgs: v.WriteArgs, DesktopID: id, Text: text}
+		if set.Validate() != nil {
+			return rdpRefused("clipboard_unavailable"), nil
+		}
+	}
+	if source != nil {
+		// Revocation can still win during the read. Once both checks
+		// pass, a source withdrawal waits for this bounded submission.
+		// Opposite-direction copies never need each other's effect lane.
+		source.offers.RLock()
+		defer source.offers.RUnlock()
+	}
+	// Authorization may change during the clipboard request. Do not
+	// perform the destination half without rechecking the transfer.
+	if !s.still(ctx, d, g) || source != nil && !s.still(ctx, source, sourceGrant) {
+		return ops.WriteResult{}, rdpDenied()
+	}
+	if ctx.Err() != nil {
+		return rdpRefused("timeout"), nil
+	}
+	rec := rdpReceipt{digest: sum, until: now.Add(10 * time.Minute), outcome: ops.WriteResult{Outcome: ops.OutcomeUnknown, Reason: "connection_lost"}}
+	d.receipts[requestID] = rec
+	d.writer = a
+	if set != nil {
+		rec.outcome = d.process.WriteClipboard(ctx, *set)
+	} else {
+		rec.outcome = d.process.Input(ctx, *in)
+		switch rec.outcome.Outcome {
+		case ops.OutcomeDelivered:
+			s.trackDrag(d, g, *in)
+		case ops.OutcomeUnknown:
+			// A possibly held button or modifier cannot leak into a later action.
+			s.retire(d)
+		}
+	}
+	d.writerUntil = s.now().Add(2 * time.Second)
+	d.receipts[requestID] = rec
+	return rec.outcome, nil
+}

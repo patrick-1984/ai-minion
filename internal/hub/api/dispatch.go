@@ -367,6 +367,11 @@ func errRequestIDReused() *Error {
 // hash covers the decoded arguments, so the order and spacing of the body do
 // not make two requests differ; a strict operation has no undecoded members.
 func (d *Dispatcher) dedupKeyOf(op ops.Op, ent entry, args any, id Identity) (dedupKey, bool) {
+	// RDP has short-lived in-memory receipts on the active desktop.
+	// Never persist a digest of a clipboard value, keystroke or password.
+	if ops.RDPClientOp(op.Name) || op.Name == ops.OpRDPManage {
+		return dedupKey{}, false
+	}
 	if d.Requests == nil || ent.stream != nil || op.Scope != ops.ScopeHub || (!op.Write && !op.Mutates) || !ops.StrictArgs(op.Name) {
 		return dedupKey{}, false
 	}

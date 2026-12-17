@@ -138,7 +138,10 @@ func newOpCmd(op ops.Op, deps opsDeps) (*cobra.Command, error) {
 	if err != nil {
 		return nil, err
 	}
-	fields = slices.DeleteFunc(fields, func(f argField) bool { return ops.HiddenMember(op.Name, f.JSON) })
+	desktop := ops.RDPClientOp(op.Name)
+	fields = slices.DeleteFunc(fields, func(f argField) bool {
+		return ops.HiddenMember(op.Name, f.JSON) || desktop && f.JSON == "force"
+	})
 	hasTarget := false
 	for _, f := range fields {
 		hasTarget = hasTarget || f.Kind == kindTarget
@@ -155,7 +158,18 @@ func newOpCmd(op ops.Op, deps opsDeps) (*cobra.Command, error) {
 			return runOp(cmd, deps, op, fields, hasTarget)
 		},
 	}
+	if desktop {
+		cmd.Args = func(_ *cobra.Command, args []string) error {
+			if len(args) > 0 {
+				return usagef("%s accepts only flags", op.CLICommand())
+			}
+			return nil
+		}
+	}
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
+		if desktop {
+			return usagef("invalid arguments for %s. Run %s --help for the supported flags", op.CLICommand(), op.CLICommand())
+		}
 		if op.Name == ops.OpSessionsList && strings.Contains(err.Error(), "--target") {
 			err = fmt.Errorf("%w; sessions_list has no --target: to list the sessions of another Worker use --hub-worker ID (see workers_list for the ids)", err)
 		}
@@ -163,7 +177,11 @@ func newOpCmd(op ops.Op, deps opsDeps) (*cobra.Command, error) {
 	})
 	bindFlags(cmd.Flags(), op.Name, fields)
 	cmd.Flags().Bool(flagJSON, false, "print the result as JSON (one line; one line per element for a stream)")
-	addHubFlags(cmd.Flags())
+	if desktop {
+		addRDPFlags(cmd, op.Name)
+	} else {
+		addHubFlags(cmd.Flags())
+	}
 	return cmd, nil
 }
 
@@ -177,6 +195,9 @@ func noArgs(cmd *cobra.Command, args []string) error {
 
 // longHelp is the long help text, derived from the declaration.
 func longHelp(op ops.Op) string {
+	if ops.RDPClientOp(op.Name) {
+		return rdpLongHelp(op)
+	}
 	var b strings.Builder
 	b.WriteString(op.Summary)
 	b.WriteString("\n\n")
@@ -259,6 +280,9 @@ func runOp(cmd *cobra.Command, deps opsDeps, op ops.Op, fields []argField, hasTa
 	}
 	asJSON, _ := cmd.Flags().GetBool(flagJSON)
 	out := printer{w: cmd.OutOrStdout(), json: asJSON}
+	if err := checkRDPFlags(cmd, op.Name); err != nil {
+		return err
+	}
 
 	members, err := collectArgs(ctx, cmd, fields, &stdinOnce{r: cmd.InOrStdin()})
 	if err != nil {
@@ -348,6 +372,9 @@ func runOp(cmd *cobra.Command, deps opsDeps, op ops.Op, fields []argField, hasTa
 		}
 		return nil
 	}
+	if handled, err := outputRDP(cmd, out, op.Name, raw); handled {
+		return err
+	}
 	return out.result(op, raw)
 }
 
@@ -407,6 +434,9 @@ func confirmLocal(ctx context.Context, deps opsDeps, session string, fallback cl
 // sessions_list with --hub-worker (MINION_HUB_WORKER) goes to the local Worker
 // with that Worker as its worker_id.
 func pickBackend(cmd *cobra.Command, deps opsDeps, op ops.Op) (b client.Backend, local bool, err error) {
+	if ops.RDPClientOp(op.Name) {
+		return deps.local(), true, nil
+	}
 	if deps.hub != nil {
 		b, err := deps.hub()
 		if err != nil {
@@ -709,6 +739,10 @@ func unknownOutcome(cmd *cobra.Command, out printer, op ops.Op, requestID string
 	raw, _ := json.Marshal(res)
 	if perr := out.value(op, raw); perr != nil {
 		return perr
+	}
+	if ops.RDPClientOp(op.Name) {
+		_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "The desktop operation may have reached the remote computer. Observe the desktop before sending another operation.")
+		return &exitCodeError{ExitPartial}
 	}
 	_, _ = fmt.Fprintf(cmd.ErrOrStderr(), "The outcome is unknown. Do not retry blindly. Repeating the command with --request-id %s within %s is safe, because the Worker answers a duplicate from its cache. After that the Worker has forgotten the id and would deliver again: look at the session first (for example with session_capture) and only then repeat the command.\n", requestID, retryWindow)
 	return &exitCodeError{ExitPartial}

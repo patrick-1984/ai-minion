@@ -316,6 +316,7 @@ docs/guides/observability.md	reference	observability
 docs/guides/oidc.md	reference	hub-federation
 docs/guides/pairing.md	reference	hub-enrollment
 docs/guides/pipe.md	reference	hub-pipe
+docs/guides/rdp.md	reference	rdp-desktops
 docs/guides/reverse-proxy.md	reference	hub-runtime
 docs/guides/session-control.md	reference	hub-session-access
 docs/guides/tray.md	reference	worker-presence-tray
@@ -443,6 +444,9 @@ internal/cli/output.go	runtime	cli-catalog-client
 internal/cli/output_code_test.go	test	cli-catalog-client
 internal/cli/probe_lock_other.go	runtime	worker-prepared-terminal
 internal/cli/probe_lock_unix.go	runtime	worker-prepared-terminal
+internal/cli/rdp_child.go	runtime	rdp-desktops
+internal/cli/rdp_ops.go	runtime	rdp-desktops
+internal/cli/rdp_ops_test.go	test	rdp-desktops
 internal/cli/registration_requests_test.go	test	hub-enrollment
 internal/cli/registry.go	runtime	operator-commands
 internal/cli/registry_test.go	test	operator-commands
@@ -675,6 +679,23 @@ internal/config/settings_worker_name_test.go	test	worker-configuration-safety
 internal/config/settings_worker_pipe_test.go	test	worker-pipe-delivery
 internal/controllerauth/controllerauth.go	runtime	hub-app-jobs
 internal/controllerauth/controllerauth_test.go	test	hub-app-jobs
+internal/desktop/canvas/benchmark_test.go	test	rdp-desktops
+internal/desktop/canvas/canvas.go	runtime	rdp-desktops
+internal/desktop/canvas/canvas_test.go	test	rdp-desktops
+internal/desktop/canvas/doc.go	runtime	rdp-desktops
+internal/desktop/canvas/encode.go	runtime	rdp-desktops
+internal/desktop/child.go	runtime	rdp-desktops
+internal/desktop/doc.go	runtime	rdp-desktops
+internal/desktop/memory.go	runtime	rdp-desktops
+internal/desktop/process.go	runtime	rdp-desktops
+internal/desktop/process_test.go	test	rdp-desktops
+internal/desktop/rdpclient/client.go	runtime	rdp-desktops
+internal/desktop/rdpclient/client_test.go	test	rdp-desktops
+internal/desktop/rdpclient/clipboard.go	runtime	rdp-desktops
+internal/desktop/rdpclient/doc.go	runtime	rdp-desktops
+internal/desktop/rdpclient/graphics.go	runtime	rdp-desktops
+internal/desktop/rdpclient/input.go	runtime	rdp-desktops
+internal/desktop/rdpclient/peer.go	runtime	rdp-desktops
 internal/filexfer/cleanup.go	runtime	worker-file-transfer
 internal/filexfer/encoding.go	runtime	worker-file-transfer
 internal/filexfer/encoding_test.go	test	worker-file-transfer
@@ -1045,6 +1066,7 @@ internal/hub/server/mod_oidc_test.go	test	hub-federation
 internal/hub/server/mod_pipe.go	runtime	hub-pipe
 internal/hub/server/mod_pipe_test.go	test	hub-pipe
 internal/hub/server/mod_pipe_web_test.go	test	hub-pipe
+internal/hub/server/mod_rdp.go	runtime	rdp-desktops
 internal/hub/server/mod_registration.go	runtime	hub-enrollment
 internal/hub/server/mod_registration_signin_test.go	test	hub-enrollment
 internal/hub/server/mod_registration_test.go	test	hub-enrollment
@@ -1084,6 +1106,11 @@ internal/hub/server/mod_workers_remove.go	runtime	hub-worker-supervision
 internal/hub/server/mod_workers_remove_test.go	test	hub-worker-supervision
 internal/hub/server/mod_workers_test.go	test	hub-worker-connection
 internal/hub/server/publicurl.go	runtime	hub-runtime
+internal/hub/server/rdp_access.go	runtime	rdp-desktops
+internal/hub/server/rdp_connect.go	runtime	rdp-desktops
+internal/hub/server/rdp_drag.go	runtime	rdp-desktops
+internal/hub/server/rdp_effects.go	runtime	rdp-desktops
+internal/hub/server/rdp_test.go	test	rdp-desktops
 internal/hub/server/server.go	runtime	hub-runtime
 internal/hub/server/server_test.go	test	hub-runtime
 internal/hub/server/session_loss_verify_test.go	test	hub-session-events
@@ -1231,6 +1258,7 @@ internal/hub/store/migrations/0063_app_install_controller.sql	migration	hub-app-
 internal/hub/store/migrations/0064_managed_worker_updates.sql	migration	hub-android-updates
 internal/hub/store/migrations/0065_android_recovery_submission.sql	migration	hub-android-updates
 internal/hub/store/migrations/0066_usage_monitors.sql	migration	subscription-monitors
+internal/hub/store/migrations/0067_rdp_pins.sql	migration	rdp-desktops
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
 internal/hub/store/oidc_refresh.go	runtime	hub-federation
@@ -1250,6 +1278,8 @@ internal/hub/store/preregistration_test.go	test	hub-enrollment
 internal/hub/store/private_unix.go	runtime	hub-storage
 internal/hub/store/private_windows.go	runtime	hub-storage
 internal/hub/store/private_windows_test.go	test	hub-storage
+internal/hub/store/rdp.go	runtime	rdp-desktops
+internal/hub/store/rdp_test.go	test	rdp-desktops
 internal/hub/store/registrations.go	runtime	hub-enrollment
 internal/hub/store/registrations_approve_test.go	test	hub-enrollment
 internal/hub/store/registrations_lock_test.go	test	hub-enrollment
@@ -1398,6 +1428,8 @@ internal/hub/web/page_onboarding_test.go	test	hub-enrollment
 internal/hub/web/page_pipe.go	runtime	hub-pipe
 internal/hub/web/page_pipe_test.go	test	hub-pipe
 internal/hub/web/page_preregister_test.go	test	hub-enrollment
+internal/hub/web/page_rdp.go	runtime	rdp-desktops
+internal/hub/web/page_rdp_test.go	test	rdp-desktops
 internal/hub/web/page_register.go	runtime	hub-enrollment
 internal/hub/web/page_register_test.go	test	hub-enrollment
 internal/hub/web/page_registrations.go	runtime	hub-enrollment
@@ -1483,6 +1515,9 @@ internal/hub/web/static/inspector.js	asset	hub-interface-inspector
 internal/hub/web/static/live-list.js	asset	hub-interface-live
 internal/hub/web/static/minion.css	asset	hub-interface-shell
 internal/hub/web/static/pipe-chat.js	asset	hub-pipe
+internal/hub/web/static/rdp-screen.js	asset	rdp-desktops
+internal/hub/web/static/rdp.css	asset	rdp-desktops
+internal/hub/web/static/rdp.js	asset	rdp-desktops
 internal/hub/web/static/send-unasked.js	asset	hub-session-console
 internal/hub/web/static/session-files.js	asset	hub-file-transfer
 internal/hub/web/static/session-ui.js	asset	hub-session-console
@@ -1532,6 +1567,7 @@ internal/hub/web/templates/layout.html	asset	hub-interface-shell
 internal/hub/web/templates/login.html	asset	hub-login
 internal/hub/web/templates/oidc.html	asset	hub-federation
 internal/hub/web/templates/preregister.html	asset	hub-enrollment
+internal/hub/web/templates/rdp.html	asset	rdp-desktops
 internal/hub/web/templates/register.html	asset	hub-enrollment
 internal/hub/web/templates/registrations.html	asset	hub-enrollment
 internal/hub/web/templates/session.html	asset	hub-session-console
@@ -1573,6 +1609,7 @@ internal/hub/web/testdata/onboarding_invitations_admin_all.golden	fixture	hub-en
 internal/hub/web/testdata/onboarding_invitations_user.golden	fixture	hub-enrollment
 internal/hub/web/testdata/pipe_chat_test.js	fixture	hub-pipe
 internal/hub/web/testdata/preregister_links_test.js	fixture	hub-enrollment
+internal/hub/web/testdata/rdp_test.js	test	rdp-desktops
 internal/hub/web/testdata/session_live_test.js	fixture	hub-session-console
 internal/hub/web/testdata/session_screen.golden	fixture	hub-session-console
 internal/hub/web/testdata/signed_in_page.golden	fixture	hub-accounts
@@ -1681,6 +1718,7 @@ internal/hub/workers/policy_delivery_test.go	test	hub-worker-routing
 internal/hub/workers/policy_push.go	runtime	hub-worker-routing
 internal/hub/workers/policy_push_test.go	test	hub-worker-routing
 internal/hub/workers/preregistration_test.go	test	hub-enrollment
+internal/hub/workers/rdp_call_test.go	test	hub-worker-routing
 internal/hub/workers/readback.go	runtime	hub-usage-readback
 internal/hub/workers/readback_test.go	test	hub-usage-readback
 internal/hub/workers/reassign.go	runtime	hub-worker-supervision
@@ -1809,6 +1847,8 @@ internal/logx/ring_test.go	test	observability
 internal/logx/secret.go	runtime	observability
 internal/mcp/apps_test.go	test	mcp-tools
 internal/mcp/claude_app_test.go	test	claude-client-integration
+internal/mcp/desktop.go	runtime	mcp-tools
+internal/mcp/desktop_test.go	test	mcp-tools
 internal/mcp/doc.go	reference	mcp-tools
 internal/mcp/gate_test.go	test	client-endpoint-safety
 internal/mcp/helpers_test.go	fixture	mcp-tools
@@ -1881,6 +1921,7 @@ internal/ops/device_status_test.go	test	worker-device-control
 internal/ops/doc.go	reference	hub-operation-dispatch
 internal/ops/features.go	contract	hub-worker-routing
 internal/ops/features_session_forward_test.go	test	hub-worker-routing
+internal/ops/features_test.go	test	rdp-desktops
 internal/ops/files.go	contract	hub-file-transfer
 internal/ops/files_test.go	test	hub-file-transfer
 internal/ops/golden_test.go	fixture	hub-operation-dispatch
@@ -1944,6 +1985,8 @@ internal/ops/natural_test.go	test	hub-operation-dispatch
 internal/ops/openapi.go	contract	hub-operation-dispatch
 internal/ops/openapi_test.go	test	hub-operation-dispatch
 internal/ops/origin_parity_test.go	test	hub-worker-routing
+internal/ops/rdp.go	contract	rdp-desktops
+internal/ops/rdp_test.go	test	rdp-desktops
 internal/ops/retirement_test.go	test	hub-session-access
 internal/ops/screen.go	contract	worker-session-host
 internal/ops/screen_test.go	test	worker-session-host
@@ -2374,6 +2417,7 @@ internal/worker/agent/presence_test.go	test	worker-presence-tray
 internal/worker/agent/ratchet_connector_test.go	test	worker-identity
 internal/worker/agent/rc1_gate_test.go	test	worker-identity
 internal/worker/agent/rc2_gate_test.go	test	worker-connection
+internal/worker/agent/rdp_forward_test.go	test	hub-worker-routing
 internal/worker/agent/readback.go	runtime	worker-usage-readback
 internal/worker/agent/readback_gateb_test.go	test	worker-usage-readback
 internal/worker/agent/readback_test.go	test	worker-usage-readback
@@ -2765,6 +2809,7 @@ internal/worker/localapi/pipe_other.go	runtime	worker-local-api
 internal/worker/localapi/pipe_test.go	test	worker-local-api
 internal/worker/localapi/pipe_windows.go	runtime	worker-local-api
 internal/worker/localapi/pipe_windows_test.go	test	worker-local-api
+internal/worker/localapi/rdp_test.go	test	hub-worker-routing
 internal/worker/localapi/server.go	runtime	worker-local-api
 internal/worker/localapi/server_test.go	test	worker-local-api
 internal/worker/localapi/socket_other.go	runtime	worker-local-api
@@ -3161,6 +3206,7 @@ test/e2e/hub_identity_lifecycle_unix_test.go	test	hub-identity
 test/e2e/hub_rotation_test.go	test	hub-identity
 test/e2e/onboarding_unix_test.go	test	hub-enrollment
 test/e2e/pipe_turns_backlog_test.go	test	hub-pipe
+test/e2e/rdp_desktop_linux_test.go	test	rdp-desktops
 test/e2e/restore_drill_test.go	test	hub-storage
 test/e2e/session_control_unix_test.go	test	hub-session-access
 test/e2e/share_hub_unix_test.go	test	hub-session-events
@@ -3183,6 +3229,12 @@ test/e2e/worker_retire_test.go	test	worker-profile-replacement
 test/e2e/worker_sudo_enroll_linux_test.go	test	hub-enrollment
 test/oidc/keycloak_test.go	test	hub-federation
 test/oidc/realm.json	fixture	hub-federation
+test/rdp/README.md	reference	rdp-desktops
+test/rdp/build.sh	fixture	rdp-desktops
+test/rdp/prepare.sh	fixture	rdp-desktops
+test/rdp/run.sh	fixture	rdp-desktops
+test/rdp/serve.sh	fixture	rdp-desktops
+test/rdp/server.c	fixture	rdp-desktops
 test/smoke/binary_test.go	test	distribution-installation
 test/smoke/bootstrap.sh	test	distribution-installation
 test/smoke/channels.sh	test	distribution-installation

@@ -22,21 +22,37 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 
+	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/term/tmux"
 )
 
+// supportsRDPForward identifies the native Worker runs with a local CLI and
+// MCP control endpoint for desktops.
+func supportsRDPForward(managed config.ManagedHost) bool {
+	if managed.Android || managed.Claude {
+		return false
+	}
+	switch runtime.GOOS {
+	case "linux", "darwin", "windows":
+		return true
+	default:
+		return false
+	}
+}
+
 // forwardsToHub reports whether the local request of op with args goes to the
-// Hub: workers_list always (it is a Hub op), sessions_list when its worker_id
+// Hub: workers_list and enrolled desktop operations always, sessions_list when its worker_id
 // names another Worker, and the read and write ops of session control when
 // their target names another Worker. self is this Worker's id ("" when it has
 // none, then every named Worker is another one).
 func forwardsToHub(op string, args json.RawMessage, self string) bool {
-	if op == ops.OpWorkersList {
+	if op == ops.OpWorkersList || ops.RDPClientOp(op) {
 		return true
 	}
 	if !ops.NamesWorker(op, args) {
@@ -68,9 +84,9 @@ type callerPane struct {
 	PeerPID int
 }
 
-// forwardSessionControl sends the local request rq to the Hub with the calling
-// session as its source_session: the session of the caller's pane, when it can
-// be told ([Executor.sourceSession]).
+// forwardSessionControl sends the local request to the Hub. Desktop operations
+// use the Worker identity. Session control names the caller's pane session
+// when the Worker can resolve it ([Executor.sourceSession]).
 func (l localExecutor) forwardSessionControl(ctx context.Context, rq Request, caller callerPane) (json.RawMessage, error) {
 	op, ok := ops.Lookup(rq.Op)
 	if !ok {
@@ -84,9 +100,16 @@ func (l localExecutor) forwardSessionControl(ctx context.Context, rq Request, ca
 		cc = l.calls()
 	}
 	if c, ok := cc.(interface{ Connected() bool }); cc == nil || (ok && !c.Connected()) {
+		if ops.RDPClientOp(rq.Op) {
+			return nil, apiErr(proto.CodeWorkerOffline, "", "desktop operations require this Worker to be connected to its Hub")
+		}
 		return nil, apiErr(proto.CodeWorkerOffline, "", "the request names another Worker, which only the Hub can reach, and this Worker is not connected to a Hub")
 	}
-	ctx = WithSourceSession(ctx, l.ex.sourceSession(ctx, caller))
+	if ops.RDPClientOp(rq.Op) {
+		ctx = withoutCallKey(ctx)
+	} else {
+		ctx = WithSourceSession(ctx, l.ex.sourceSession(ctx, caller))
+	}
 	return forwardCall(ctx, cc, op, rq.Args)
 }
 

@@ -30,7 +30,7 @@ type connRun struct {
 	logs   *logBuf
 }
 
-func startConnectorRuntime(t *testing.T, env map[string]string, prepare func(dir string, st *store.Store)) (*connRun, error) {
+func startConnectorRuntime(t *testing.T, env map[string]string, prepare func(dir string, st *store.Store), configure ...func(*Registry)) (*connRun, error) {
 	t.Helper()
 	dir := t.TempDir()
 	if prepare != nil {
@@ -54,6 +54,9 @@ func startConnectorRuntime(t *testing.T, env map[string]string, prepare func(dir
 	}
 	if err := r.Register(ModuleConnector, OrderConnector, connectorDeps{dialer: dialer}.start); err != nil {
 		t.Fatal(err)
+	}
+	for _, add := range configure {
+		add(r)
 	}
 	logs := &logBuf{}
 	file, err := config.LoadFile(filepath.Join(dir, "config.json"))
@@ -320,5 +323,73 @@ func TestExecutorAnnouncesSessionInstancesOnlyForAnAbleHost(t *testing.T) {
 	}
 	if n := strings.Count(string(raw), "instance_id"); n != 1 {
 		t.Errorf("instance_id appears %d times in %s, want once (omitted when the host cannot tell)", n, raw)
+	}
+}
+
+func TestDesktopFeatureInFirstHelloOfNativeForwarder(t *testing.T) {
+	if !supportsRDPForward(config.ManagedHost{}) {
+		t.Skip("desktop forwarding requires a native control endpoint")
+	}
+	hub, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name      string
+		local     bool
+		call      bool
+		forwarded bool
+	}{
+		{"native forwarder", true, true, true},
+		{"no local endpoint", false, true, false},
+		{"no call client", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			addModules := func(r *Registry) {
+				// The production registry supplies these two independent parts.
+				// This hello test only needs their presence before the dial.
+				planned := func(context.Context, *Env) (StopFunc, error) { return nil, nil }
+				if tc.local {
+					if err := r.Register(ModuleLocalAPI, OrderLocalAPI, planned); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if tc.call {
+					if err := r.Register(ModuleHubPipe, OrderHubPipe, planned); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			run, err := startConnectorRuntime(t, map[string]string{"MINION_SERVER": "https://hub.example"},
+				enrolledState(t, hub, false), addModules)
+			if err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, func() bool { return run.dialer.count() > 0 })
+			hello := run.dialer.call(0)
+			if proto.HasFeature(hello.Features, proto.FeatureRDPForward) != tc.forwarded {
+				t.Fatalf("unexpected desktop forward capability in %v", hello.Features)
+			}
+			for _, name := range hello.Ops {
+				if ops.RDPClientOp(name) || name == ops.OpRDPManage {
+					t.Fatalf("hello declared desktop operation as a Worker target: %s", name)
+				}
+			}
+		})
+	}
+}
+
+func TestManagedWorkerOmitsDesktopForwarding(t *testing.T) {
+	for _, managed := range []config.ManagedHost{{Android: true}, {Claude: true}} {
+		if supportsRDPForward(managed) {
+			t.Fatalf("unsupported managed host advertised desktop forwarding: %+v", managed)
+		}
+	}
+	e := newEnv(t)
+	l := localExecutor{ex: e.ex, log: discardLogger(), rdpDisabled: true}
+	for _, op := range []string{ops.OpRDPList, ops.OpRDPList + "+" + proto.FeatureRDPForward} {
+		if _, err := l.Execute(context.Background(), localapiRequest(op, nil), func(json.RawMessage) {}); proto.CodeOf(err) != proto.CodeUnsupportedOp {
+			t.Fatalf("managed local endpoint accepted %s: %v", op, err)
+		}
 	}
 }

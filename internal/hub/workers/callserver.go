@@ -60,6 +60,7 @@ package workers
 // resolution itself, for a Worker that signs its calls (call_sign.go).
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -394,8 +395,8 @@ func (s *CallServer) lookupOp(op string) (ops.Op, bool) {
 	return ops.Op{}, false
 }
 
-// Handle makes op available on call streams. The op must be a Worker-scope
-// operation of the catalog, and registered once.
+// Handle makes a Worker operation or a Hub-answered desktop operation available
+// on call streams. Each operation can be registered once.
 func (s *CallServer) Handle(op string, fn CallFunc) error {
 	return s.handle(op, fn, false)
 }
@@ -413,7 +414,8 @@ func (s *CallServer) handle(op string, fn CallFunc, grantOnly bool) error {
 	if !ok || fn == nil {
 		return errors.New("workers: " + op + " is not an operation of the catalog")
 	}
-	if o.Scope != ops.ScopeWorker && (!grantOnly || op != ops.OpWorkersList) {
+	onHub := grantOnly && op == ops.OpWorkersList || !grantOnly && ops.RDPClientOp(op)
+	if o.Scope != ops.ScopeWorker && !onHub {
 		return errors.New("workers: " + op + " is not a Worker operation")
 	}
 	s.mu.Lock()
@@ -556,13 +558,18 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	// The decision of the call, written at debug level when it ends: which
 	// credential spoke for it and how it ended.
 	start, credential, outcome := time.Now(), "", "ok"
+	desktop := ops.RDPClientOp(req.Op)
+	source := req.SourceSession
+	if desktop || req.Op == ops.OpRDPManage {
+		source = ""
+	}
 	defer func() {
 		if s.telemetry != nil {
 			if t := s.telemetry(); t != nil {
 				t.CallServed(workerID, req.Op, outcome)
 			}
 		}
-		s.log.Debug("workers: call stream", "op", req.Op, "worker_id", workerID, "source_session", req.SourceSession,
+		s.log.Debug("workers: call stream", "op", req.Op, "worker_id", workerID, "source_session", source,
 			"credential", credential, "outcome", outcome, "duration", time.Since(start).String())
 	}()
 	fail := func(err error) {
@@ -570,6 +577,8 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 		var pe *proto.Error
 		if errors.As(err, &pe) {
 			outcome = string(pe.Code)
+		} else if desktop {
+			err = proto.NewError(proto.CodeInternal, "")
 		}
 		s.fail(st, err)
 	}
@@ -579,6 +588,13 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	op, known := s.lookupOp(req.Op)
 	if fn == nil || !known {
 		fail(proto.NewError(proto.CodeUnsupportedOp, "the Hub does not serve this operation on call streams"))
+		return
+	}
+	if desktop && (req.APIKey != "" || req.SourceSession != "" || req.Caller != nil || req.ClientRule != "") {
+		if op.ChangesState() {
+			s.auditCall(ctx, "worker:"+workerID, op.Name, "", "denied")
+		}
+		fail(proto.NewError(proto.CodeForbidden, "desktop calls require the enrolled Worker's own identity"))
 		return
 	}
 	if req.SourceSession != "" && (ops.Target{SessionName: req.SourceSession}).Validate() != nil {
@@ -753,7 +769,7 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	}
 	cause := context.Cause(cctx)
 	var withdrawn *proto.Error
-	if err != nil && errors.As(cause, &withdrawn) {
+	if (err != nil || desktop) && errors.As(cause, &withdrawn) {
 		err = withdrawn // the credential was withdrawn while the call ran
 	}
 	if err == nil && len(c.grantIDs) > 0 {
@@ -1139,6 +1155,21 @@ func (s *CallServer) decodeArgs(ctx context.Context, pr authz.Principal, workerI
 			return nil, "", proto.NewError(proto.CodeInvalidArgument, "args must be a JSON object")
 		}
 	}
+	if ops.RDPClientOp(op.Name) {
+		args := op.NewArgs()
+		body, _ := json.Marshal(obj)
+		decoder := json.NewDecoder(bytes.NewReader(body))
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(args); err != nil {
+			return nil, "", proto.NewError(proto.CodeInvalidArgument, "the arguments do not fit the desktop operation")
+		}
+		if v, ok := args.(ops.Validator); ok {
+			if err := v.Validate(); err != nil {
+				return nil, "", proto.NewError(proto.CodeInvalidArgument, err.Error())
+			}
+		}
+		return args, "", nil
+	}
 	var reqWorker string
 	if w, ok := obj["worker_id"]; ok && op.Name == ops.OpSessionsList {
 		if json.Unmarshal(w, &reqWorker) != nil || !ops.ValidUUIDv7(reqWorker) {
@@ -1198,6 +1229,12 @@ func callTarget(args any) string {
 		return a.WorkerID
 	case *ops.AppInstallCancelArgs:
 		return a.WorkerID
+	case *ops.RDPInputArgs:
+		return a.DesktopID
+	case *ops.RDPClipboardSetArgs:
+		return a.DesktopID
+	case *ops.RDPClipboardCopyArgs:
+		return a.DesktopID + ":" + a.ToDesktopID
 	}
 	if t, ok := targetOfArgs(args); ok {
 		return t.WorkerID + ":" + t.SessionName

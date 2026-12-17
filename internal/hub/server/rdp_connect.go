@@ -1,0 +1,422 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"net"
+	"net/netip"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/desktop/rdpclient"
+	"github.com/patrick-1984/ai-minion/internal/hub/audit"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+)
+
+const (
+	rdpMaxSessions = 8
+	rdpReviewTime  = 5 * time.Minute
+)
+
+type rdpHandshake struct {
+	owner  rdpOwner
+	pin    store.RDPPin
+	cancel context.CancelFunc
+}
+
+type rdpChallenge struct {
+	owner   rdpOwner
+	before  store.RDPPin
+	peer    ops.RDPPeer
+	route   string
+	expires time.Time
+}
+
+// A destination is a host and TCP port, never a URL, a proxy or command.
+// Normalize before indexing trust. Resolve just once per inspection. Both
+// the TLS preview and the authenticated connection dial that numeric route.
+func rdpEndpoint(raw string) (string, error) {
+	bad := proto.NewError(proto.CodeInvalidArgument, "Enter a hostname or IP address and an optional port, for example desktop.example.org:3389.")
+	s := strings.TrimSpace(raw)
+	if s == "" || len(s) > 262 || strings.ContainsAny(s, "/@\\?#%\r\n\t ") {
+		return "", bad
+	}
+	host, port := s, "3389"
+	if ip, err := netip.ParseAddr(s); err == nil {
+		host = ip.Unmap().String()
+	} else if strings.HasPrefix(s, "[") && strings.HasSuffix(s, "]") {
+		ip, err := netip.ParseAddr(s[1 : len(s)-1])
+		if err != nil || !ip.Is6() {
+			return "", bad
+		}
+		host = ip.String()
+	} else if strings.Contains(s, ":") {
+		var err error
+		host, port, err = net.SplitHostPort(s)
+		if err != nil || host == "" {
+			return "", bad
+		}
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 {
+		return "", bad
+	}
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if !rdpUsableAddress(ip) {
+			return "", bad
+		}
+		host = ip.Unmap().String()
+	} else {
+		host = strings.TrimSuffix(strings.ToLower(host), ".")
+		if host == "" || len(host) > 253 || strings.HasPrefix(s, "[") {
+			return "", bad
+		}
+		for _, label := range strings.Split(host, ".") {
+			if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+				return "", bad
+			}
+			for _, r := range label {
+				if r != '-' && (r < '0' || r > '9') && (r < 'a' || r > 'z') {
+					return "", bad
+				}
+			}
+		}
+	}
+	return net.JoinHostPort(host, strconv.Itoa(int(n))), nil
+}
+
+func rdpUsableAddress(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return ip.Zone() == "" && (ip.IsGlobalUnicast() || ip.IsLoopback())
+}
+
+func rdpRoute(ctx context.Context, address string) (string, error) {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return "", rdpError("input_invalid")
+	}
+	ips, err := net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+	if err != nil {
+		return "", rdpError("unavailable")
+	}
+	for _, ip := range ips {
+		if rdpUsableAddress(ip) {
+			return net.JoinHostPort(ip.Unmap().String(), port), nil
+		}
+	}
+	return "", rdpError("unavailable")
+}
+
+func (s *rdpBroker) manage(ctx context.Context, o rdpOwner, x ops.RDPManageArgs) (ops.RDPManageResult, error) {
+	var empty ops.RDPManageResult
+	ctx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(s.ctx, cancel)
+	defer func() { stop(); cancel() }()
+	if !s.active(ctx, o) {
+		return empty, rdpDenied()
+	}
+	switch x.Action {
+	case "inspect", "connect", "forget":
+		addr, err := rdpEndpoint(x.Address)
+		if err != nil {
+			return empty, err
+		}
+		x.Address = addr
+		switch x.Action {
+		case "inspect":
+			return s.preview(ctx, o, addr)
+		case "connect":
+			return s.open(ctx, o, x)
+		default:
+			return s.forget(ctx, o, x)
+		}
+	case "disconnect", "share":
+		actor := rdpActor{owner: o}
+		d, g, err := s.resolve(ctx, actor, x.DesktopID)
+		if err != nil {
+			return empty, err
+		}
+		if x.Action == "disconnect" {
+			s.retire(d)
+			return ops.RDPManageResult{State: "disconnected"}, nil
+		}
+		if err := s.share(ctx, d, x); err != nil {
+			return empty, err
+		}
+		view := d.describe(g)
+		return ops.RDPManageResult{State: "shared", Desktop: &view}, nil
+	}
+	return empty, rdpError("input_invalid")
+}
+
+func (s *rdpBroker) expireChallenges() {
+	now := s.now()
+	for id, c := range s.challenges {
+		if !c.expires.After(now) {
+			delete(s.challenges, id)
+		}
+	}
+}
+
+func (s *rdpBroker) preview(ctx context.Context, o rdpOwner, addr string) (ops.RDPManageResult, error) {
+	var empty ops.RDPManageResult
+	select {
+	case s.inspections <- struct{}{}:
+		defer func() { <-s.inspections }()
+	default:
+		return empty, rdpError("busy")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 13*time.Second)
+	defer cancel()
+	route, err := rdpRoute(ctx, addr)
+	if err != nil {
+		return empty, err
+	}
+	peer, err := s.inspect(ctx, addr, route)
+	if err != nil {
+		return empty, rdpFailure(err)
+	}
+	if !s.active(ctx, o) {
+		return empty, rdpDenied()
+	}
+	prior, err := s.db.RDPPin(ctx, o.user, addr)
+	if err != nil {
+		return empty, rdpFailure(err)
+	}
+	if prior.Security == "nla" && peer.Security != "nla" {
+		return empty, proto.NewError(proto.CodeConflict, "The saved desktop required network-level authentication. Check the server's security settings.")
+	}
+	p := ops.RDPPeer{NameMismatch: peer.NameMismatch, SelfSigned: peer.SelfSigned, Address: addr, Subject: peer.Subject, Issuer: peer.Issuer, Fingerprint: peer.Fingerprint, Previous: prior.Fingerprint,
+		Security: peer.Security, NotBefore: peer.NotBefore, NotAfter: peer.NotAfter, Verified: peer.Verified, Problem: peer.Problem,
+		Challenge: ops.NewUUIDv7(), Pinned: prior.Fingerprint != "" && prior.Fingerprint == peer.Fingerprint}
+	state := "ready"
+	if !p.Pinned {
+		switch {
+		case prior.Fingerprint != "":
+			state = "certificate_changed"
+		case !peer.Verified:
+			state = "trust_required"
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireChallenges()
+	if len(s.challenges) >= 128 {
+		return empty, rdpError("busy")
+	}
+	s.challenges[p.Challenge] = rdpChallenge{owner: o, before: prior, peer: p, route: route, expires: s.now().Add(rdpReviewTime)}
+	return ops.RDPManageResult{State: state, Peer: &p}, nil
+}
+
+func (s *rdpBroker) take(o rdpOwner, a ops.RDPManageArgs) (rdpChallenge, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expireChallenges()
+	c, ok := s.challenges[a.Challenge]
+	if !ok || c.owner != o || c.peer.Address != a.Address || c.peer.Fingerprint != a.Fingerprint {
+		return rdpChallenge{}, rdpError("challenge_expired")
+	}
+	if !c.peer.Pinned && (c.before.Fingerprint != "" || !c.peer.Verified) && !a.Confirm {
+		return rdpChallenge{}, rdpError("trust_required")
+	}
+	total := len(s.desktops)
+	for _, n := range s.opening {
+		total += n
+	}
+	if total >= rdpMaxSessions {
+		return rdpChallenge{}, rdpError("busy")
+	}
+	delete(s.challenges, a.Challenge)
+	s.opening[o]++
+	return c, nil
+}
+
+func (s *rdpBroker) pin(ctx context.Context, o rdpOwner, before, after store.RDPPin) (store.RDPPin, error) {
+	action := "rdp.trust"
+	if after.Fingerprint == "" {
+		action = "rdp.untrust"
+	}
+	pin, err := s.db.ChangeRDPPin(ctx, o.user, o.session, before, after, func(tx store.Execer) error {
+		return s.audit.RecordTx(ctx, tx, audit.Event{Actor: o.user, Action: action, Target: ops.UsageID("rdp-server", o.user, before.Address), Outcome: "success"})
+	})
+	if err != nil {
+		return store.RDPPin{}, rdpFailure(err)
+	}
+	if before.Revision != pin.Revision {
+		for _, h := range s.handshakes {
+			if h.owner.user == o.user && h.pin.Address == before.Address && h.pin.Revision != pin.Revision {
+				h.cancel()
+			}
+		}
+		// Invalidate older challenges and live sessions independently of
+		// which browser of this owner made the new trust decision.
+		s.mu.Lock()
+		for id, c := range s.challenges {
+			if c.owner.user == o.user && c.peer.Address == before.Address && c.before.Revision != pin.Revision {
+				delete(s.challenges, id)
+			}
+		}
+		s.mu.Unlock()
+		for _, d := range s.entries() {
+			if d.owner.user == o.user && d.address == before.Address && d.pinRevision != pin.Revision {
+				s.retire(d)
+			}
+		}
+	}
+	return pin, nil
+}
+
+func (s *rdpBroker) forget(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (ops.RDPManageResult, error) {
+	s.trust.Lock()
+	defer s.trust.Unlock()
+	prior, err := s.db.RDPPin(ctx, o.user, a.Address)
+	if err != nil {
+		return ops.RDPManageResult{}, rdpFailure(err)
+	}
+	if prior.Fingerprint != a.Fingerprint {
+		return ops.RDPManageResult{}, rdpError("certificate_changed")
+	}
+	if _, err := s.pin(ctx, o, prior, store.RDPPin{Address: a.Address}); err != nil {
+		return ops.RDPManageResult{}, err
+	}
+	return ops.RDPManageResult{State: "forgotten"}, nil
+}
+
+func rdpLogin(a ops.RDPManageArgs) (domain, user string, err error) {
+	domain, user = strings.TrimSpace(a.Domain), strings.TrimSpace(a.Username)
+	if name, account, ok := strings.Cut(user, "\\"); ok {
+		if domain != "" || name == "" || account == "" || strings.Contains(account, "\\") {
+			return "", "", rdpError("input_invalid")
+		}
+		domain, user = name, account
+	}
+	if strings.Contains(domain, "\\") {
+		return "", "", rdpError("input_invalid")
+	}
+	return domain, user, nil
+}
+
+func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (ops.RDPManageResult, error) {
+	var empty ops.RDPManageResult
+	domain, user, err := rdpLogin(a)
+	if err != nil {
+		return empty, err
+	}
+	c, err := s.take(o, a)
+	if err != nil {
+		return empty, err
+	}
+	defer func() {
+		s.mu.Lock()
+		s.opening[o]--
+		if s.opening[o] == 0 {
+			delete(s.opening, o)
+		}
+		s.mu.Unlock()
+	}()
+	id := ops.NewUUIDv7()
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	s.trust.Lock()
+	pin, err := s.pin(ctx, o, c.before, store.RDPPin{Address: a.Address, Fingerprint: c.peer.Fingerprint, Security: c.peer.Security})
+	if err == nil {
+		s.handshakes[id] = rdpHandshake{owner: o, pin: pin, cancel: cancel}
+	}
+	s.trust.Unlock()
+	if err != nil {
+		return empty, err
+	}
+	defer func() {
+		s.trust.Lock()
+		delete(s.handshakes, id)
+		s.trust.Unlock()
+	}()
+	if a.Width == 0 {
+		a.Width, a.Height = 1440, 900
+	}
+	if !s.active(ctx, o) {
+		return empty, rdpDenied()
+	}
+	// This is the authorization point for using the password. The child
+	// requests it only after checking the actual authenticated socket. A
+	// committed withdrawal cancels any earlier, uncommitted handshake.
+	password := a.Password
+	a.Password = ""
+	release := func() (string, error) {
+		s.trust.Lock()
+		defer s.trust.Unlock()
+		current, err := s.db.RDPPin(ctx, o.user, pin.Address)
+		if err != nil || pin != current || !s.active(ctx, o) || password == "" {
+			return "", store.ErrRDPAccess
+		}
+		value := password
+		password = ""
+		return value, nil
+	}
+	proc, err := s.connect(ctx, id, rdpclient.Config{Address: a.Address, DialAddress: c.route, Username: user, Domain: domain, PasswordPrompt: release, Fingerprint: pin.Fingerprint,
+		Width: a.Width, Height: a.Height, RequireNLA: pin.Security == "nla"})
+	if err != nil {
+		return empty, rdpFailure(err)
+	}
+	s.trust.Lock()
+	defer s.trust.Unlock()
+	current, err := s.db.RDPPin(ctx, o.user, a.Address)
+	if err != nil || pin != current || !s.active(ctx, o) {
+		proc.Close()
+		return empty, rdpError("certificate_changed")
+	}
+	d := &rdpLease{id: id, owner: o, address: a.Address, pinRevision: pin.Revision, connected: s.now().UnixMilli(), process: proc,
+		shares: map[string]rdpGrant{}, lane: make(chan struct{}, 1), receipts: map[string]rdpReceipt{}}
+	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		proc.Close()
+		return empty, rdpError("disconnected")
+	}
+	s.desktops[id] = d
+	s.mu.Unlock()
+	go func() {
+		select {
+		case <-proc.Done():
+			s.retire(d)
+		case <-s.ctx.Done():
+		}
+	}()
+	view := d.describe(rdpGrant{actor: rdpActor{owner: o}, control: true, clipboard: true})
+	return ops.RDPManageResult{State: "connected", Desktop: &view}, nil
+}
+
+func (s *rdpBroker) share(ctx context.Context, d *rdpLease, a ops.RDPManageArgs) error {
+	var g rdpGrant
+	if a.Access != "remove" {
+		w, err := s.db.RDPWorker(ctx, a.WorkerID)
+		if errors.Is(err, store.ErrRDPAccess) {
+			return rdpDenied()
+		}
+		if err != nil {
+			return rdpFailure(err)
+		}
+		g = rdpGrant{actor: rdpActor{worker: a.WorkerID, enrollment: w}, control: a.Access == "control", clipboard: a.Clipboard, revision: ops.NewUUIDv7()}
+	}
+	defer s.checkDrag(d)
+	// Release the source barrier before awaiting an in-flight local drag.
+	d.offers.Lock()
+	defer d.offers.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.closed {
+		return rdpError("disconnected")
+	}
+	if a.Access == "remove" {
+		delete(d.shares, a.WorkerID)
+	} else {
+		if _, exists := d.shares[a.WorkerID]; !exists && len(d.shares) >= 64 {
+			return rdpError("busy")
+		}
+		d.shares[a.WorkerID] = g
+	}
+	return nil
+}

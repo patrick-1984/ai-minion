@@ -362,6 +362,14 @@ func collectArgs(ctx context.Context, cmd *cobra.Command, fields []argField, std
 				literal[f.JSON] = true
 			}
 		}
+		if ops.RDPClientOp(cmd.Name()) && f.JSON == "text" {
+			raw, err := collectRDPText(ctx, cmd.Name(), stdin)
+			if err != nil {
+				return nil, err
+			}
+			members[f.JSON] = raw
+			continue
+		}
 		raw, err := flagValue(ctx, fs, f, stdin)
 		if err != nil {
 			return nil, err

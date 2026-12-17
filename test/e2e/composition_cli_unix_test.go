@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/desktop"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
@@ -38,6 +39,10 @@ var (
 // build failed half way. (t.TempDir of the first case would delete the binary
 // under the cases that run later.)
 func TestMain(m *testing.M) {
+	if len(os.Args) == 2 && os.Args[1] == desktop.WorkerCommand {
+		desktop.ServeChild(context.Background(), os.Stdin, os.Stdout)
+		os.Exit(0)
+	}
 	code := m.Run()
 	if minionDir != "" {
 		_ = os.RemoveAll(minionDir)

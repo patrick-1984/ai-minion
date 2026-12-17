@@ -12,6 +12,7 @@ Minion can run locally or connect multiple Workers to a Hub. Its [current specif
 | Why is a quota missing? | [Worker reporting](specs/worker-usage/spec.md) → [Linux profile resolution](specs/worker-linux-profiles/spec.md) → [Hub account collection](specs/hub-usage/spec.md) → [Meter readback](specs/worker-usage-readback/spec.md) |
 | Why did a marked session request sign-in or skip a refresh? | [Owner selection and scheduling](specs/subscription-monitors/spec.md) → [Guarded input](specs/worker-session-operations/spec.md#requirement-restrict-automatic-quota-prompts-to-the-designated-idle-agent) |
 | What did an Android update actually do? | [Hub attempt](specs/hub-android-updates/spec.md) → [Worker handoff](specs/worker-apk-update/spec.md) → [Android result](specs/android-worker-update/spec.md) |
+| How do I trust, view and share an RDP desktop? | [Desktop connection, observation and input](specs/rdp-desktops/spec.md) → [Worker delegation](specs/hub-worker-routing/spec.md) → [MCP images](specs/mcp-tools/spec.md) |
 | Why does a desktop tool appear but refuse a call? | [MCP](specs/mcp-tools/spec.md) → [Desktop integration](specs/claude-client-integration/spec.md) → [Grant and revocation](specs/interactions/spec.md#requirement-enforce-a-desktop-grant-at-the-destination) |
 | What changes in a scoped release? | [Selection and signing](specs/release-pipeline/spec.md) → [Artifacts](specs/distribution-artifacts/spec.md) → [Installers](specs/distribution-installation/spec.md) |
 
@@ -47,6 +48,7 @@ Choose the component that owns the decision. For example, an app-install request
 
 ### Across processes
 
+- [RDP desktops](specs/rdp-desktops/spec.md) — Trace a pinned Hub connection through a focused browser view, temporary Worker access, clipboard transfer and withdrawal.
 - [Cross-process handoffs](specs/interactions/spec.md) — These scenarios follow an object between processes.
 
 ### Hub lifecycle and administration
