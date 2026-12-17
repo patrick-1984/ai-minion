@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -122,6 +123,7 @@ func TestNavigationGroupsFollowTheRoleAndKeepEveryDestination(t *testing.T) {
 		t.Errorf("user navigation = %v, want %v", got, wantUser)
 	}
 	wantAdmin := append(append([]string{}, wantUser...), "/admin/users", "/admin/settings", "/admin/updates", "/admin/identity", "/admin/oidc", "/admin/diagnostics", "/admin/audit")
+	wantAdmin = slices.Insert(wantAdmin, 3, "/rdp")
 	if got := navPaths(admin); strings.Join(got, ",") != strings.Join(wantAdmin, ",") {
 		t.Errorf("admin navigation = %v, want %v", got, wantAdmin)
 	}
@@ -133,7 +135,7 @@ func TestNavigationGroupsFollowTheRoleAndKeepEveryDestination(t *testing.T) {
 		mustHave(t, user, "<span>"+label+"</span>")
 	}
 	// Exactly one entry is the current page, and it follows the path.
-	for path, label := range map[string]string{"/workers": "Workers", "/invitations": "Invitations", "/admin/audit": "Audit"} {
+	for path, label := range map[string]string{"/workers": "Workers", "/rdp": "RDP Desktops", "/invitations": "Invitations", "/admin/audit": "Audit"} {
 		body := get(t, s, path, "X-Test-Session", adminHeader).Body.String()
 		if n := strings.Count(body, `aria-current="page"><svg`); n != 1 {
 			t.Errorf("%s: %d current navigation entries, want 1", path, n)

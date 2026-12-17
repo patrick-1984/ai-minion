@@ -25,7 +25,7 @@ const ServerName = "minion"
 // Config assembles a [Server].
 type Config struct {
 	// Backend runs the ops: the local control socket in Solo mode, or the Hub
-	// REST API (client.HubBackend); the tools are the same. Required.
+	// REST API (client.HubBackend). Desktop tools require the local Worker. Required.
 	Backend client.Backend
 	// Ops is the list of ops to expose, one tool each. Nil means the Worker ops
 	// of the catalog (see [DefaultOps]).
@@ -33,6 +33,9 @@ type Config struct {
 	// AllowWrites exposes the write ops as tools. Without it MCP is read-only
 	// and the write tools do not exist (AD-22).
 	AllowWrites bool
+	// AllowDesktopWrites requires an explicit write-enabled MCP configuration.
+	// Standing terminal rules do not enable desktop control or clipboard tools.
+	AllowDesktopWrites bool
 	// Trust decides which peers' pipe turns the model may read. Nil trusts no
 	// peer; Solo passes [TrustAll].
 	Trust Trust
@@ -72,18 +75,16 @@ type Gate interface {
 	Check(op ops.Op, args json.RawMessage) (rule string, err error)
 }
 
-// DefaultOps returns the ops of the Default catalog that run on a Worker, plus
-// workers_list. The other Hub ops cannot run on the Solo backend, so they are
-// not tools there; workers_list can, because the local Worker forwards it to its
-// Hub, which answers a session with a session-control grant (SC-5). The tools
-// are the same with a Hub backend. An Unreleased op is not a tool yet.
+// DefaultOps returns catalog ops served by the local Worker, including the
+// listings and desktop operations that its Hub answers directly. An Unreleased
+// op is omitted.
 func DefaultOps() []ops.Op {
 	var out []ops.Op
 	for _, op := range ops.All() {
 		if op.Unreleased {
 			continue
 		}
-		if op.Scope == ops.ScopeWorker || op.Name == ops.OpWorkersList {
+		if op.Scope == ops.ScopeWorker || op.Name == ops.OpWorkersList || ops.RDPClientOp(op.Name) {
 			out = append(out, op)
 		}
 	}
@@ -177,6 +178,11 @@ func New(cfg Config) (*Server, error) {
 			}
 		}
 	}
+	_, usingHubKey := cfg.Backend.(*client.HubBackend)
+	list = slices.DeleteFunc(slices.Clone(list), func(op ops.Op) bool {
+		return ops.RDPClientOp(op.Name) && (usingHubKey ||
+			(op.Write || op.Name == ops.OpRDPClipboardGet) && (!cfg.AllowDesktopWrites || !cfg.AllowWrites))
+	})
 	log := cfg.Logger
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))

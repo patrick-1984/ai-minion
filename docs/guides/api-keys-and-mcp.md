@@ -4,6 +4,8 @@ Back to the [README](../../README.md).
 
 Everything the web UI does is an **operation** of the Hub's REST API, and the `minion` command line and the MCP server call the same operations. A caller proves who it is with an **API key** that is limited to chosen users, Workers or sessions and to chosen actions. A person at the command line of their own computer can instead sign in with [`minion login`](#sign-in-the-command-line-minion-login).
 
+[RDP desktops](rdp.md) use the signed-in administrator’s browser for connection management and explicit per-desktop grants for local Workers. A Hub API key cannot substitute for either.
+
 ## Create an API key
 
 Keys are created **only in the web UI**, by a signed-in person: open **API keys**, give the key a name, choose what it may reach and do, and how long it is valid. A key can never create another key, so there is no command line way to create the first one or any other; the one exception is the login key that the Hub makes when a person signs a command line in with [`minion login`](#sign-in-the-command-line-minion-login). The key is shown once; copy it then.

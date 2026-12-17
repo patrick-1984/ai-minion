@@ -37,6 +37,9 @@ const (
 	// running it on its own terminals. It is a property of the local control
 	// socket only; the Worker does not announce it to the Hub.
 	FeatureSessionForward = "session.forward"
+	// FeatureRDPForward qualifies local desktop requests and tells the Hub
+	// that this Worker can forward them under its enrolled identity.
+	FeatureRDPForward = "rdp.forward.v1"
 	// FeatureAppInstallForward: the local Worker daemon sends an app_install
 	// or app_install_status whose worker_id names another Worker to its Hub
 	// (on the master lane for a verified session, v0.25.0) instead of

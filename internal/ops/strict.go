@@ -20,6 +20,7 @@ var strictPrefixes = []string{"grant_", "access_", "file_"}
 // strictOps names the strict operations one by one. The prefixes cover them
 // too; the names are listed so that the set is readable in one place.
 var strictOps = map[string]struct{}{
+	OpRDPManage: {}, OpRDPList: {}, OpRDPObserve: {}, OpRDPInput: {}, OpRDPClipboardGet: {}, OpRDPClipboardSet: {}, OpRDPClipboardCopy: {},
 	OpUsageMonitorSet: {},
 	OpGrantList:       {},
 	OpGrantSet:        {},

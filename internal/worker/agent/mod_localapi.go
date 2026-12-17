@@ -167,7 +167,8 @@ func (d localAPIDeps) start(_ context.Context, env *Env) (StopFunc, error) {
 	srv, err := localapi.New(localapi.Config{
 		Executor: localExecutor{
 			ex: ex, log: log, live: live, stateDir: env.Settings().StateDir, pipe: pipeSvc, calls: calls, stop: env.RequestStop,
-			app: app, appHub: claudeHubOf(env.Settings()), takeover: appTakeover(app, claudeLaunchStarted()),
+			rdpDisabled: !supportsRDPForward(env.Settings().Managed),
+			app:         app, appHub: claudeHubOf(env.Settings()), takeover: appTakeover(app, claudeLaunchStarted()),
 			instance: instance, enrollments: enrollments, pause: pause, receipts: receipts, conn: conn, registration: registration,
 			policyLog: policyLog,
 			master: func() masterFiles {
@@ -214,6 +215,8 @@ type localExecutor struct {
 	// calls returns the call client that forwards a session-control request
 	// to the Hub (SC-5, local_forward.go), or nil when there is none.
 	calls func() PipeCaller
+	// rdpDisabled belongs to managed builds without a desktop client surface.
+	rdpDisabled bool
 	// stop asks the runtime to stop the Worker (OpLocalStop); nil refuses it.
 	stop func()
 	// pause is the pause of the Hub traffic (OpLocalPause); nil refuses it.
@@ -275,11 +278,17 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 			have = proto.NormaliseFeatures(append(have, claudeForwardFeatures...))
 		}
 		for _, f := range need {
+			if f == proto.FeatureRDPForward && ops.RDPClientOp(base) && !l.rdpDisabled {
+				continue
+			}
 			if !proto.HasFeature(have, f) {
 				return nil, l.protoError(base, apiErr(proto.CodeUnsupportedOp, "", fmt.Sprintf("this Worker does not announce the feature %q that %s needs; nothing was sent", f, base)))
 			}
 		}
 		rq.Op = base
+	}
+	if l.rdpDisabled && ops.RDPClientOp(rq.Op) {
+		return nil, l.protoError(rq.Op, apiErr(proto.CodeUnsupportedOp, "", "this Worker does not serve desktop operations"))
 	}
 	if l.app != nil {
 		// The Worker of a Claude app installation: its local socket serves
@@ -415,7 +424,7 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 				return raw, nil
 			}
 		}
-		// The target is on another Worker: only the Hub reaches it.
+		// The Hub owns desktop operations and can reach other Workers.
 		raw, err := l.forwardSessionControl(ctx, Request{Op: rq.Op, Actions: rq.Actions, Args: rq.Args}, callerPane{Pane: rq.Pane, Socket: rq.TmuxSocket, ServerPID: rq.TmuxServerPID, SocketUnknown: rq.TmuxSocketUnknown, PeerPID: rq.PeerPID})
 		if err != nil {
 			return nil, l.protoError(rq.Op, err)
@@ -448,7 +457,7 @@ func (l localExecutor) protoError(op string, err error) error {
 		// The cause of an internal failure never reaches the caller, and the
 		// executor does not log it: record it here, with the op and the code
 		// only, never arguments, results or terminal content (AD-20).
-		if ae.Code == proto.CodeInternal && ae.Err != nil {
+		if ae.Code == proto.CodeInternal && ae.Err != nil && !ops.RDPClientOp(op) {
 			l.log.Error("local op failed", "op", op, "code", string(ae.Code), "error", ae.Err)
 		}
 		return ae.ProtoError()

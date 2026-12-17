@@ -174,7 +174,7 @@ func TestEveryCatalogOpDerivesDistinctFlags(t *testing.T) {
 			continue
 		}
 		for _, f := range fields {
-			if ops.HiddenMember(op.Name, f.JSON) {
+			if ops.HiddenMember(op.Name, f.JSON) || ops.RDPClientOp(op.Name) && f.JSON == "force" {
 				if cmd.Flags().Lookup(f.Flag) != nil {
 					t.Errorf("%s: the internal member %s has a flag --%s", op.Name, f.JSON, f.Flag)
 				}
@@ -186,6 +186,9 @@ func TestEveryCatalogOpDerivesDistinctFlags(t *testing.T) {
 		}
 		if op.Write {
 			for _, name := range []string{"force", "request-id"} {
+				if name == "force" && ops.RDPClientOp(op.Name) {
+					continue
+				}
 				if cmd.Flags().Lookup(name) == nil {
 					t.Errorf("write op %s has no --%s", op.Name, name)
 				}

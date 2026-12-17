@@ -168,6 +168,8 @@ const (
 	CallResourceCaller CallResource = "caller"
 	// CallResourceWorkers is every Worker the caller may read (a listing).
 	CallResourceWorkers CallResource = "workers"
+	// CallResourceDesktop is a Hub-owned RDP desktop available through an explicit grant.
+	CallResourceDesktop CallResource = "desktop"
 	// CallResourceInner is the resource of the operation an envelope carries.
 	CallResourceInner CallResource = "inner"
 )
@@ -335,6 +337,18 @@ var callerInventory = []OpCallers{
 		Resource: CallResourceSession, Target: TargetFromTarget, HubMembers: []string{"message_id"}, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: OpPipeWait, Classes: []CallerClass{CallerUser, CallerAPIKey, CallerWorkerSelf, CallerNomination, CallerBoundKey},
 		Resource: CallResourceSession, Target: TargetFromTarget, HubAnswers: true, MaxArgs: smallArgs, Enforcement: EnforceHub},
+	{Op: OpRDPClipboardCopy, Classes: []CallerClass{CallerUser, CallerWorkerSelf},
+		Resource: CallResourceDesktop, Target: TargetFromNone, HubAnswers: true, MaxArgs: smallArgs, Enforcement: EnforceHub},
+	{Op: OpRDPClipboardGet, Classes: []CallerClass{CallerUser, CallerWorkerSelf},
+		Resource: CallResourceDesktop, Target: TargetFromNone, HubAnswers: true, MaxArgs: smallArgs, Enforcement: EnforceHub},
+	{Op: OpRDPClipboardSet, Classes: []CallerClass{CallerUser, CallerWorkerSelf},
+		Resource: CallResourceDesktop, Target: TargetFromNone, HubAnswers: true, MaxArgs: proto.StreamFrameLimit, Enforcement: EnforceHub},
+	{Op: OpRDPInput, Classes: []CallerClass{CallerUser, CallerWorkerSelf},
+		Resource: CallResourceDesktop, Target: TargetFromNone, HubAnswers: true, MaxArgs: proto.StreamFrameLimit, Enforcement: EnforceHub},
+	{Op: OpRDPList, Classes: []CallerClass{CallerUser, CallerWorkerSelf},
+		Resource: CallResourceDesktop, Target: TargetFromNone, HubAnswers: true, MaxArgs: smallArgs, Enforcement: EnforceHub},
+	{Op: OpRDPObserve, Classes: []CallerClass{CallerUser, CallerWorkerSelf},
+		Resource: CallResourceDesktop, Target: TargetFromNone, HubAnswers: true, MaxArgs: smallArgs, Enforcement: EnforceHub},
 	{Op: OpSendKeys, Classes: []CallerClass{CallerUser, CallerAPIKey, CallerNomination, CallerDirectGrant},
 		Flag: FlagCommandShell, Resource: CallResourceSession, Target: TargetFromTarget, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: OpSendText, Classes: []CallerClass{CallerUser, CallerAPIKey, CallerNomination, CallerDirectGrant, CallerMasterLease},

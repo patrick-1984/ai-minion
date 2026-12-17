@@ -4411,6 +4411,495 @@
         ],
         "type": "object"
       },
+      "RDPClipboardCopyArgs": {
+        "properties": {
+          "desktop_id": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "to_desktop_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "desktop_id",
+          "force",
+          "request_id",
+          "to_desktop_id"
+        ],
+        "type": "object"
+      },
+      "RDPClipboardGetArgs": {
+        "properties": {
+          "desktop_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "desktop_id"
+        ],
+        "type": "object"
+      },
+      "RDPClipboardResult": {
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "type": "object"
+      },
+      "RDPClipboardSetArgs": {
+        "properties": {
+          "desktop_id": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "desktop_id",
+          "force",
+          "request_id",
+          "text"
+        ],
+        "type": "object"
+      },
+      "RDPDesktop": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "authenticated": {
+            "type": "boolean"
+          },
+          "can_clipboard": {
+            "type": "boolean"
+          },
+          "can_control": {
+            "type": "boolean"
+          },
+          "clipboard": {
+            "type": "boolean"
+          },
+          "connected_at": {
+            "type": "integer"
+          },
+          "desktop_id": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "layout": {
+            "type": "integer"
+          },
+          "owner": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "security": {
+            "type": "string"
+          },
+          "shares": {
+            "items": {
+              "$ref": "#/components/schemas/RDPShare"
+            },
+            "type": "array"
+          },
+          "width": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "address",
+          "authenticated",
+          "can_clipboard",
+          "can_control",
+          "clipboard",
+          "connected_at",
+          "desktop_id",
+          "height",
+          "layout",
+          "owner",
+          "revision",
+          "security",
+          "width"
+        ],
+        "type": "object"
+      },
+      "RDPInputArgs": {
+        "properties": {
+          "alt": {
+            "type": "boolean"
+          },
+          "button": {
+            "type": "string"
+          },
+          "ctrl": {
+            "type": "boolean"
+          },
+          "delta": {
+            "type": "integer"
+          },
+          "desktop_id": {
+            "type": "string"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "layout": {
+            "type": "integer"
+          },
+          "meta": {
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "shift": {
+            "type": "boolean"
+          },
+          "text": {
+            "type": "string"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "desktop_id",
+          "force",
+          "kind",
+          "layout",
+          "request_id"
+        ],
+        "type": "object"
+      },
+      "RDPListArgs": {
+        "properties": {},
+        "type": "object"
+      },
+      "RDPListResult": {
+        "properties": {
+          "can_connect": {
+            "type": "boolean"
+          },
+          "desktops": {
+            "items": {
+              "$ref": "#/components/schemas/RDPDesktop"
+            },
+            "type": "array"
+          },
+          "trusted": {
+            "items": {
+              "$ref": "#/components/schemas/RDPPeer"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "can_connect",
+          "desktops"
+        ],
+        "type": "object"
+      },
+      "RDPManageArgs": {
+        "properties": {
+          "access": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "challenge": {
+            "type": "string"
+          },
+          "clipboard": {
+            "type": "boolean"
+          },
+          "confirm": {
+            "type": "boolean"
+          },
+          "desktop_id": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "password": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "type": "object"
+      },
+      "RDPManageResult": {
+        "properties": {
+          "desktop": {
+            "$ref": "#/components/schemas/RDPDesktop"
+          },
+          "peer": {
+            "$ref": "#/components/schemas/RDPPeer"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "type": "object"
+      },
+      "RDPObserveArgs": {
+        "properties": {
+          "baseline": {
+            "type": "string"
+          },
+          "desktop_id": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "layout": {
+            "type": "integer"
+          },
+          "max_width": {
+            "type": "integer"
+          },
+          "metadata_only": {
+            "type": "boolean"
+          },
+          "since": {
+            "type": "integer"
+          },
+          "wait_ms": {
+            "type": "integer"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "desktop_id"
+        ],
+        "type": "object"
+      },
+      "RDPObserveResult": {
+        "properties": {
+          "baseline": {
+            "type": "string"
+          },
+          "desktop_id": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "image": {
+            "type": "string"
+          },
+          "keyframe": {
+            "type": "boolean"
+          },
+          "layout": {
+            "type": "integer"
+          },
+          "pixel_height": {
+            "type": "integer"
+          },
+          "pixel_width": {
+            "type": "integer"
+          },
+          "reset": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "integer"
+          },
+          "screen_height": {
+            "type": "integer"
+          },
+          "screen_width": {
+            "type": "integer"
+          },
+          "unchanged": {
+            "type": "boolean"
+          },
+          "view_height": {
+            "type": "integer"
+          },
+          "view_width": {
+            "type": "integer"
+          },
+          "view_x": {
+            "type": "integer"
+          },
+          "view_y": {
+            "type": "integer"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "x": {
+            "type": "integer"
+          },
+          "y": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "desktop_id",
+          "height",
+          "keyframe",
+          "layout",
+          "pixel_height",
+          "pixel_width",
+          "reset",
+          "revision",
+          "screen_height",
+          "screen_width",
+          "unchanged",
+          "view_height",
+          "view_width",
+          "view_x",
+          "view_y",
+          "width",
+          "x",
+          "y"
+        ],
+        "type": "object"
+      },
+      "RDPPeer": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "challenge": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "issuer": {
+            "type": "string"
+          },
+          "name_mismatch": {
+            "type": "boolean"
+          },
+          "not_after": {
+            "type": "integer"
+          },
+          "not_before": {
+            "type": "integer"
+          },
+          "pinned": {
+            "type": "boolean"
+          },
+          "previous": {
+            "type": "string"
+          },
+          "problem": {
+            "type": "string"
+          },
+          "security": {
+            "type": "string"
+          },
+          "self_signed": {
+            "type": "boolean"
+          },
+          "subject": {
+            "type": "string"
+          },
+          "verified": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "address",
+          "fingerprint",
+          "pinned",
+          "verified"
+        ],
+        "type": "object"
+      },
+      "RDPShare": {
+        "properties": {
+          "access": {
+            "type": "string"
+          },
+          "clipboard": {
+            "type": "boolean"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "access",
+          "clipboard",
+          "worker_id"
+        ],
+        "type": "object"
+      },
       "RegistrationIdentity": {
         "properties": {
           "email": {
@@ -15715,6 +16204,939 @@
         "x-minion-scope": "worker",
         "x-minion-session-only": false,
         "x-minion-stream": true,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/rdp_clipboard_copy": {
+      "post": {
+        "operationId": "rdp_clipboard_copy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RDPClipboardCopyArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Transfer clipboard text directly between two permitted RDP desktops without returning the content.",
+        "x-minion-actions": [
+          "operate"
+        ],
+        "x-minion-guards": [
+          {
+            "class": "KEEP",
+            "name": "desktop_access",
+            "reads": "desktop.access"
+          },
+          {
+            "class": "KEEP",
+            "name": "desktop_identity",
+            "reads": "desktop.layout"
+          },
+          {
+            "class": "KEEP",
+            "name": "desktop_writer",
+            "reads": "desktop.writer"
+          }
+        ],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": true
+      }
+    },
+    "/api/v1/ops/rdp_clipboard_get": {
+      "get": {
+        "operationId": "rdp_clipboard_get_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "desktop_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RDPClipboardResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Return shared clipboard text to the caller, including any client transcript. Prefer rdp_clipboard_copy for transfers.",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "rdp_clipboard_get",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RDPClipboardGetArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RDPClipboardResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Return shared clipboard text to the caller, including any client transcript. Prefer rdp_clipboard_copy for transfers.",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/rdp_clipboard_set": {
+      "post": {
+        "operationId": "rdp_clipboard_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RDPClipboardSetArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Offer Unicode text to the permitted desktop clipboard without pressing any keys.",
+        "x-minion-actions": [
+          "operate"
+        ],
+        "x-minion-guards": [
+          {
+            "class": "KEEP",
+            "name": "desktop_access",
+            "reads": "desktop.access"
+          },
+          {
+            "class": "KEEP",
+            "name": "desktop_identity",
+            "reads": "desktop.layout"
+          },
+          {
+            "class": "KEEP",
+            "name": "desktop_writer",
+            "reads": "desktop.writer"
+          }
+        ],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": true
+      }
+    },
+    "/api/v1/ops/rdp_input": {
+      "post": {
+        "operationId": "rdp_input",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RDPInputArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Send one key chord, text, click, move, down, up or wheel event to a permitted desktop. Use the current layout and absolute native coordinates.",
+        "x-minion-actions": [
+          "operate"
+        ],
+        "x-minion-guards": [
+          {
+            "class": "KEEP",
+            "name": "desktop_access",
+            "reads": "desktop.access"
+          },
+          {
+            "class": "KEEP",
+            "name": "desktop_identity",
+            "reads": "desktop.layout"
+          },
+          {
+            "class": "KEEP",
+            "name": "desktop_writer",
+            "reads": "desktop.writer"
+          }
+        ],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": true
+      }
+    },
+    "/api/v1/ops/rdp_list": {
+      "get": {
+        "operationId": "rdp_list_get",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RDPListResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List live RDP desktops explicitly available to this caller and their current display geometry.",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "rdp_list",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RDPListArgs"
+              }
+            }
+          },
+          "required": false
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RDPListResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "List live RDP desktops explicitly available to this caller and their current display geometry.",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/rdp_manage": {
+      "post": {
+        "operationId": "rdp_manage",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RDPManageArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RDPManageResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "csrfHeader": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Open, trust, share or close an RDP desktop from the administrator's own Hub browser.",
+        "x-minion-actions": [
+          "manage"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": true,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": true,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/rdp_observe": {
+      "get": {
+        "operationId": "rdp_observe_get",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "baseline",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "desktop_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "height",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "layout",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "max_width",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "metadata_only",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "in": "query",
+            "name": "since",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "wait_ms",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "width",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "x",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "in": "query",
+            "name": "y",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RDPObserveResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "bearerApiKey": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Observe an RDP desktop or a native pixel region. Reuse layout, since (revision) and baseline for changes only. Wait up to 10000 ms.",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      },
+      "post": {
+        "operationId": "rdp_observe",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RDPObserveArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RDPObserveResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Observe an RDP desktop or a native pixel region. Reuse layout, since (revision) and baseline for changes only. Wait up to 10000 ms.",
+        "x-minion-actions": [
+          "read"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
         "x-minion-write": false
       }
     },

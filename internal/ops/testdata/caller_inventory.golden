@@ -30,6 +30,12 @@
 | pipe_read | K1 K2 K3 K4 K6 | - | session | target | - | yes | no | no | 64 KiB | hub |
 | pipe_send | K1 K2 K3 K4 K6 | - | session | target | message_id | no | no | no | 64 KiB | op_server |
 | pipe_wait | K1 K2 K3 K4 K6 | - | session | target | - | yes | no | no | 64 KiB | hub |
+| rdp_clipboard_copy | K1 K3 | - | desktop | none | - | yes | no | no | 64 KiB | hub |
+| rdp_clipboard_get | K1 K3 | - | desktop | none | - | yes | no | no | 64 KiB | hub |
+| rdp_clipboard_set | K1 K3 | - | desktop | none | - | yes | no | no | 1024 KiB | hub |
+| rdp_input | K1 K3 | - | desktop | none | - | yes | no | no | 1024 KiB | hub |
+| rdp_list | K1 K3 | - | desktop | none | - | yes | no | no | 64 KiB | hub |
+| rdp_observe | K1 K3 | - | desktop | none | - | yes | no | no | 64 KiB | hub |
 | send_keys | K1 K2 K4 K5 | command_shell | session | target | - | no | no | no | 64 KiB | op_server |
 | send_text | K1 K2 K4 K5 K7 | command_shell | session | target | agent_only, submit | no | no | no | 1024 KiB | op_server |
 | session_capture | K1 K2 K4 K5 | - | session | target | - | no | no | no | 64 KiB | op_server |

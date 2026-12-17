@@ -204,7 +204,7 @@ func TestToolListGoldenReadOnlyAndAllowWrites(t *testing.T) {
 }
 
 func TestOneToolPerWorkerOpWithCatalogDescription(t *testing.T) {
-	cs := connect(t, Config{Backend: newFake(), AllowWrites: true})
+	cs := connect(t, Config{Backend: newFake(), AllowWrites: true, AllowDesktopWrites: true})
 	tools := listTools(t, cs)
 	byName := map[string]*sdk.Tool{}
 	for _, tl := range tools {
@@ -212,9 +212,8 @@ func TestOneToolPerWorkerOpWithCatalogDescription(t *testing.T) {
 	}
 	var want []string
 	for _, op := range ops.All() {
-		// workers_list is the one Hub op the local Worker forwards (SC-5).
-		// An Unreleased op is not a tool yet.
-		if op.Unreleased || op.Scope != ops.ScopeWorker && op.Name != ops.OpWorkersList {
+		// The local Worker forwards workers_list and the granted desktop ops.
+		if op.Unreleased || op.Scope != ops.ScopeWorker && op.Name != ops.OpWorkersList && !ops.RDPClientOp(op.Name) {
 			if _, ok := byName[op.Name]; ok {
 				t.Errorf("hub or unreleased op %s is exposed in Solo mode", op.Name)
 			}
@@ -256,8 +255,9 @@ func TestWriteToolsAbsentUnlessAllowed(t *testing.T) {
 		for _, n := range names {
 			present = present || n == op.Name
 		}
-		if present == op.ChangesState() {
-			t.Errorf("tool %s present=%v, changes state=%v", op.Name, present, op.ChangesState())
+		restricted := op.ChangesState() || op.Name == ops.OpRDPClipboardGet
+		if present == restricted {
+			t.Errorf("tool %s present=%v, restricted=%v", op.Name, present, restricted)
 		}
 	}
 	// A call to a write tool is refused by the protocol and never reaches the
@@ -819,7 +819,7 @@ func TestNewValidatesConfig(t *testing.T) {
 }
 
 func TestToolNamesFollowTheCatalogOrder(t *testing.T) {
-	srv, err := New(Config{Backend: newFake(), AllowWrites: true})
+	srv, err := New(Config{Backend: newFake(), AllowWrites: true, AllowDesktopWrites: true})
 	if err != nil {
 		t.Fatal(err)
 	}

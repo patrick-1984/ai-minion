@@ -834,6 +834,10 @@ func TestPollRoute(t *testing.T) {
 		{http.MethodGet, "/harnesses", nil, false},
 		{http.MethodGet, "/s/w1/main", nil, false},
 		{http.MethodPost, "/s/w1/main/text", nil, false},
+		{http.MethodPost, "/api/v1/ops/rdp_observe", nil, true},
+		{http.MethodPost, "/api/v1/ops/rdp_list", nil, true},
+		{http.MethodPost, "/api/v1/ops/rdp_input", nil, false},
+		{http.MethodPost, "/api/v1/ops/rdp_manage", nil, false},
 		// The terminal pages of sessions named like a polled route are page loads (round 4).
 		{http.MethodGet, "/s/w1/screen", nil, false},
 		{http.MethodGet, "/s/w1/context", nil, false},

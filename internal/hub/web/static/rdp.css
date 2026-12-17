@@ -1,0 +1,124 @@
+main:has(> .rdp-page) { max-width: none; }
+.rdp-heading { align-items: center; margin-bottom: 16px; }
+.rdp-heading h1, .rdp-page h2 { margin: 0; }
+.rdp-page { min-width: 0; }
+.rdp-workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; align-items: start; }
+.rdp-workspace:has(.rdp-connect:not([hidden])) { grid-template-columns: minmax(0, 1fr) minmax(16rem, 21rem); }
+.rdp-view { min-width: 0; border: 1px solid var(--border); border-radius: var(--r-lg); background: var(--surface); }
+.rdp-view-head, .rdp-panel-head, .rdp-view-footer {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px;
+}
+.rdp-view-head { padding: 10px 14px; min-height: 48px; border-bottom: 1px solid var(--border); }
+.rdp-view-title, .rdp-view-state, .rdp-buttons {
+  display: flex; flex-wrap: wrap; min-width: 0; align-items: center; gap: 6px 8px;
+}
+.rdp-view-title { font-weight: 650; }
+.rdp-view-title > .icon { color: var(--muted); }
+.rdp-view-title select { min-width: 0; max-width: min(28rem, 78vw); }
+.rdp-geometry { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.rdp-view-head .btn { min-height: 34px; padding: 4px 9px; font-size: 13px; }
+.rdp-status {
+  display: inline-flex; gap: 6px; align-items: center; min-height: 28px; padding: 2px 9px;
+  border: 1px solid var(--border); border-radius: 999px; background: var(--surface-subtle); color: var(--muted);
+  font-size: 12px; font-weight: 650; line-height: 1.3;
+}
+.rdp-status::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: currentColor; flex: none; }
+.rdp-status[data-tone="positive"] { color: var(--positive); background: var(--positive-subtle); }
+.rdp-status[data-tone="warning"] { color: var(--warning); background: var(--warning-subtle); }
+.rdp-status[data-tone="danger"] { color: var(--danger); background: var(--danger-subtle); }
+.rdp-toolbar {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 14px;
+  padding: 8px 12px; border-bottom: 1px solid var(--border);
+}
+.rdp-toolbar .btn { min-height: 34px; padding: 4px 9px; font-size: 13px; }
+.rdp-toolbar .icon { width: 15px; height: 15px; }
+.rdp-toolbar button[aria-pressed="true"] { background: var(--accent-subtle); color: var(--accent); border-color: var(--accent); }
+.rdp-stage { display: grid; grid-template-columns: minmax(0, 1fr); place-items: center; min-width: 0; background: var(--surface-subtle); }
+.rdp-stage:has(.rdp-bounds:not([hidden])) { background: #0b1118; min-height: 10rem; }
+.rdp-stage:last-child { border-radius: 0 0 calc(var(--r-lg) - 1px) calc(var(--r-lg) - 1px); }
+.rdp-empty {
+  display: flex; align-items: center; justify-content: center; flex-direction: column; min-height: clamp(17rem, 53vh, 34rem);
+  width: 100%; padding: 22px; text-align: center;
+}
+.rdp-empty-icon, .rdp-dialog-icon {
+  display: grid; place-items: center; flex: none; width: 2.45rem; height: 2.45rem;
+  border-radius: var(--r-md); background: var(--accent-subtle); color: var(--accent);
+}
+.rdp-empty-icon { width: 3.5rem; height: 3.5rem; margin-bottom: 14px; }
+.rdp-empty-icon .icon { width: 27px; height: 27px; }
+.rdp-empty h2 { font-size: 1.2rem; }
+.rdp-empty p { max-width: 38ch; margin: 4px 0 0; color: var(--muted); }
+.rdp-empty .btn { margin-top: 14px; }
+.rdp-bounds { position: relative; max-width: 100%; min-width: 0; }
+#rdp-screen {
+  display: block; max-width: 100%; max-height: max(12rem, calc(100dvh - 16rem)); width: auto; height: auto;
+}
+#rdp-screen:focus-visible { outline-offset: -3px; }
+#rdp-selection { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.rdp-bounds:is([data-mode="select"], [data-mode="control"]) #rdp-screen { touch-action: none; user-select: none; }
+.rdp-bounds[data-mode="select"] #rdp-screen { cursor: crosshair; }
+.rdp-view-footer { min-height: 40px; padding: 6px 14px; color: var(--muted); font-size: 13px; }
+.rdp-quiet {
+  border: 0; border-radius: var(--r-sm); padding: 4px 6px; min-height: 30px; background: transparent;
+  color: var(--text); font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer;
+}
+.rdp-quiet:hover { background: var(--hover); }
+.rdp-connect { min-width: 0; }
+.rdp-panel-head { margin-bottom: 10px; }
+.rdp-form, .rdp-form fieldset, .rdp-options-fields { display: grid; min-width: 0; gap: 6px; }
+.rdp-form fieldset { margin: 0; border: 0; padding: 0; }
+.rdp-form input, .rdp-form select, .rdp-dialog textarea { width: 100%; }
+.rdp-form label:not(:first-child) { margin-top: 3px; }
+.rdp-form .btn { justify-self: start; margin-top: 6px; }
+.rdp-options { margin: 5px 0; padding: 7px 9px; border: 1px solid var(--border); border-radius: var(--r-md); }
+.rdp-options summary { cursor: pointer; font-weight: 650; }
+.rdp-options-fields { margin-top: 8px; }
+.rdp-options-fields .btn { justify-self: start; }
+.rdp-field-hint { margin: 0; font-size: 13px; }
+.rdp-dialog { width: min(34rem, calc(100% - 24px)); max-width: none; max-height: calc(100dvh - 24px); overflow: auto; }
+.rdp-dialog-head { display: flex; align-items: center; gap: 10px; }
+.rdp-dialog > p { margin: 12px 0; }
+.rdp-dialog > label { display: block; margin-top: 10px; }
+.rdp-dialog textarea { display: block; margin: 4px 0; font: inherit; resize: vertical; }
+.rdp-dialog .rdp-buttons { margin-top: 8px; }
+.rdp-dialog-actions { margin-top: 14px; display: flex; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+.rdp-facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+.rdp-facts dt { font-weight: 650; margin-top: 6px; }
+.rdp-facts dd, .rdp-item-list :is(strong, code) { margin: 0; overflow-wrap: anywhere; }
+.rdp-facts code, .rdp-item-list code { display: block; padding: 7px 9px; background: var(--surface-subtle); border-radius: var(--r-md); }
+.rdp-dialog .rdp-fingerprint { display: grid; grid-template-columns: repeat(4, max-content); gap: 2px 1.2ch; }
+.rdp-item-list { list-style: none; display: grid; margin: 12px 0; padding: 0; gap: 8px; }
+.rdp-item-list li { border: 1px solid var(--border); border-radius: var(--r-md); padding: 10px; display: grid; gap: 6px; }
+.rdp-item-list button { justify-self: start; }
+.rdp-result {
+  margin: 8px 0 0; padding: 7px 9px; border-radius: var(--r-md); background: var(--surface-subtle);
+  border-left: 3px solid var(--input-border); color: var(--text); overflow-wrap: anywhere;
+}
+.rdp-result[data-tone="danger"] { background: var(--danger-subtle); border-color: var(--danger); }
+.rdp-result[data-tone="positive"] { background: var(--positive-subtle); border-color: var(--positive); }
+#rdp-notice[data-tone="danger"] { background: var(--danger-subtle); border-left-color: var(--danger); }
+#rdp-notice[data-tone="positive"] { background: var(--positive-subtle); border-left-color: var(--positive); }
+body:has(.rdp-expanded[open]) { overflow: hidden; }
+.rdp-expanded {
+  position: fixed; inset: 0; width: 100%; max-width: none; height: 100dvh; max-height: none;
+  margin: 0; padding: 0; border: 0; border-radius: 0; overflow: hidden; overscroll-behavior: contain;
+}
+.rdp-expanded .rdp-view {
+  display: grid; width: 100%; height: 100%; border: 0; border-radius: 0;
+  grid-template: "head" auto "notice" auto "toolbar" auto "stage" minmax(0, 1fr) "footer" auto / minmax(0, 1fr);
+}
+.rdp-expanded .rdp-view-head { grid-area: head; padding-block: 6px; min-height: 42px; }
+.rdp-expanded #rdp-notice { grid-area: notice; margin: 0; border-radius: 0; }
+.rdp-expanded .rdp-toolbar { grid-area: toolbar; padding-block: 5px; }
+#rdp-expanded .rdp-stage { grid-area: stage; min-height: 0; overflow: hidden; }
+.rdp-expanded .rdp-empty { min-height: 0; max-height: 100%; overflow: auto; }
+#rdp-expanded #rdp-screen { max-height: none; }
+.rdp-expanded .rdp-view-footer { grid-area: footer; }
+@media (max-width: 800px) {
+  .rdp-workspace:has(.rdp-connect:not([hidden])) { grid-template-columns: minmax(0, 1fr); }
+  .rdp-page:not([data-active]) .rdp-connect { grid-row: 1; }
+  .rdp-empty { min-height: clamp(12rem, 42vh, 23rem); }
+}
+@media (max-width: 350px) {
+  .rdp-dialog .rdp-fingerprint { grid-template-columns: repeat(2, max-content); }
+}

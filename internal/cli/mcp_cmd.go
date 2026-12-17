@@ -94,6 +94,10 @@ write once the last rule is revoked. Register the server
 under the name "minion" so that its Claude Code tools are mcp__minion__<op>.
 Terminal screens are sanitised by the Worker before they reach the model.
 
+An enrolled local Worker can list and observe RDP desktops granted to it by
+owners on its Hub. Desktop input and clipboard tools require --allow-writes
+or the equivalent setting as well as a grant for the desktop.
+
 Standard output carries only protocol messages; logs go to standard error.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -167,17 +171,19 @@ func runMCP(cmd *cobra.Command, deps mcpDeps) error {
 	if err != nil {
 		return err
 	}
+	desktopWrites := allow
 	allow, gate = mcpWrites(allow, gate)
 	if gate.Required {
 		logger.Info("minion mcp exposes write tools for the standing allow rules of minion claude allow")
 	}
 	srv, err := mcp.New(mcp.Config{
-		Backend:     backend,
-		AllowWrites: allow,
-		Gate:        gate,
-		Trust:       trust,
-		Version:     version.Get().Version,
-		Logger:      logger,
+		Backend:            backend,
+		AllowWrites:        allow,
+		AllowDesktopWrites: desktopWrites,
+		Gate:               localMCPGate{gate},
+		Trust:              trust,
+		Version:            version.Get().Version,
+		Logger:             logger,
 	})
 	if err != nil {
 		return err
@@ -189,6 +195,17 @@ func runMCP(cmd *cobra.Command, deps mcpDeps) error {
 		return fmt.Errorf("serve MCP: %w", err)
 	}
 	return nil
+}
+
+// localMCPGate applies terminal standing rules to terminal targets. The Hub
+// independently authorizes the local Worker's RDP calls for each desktop.
+type localMCPGate struct{ claudeallow.Gate }
+
+func (g localMCPGate) Check(op ops.Op, args json.RawMessage) (string, error) {
+	if ops.RDPClientOp(op.Name) {
+		return "", nil
+	}
+	return g.Gate.Check(op, args)
 }
 
 // mcpWrites decides whether the write tools exist: with --allow-writes, or

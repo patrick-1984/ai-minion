@@ -1,0 +1,189 @@
+{{define "head_extra"}}
+<link rel="stylesheet" href="/static/rdp.css">
+<script src="/static/rdp-screen.js" defer></script>
+<script src="/static/rdp.js" defer></script>
+{{end}}
+{{define "content"}}
+<div class="rdp-page" id="rdp-page">
+  <header class="page-head rdp-heading">
+    <div><h1>RDP Desktops</h1><p>Connect from this Hub to a remote desktop you administer.</p></div>
+    <div class="page-actions">
+      <button type="button" class="btn btn-secondary" id="rdp-certificates" disabled>{{template "icon" "i-fingerprint"}} Certificates</button>
+      <button type="button" class="btn" id="rdp-new" hidden>{{template "icon" "i-plus"}} New connection</button>
+    </div>
+  </header>
+  <p class="notice notice-info" id="rdp-notice" role="status" hidden></p>
+  <div class="rdp-workspace" id="rdp-workspace">
+    <section class="rdp-view" id="rdp-view" aria-label="Desktop viewer">
+      <header class="rdp-view-head">
+        <div class="rdp-view-title">
+          {{template "icon" "i-monitor"}}
+          <span id="rdp-view-label">Desktop viewer</span>
+          <label for="rdp-desktop" class="sr-only">Active desktop</label>
+          <select id="rdp-desktop" hidden></select>
+        </div>
+        <div class="rdp-view-state">
+          <span id="rdp-geometry" class="rdp-geometry" hidden></span>
+          <span class="rdp-status" id="rdp-status" data-tone="neutral" role="status" hidden></span>
+          <button type="button" class="btn btn-secondary" id="rdp-expand" aria-haspopup="dialog" aria-controls="rdp-expanded" hidden>Expand</button>
+        </div>
+      </header>
+      <div class="rdp-toolbar" id="rdp-toolbar" hidden>
+        <div class="rdp-buttons">
+          <button type="button" class="btn btn-secondary" id="rdp-control" aria-pressed="false">{{template "icon" "i-control"}} <span>Take control</span></button>
+          <button type="button" class="btn btn-secondary" id="rdp-focus" aria-pressed="false">{{template "icon" "i-panel"}} Focus region</button>
+          <button type="button" class="btn btn-secondary" id="rdp-full" hidden>{{template "icon" "i-monitor"}} Full desktop</button>
+          <button type="button" class="btn btn-secondary" id="rdp-pause">{{template "icon" "i-pause"}} <span>Pause</span></button>
+          <button type="button" class="btn btn-secondary" id="rdp-more" aria-controls="rdp-secondary" aria-expanded="false" hidden>More controls</button>
+        </div>
+        <div class="rdp-buttons" id="rdp-secondary">
+          <button type="button" class="btn btn-secondary" id="rdp-refresh">{{template "icon" "i-refresh"}} Refresh view</button>
+          <button type="button" class="btn btn-secondary" id="rdp-clipboard-open">{{template "icon" "i-copy"}} Clipboard</button>
+          <button type="button" class="btn btn-secondary" id="rdp-share-open">{{template "icon" "i-users"}} Share</button>
+          <button type="button" class="btn btn-secondary" id="rdp-disconnect">{{template "icon" "i-logout"}} Disconnect</button>
+        </div>
+      </div>
+      <div class="rdp-stage" id="rdp-stage">
+        <div class="rdp-empty" id="rdp-empty">
+          <span class="rdp-empty-icon">{{template "icon" "i-monitor"}}</span>
+          <h2 id="rdp-empty-title">Loading desktops</h2>
+          <p id="rdp-empty-detail" role="status">Checking which desktops are available.</p>
+          <button type="button" class="btn btn-secondary" id="rdp-retry" hidden>{{template "icon" "i-refresh"}} <span>Try again</span></button>
+        </div>
+        <div class="rdp-bounds" id="rdp-bounds" hidden>
+          <canvas id="rdp-screen" width="1" height="1" aria-label="Remote desktop display" aria-describedby="rdp-view-help" tabindex="-1"></canvas>
+          <canvas id="rdp-selection" width="1" height="1" aria-hidden="true"></canvas>
+        </div>
+      </div>
+      <footer class="rdp-view-footer" id="rdp-view-footer" hidden>
+        <span id="rdp-view-help"></span>
+        <button type="button" class="rdp-quiet" id="rdp-keys-open" hidden>Remote keys</button>
+      </footer>
+    </section>
+    <section class="rdp-connect card" id="rdp-connect" aria-labelledby="rdp-connect-title" hidden>
+      <header class="rdp-panel-head"><h2 id="rdp-connect-title">New connection</h2>
+        <button type="button" class="rdp-quiet" id="rdp-connect-close" hidden>Close</button>
+      </header>
+      <form class="rdp-form" id="rdp-connect-form" method="post" autocomplete="off">
+        <fieldset id="rdp-connect-fields">
+          <label for="rdp-address">Server address</label>
+          <input id="rdp-address" type="text" placeholder="desktop.example:3389" autocapitalize="none" spellcheck="false" maxlength="262" required>
+          <p class="muted rdp-field-hint">Hostname or IP address. Defaults to port 3389.</p>
+          <label for="rdp-username">Username</label>
+          <input id="rdp-username" type="text" autocapitalize="none" spellcheck="false" maxlength="256" required>
+          <label for="rdp-password">Password</label>
+          <input id="rdp-password" type="password" autocomplete="off" maxlength="4096" required>
+          <details class="rdp-options">
+            <summary>Connection options</summary>
+            <div class="rdp-options-fields">
+              <label for="rdp-domain">Domain <span class="muted">(optional)</span></label>
+              <input id="rdp-domain" type="text" autocapitalize="none" spellcheck="false" maxlength="255">
+              <label for="rdp-resolution">Desktop size</label>
+              <select id="rdp-resolution">
+                <option value="1280x720">1280 × 720</option>
+                <option value="1440x900" selected>1440 × 900</option>
+                <option value="1920x1080">1920 × 1080</option>
+                <option value="2560x1440">2560 × 1440</option>
+              </select>
+            </div>
+          </details>
+          <p class="muted rdp-field-hint">The Hub checks the server certificate before sending your password.</p>
+          <button type="submit" class="btn" id="rdp-connect-submit" disabled>{{template "icon" "i-login"}} <span>Connect</span></button>
+        </fieldset>
+        <p id="rdp-connect-result" class="rdp-result" role="status" hidden></p>
+      </form>
+    </section>
+  </div>
+  <noscript><p class="notice notice-info">RDP Desktops requires JavaScript.</p></noscript>
+  <dialog class="rdp-expanded" id="rdp-expanded" aria-label="Expanded desktop viewer"></dialog>
+
+  <dialog class="rdp-dialog" id="rdp-trust-dialog" aria-labelledby="rdp-trust-title" aria-describedby="rdp-trust-reason">
+    <header class="rdp-dialog-head"><span class="rdp-dialog-icon">{{template "icon" "i-fingerprint"}}</span><h2 id="rdp-trust-title">Review server certificate</h2></header>
+    <p id="rdp-trust-reason"></p>
+    <dl class="rdp-facts">
+      <dt>Server address</dt><dd id="rdp-trust-address"></dd>
+      <dt>SHA-256 fingerprint</dt><dd><code class="rdp-fingerprint" id="rdp-trust-fingerprint"></code></dd>
+      <dt id="rdp-trust-previous-label" hidden>Previously trusted fingerprint</dt><dd id="rdp-trust-previous-value" hidden><code class="rdp-fingerprint" id="rdp-trust-previous"></code></dd>
+      <dt>Issued to</dt><dd id="rdp-trust-subject"></dd>
+      <dt>Issued by</dt><dd id="rdp-trust-issuer"></dd>
+      <dt>Validity</dt><dd id="rdp-trust-validity"></dd>
+    </dl>
+    <p class="muted">Compare the full fingerprint with one obtained from your desktop administrator. Approval saves this certificate for this address. A different certificate will require a new review.</p>
+    <div class="rdp-dialog-actions">
+      <button type="button" class="btn btn-secondary" data-rdp-close autofocus>Cancel</button>
+      <button type="button" class="btn" id="rdp-trust-approve">Trust and connect</button>
+    </div>
+  </dialog>
+
+  <dialog class="rdp-dialog" id="rdp-cert-dialog" aria-labelledby="rdp-cert-title">
+    <header class="rdp-dialog-head"><span class="rdp-dialog-icon">{{template "icon" "i-fingerprint"}}</span><h2 id="rdp-cert-title">Trusted certificates</h2></header>
+    <p class="muted">Forgetting a certificate removes the saved approval for future connections.</p>
+    <ul class="rdp-item-list" id="rdp-trusted"></ul>
+    <p class="rdp-result" id="rdp-cert-result" role="status" hidden></p>
+    <div class="rdp-dialog-actions"><button type="button" class="btn btn-secondary" data-rdp-close>Close</button></div>
+  </dialog>
+
+  <dialog class="rdp-dialog" id="rdp-clipboard-dialog" aria-labelledby="rdp-clipboard-title">
+    <header class="rdp-dialog-head"><span class="rdp-dialog-icon">{{template "icon" "i-copy"}}</span><h2 id="rdp-clipboard-title">Desktop clipboard</h2></header>
+    <p class="muted" id="rdp-clipboard-target"></p>
+    <div class="rdp-buttons" id="rdp-clip-read">
+      <button type="button" class="btn btn-secondary" id="rdp-clip-get">Read from desktop</button>
+      <button type="button" class="btn btn-secondary" id="rdp-clip-local-read">Read from this device</button>
+    </div>
+    <label for="rdp-clip-text">Clipboard text</label>
+    <textarea id="rdp-clip-text" rows="6" autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="rdp-clip-help"></textarea>
+    <p class="muted rdp-field-hint" id="rdp-clip-help">Text only, up to 128 KiB. After sending, paste it in the remote app.</p>
+    <div class="rdp-buttons" id="rdp-clip-write">
+      <button type="button" class="btn btn-secondary" id="rdp-clip-local-write">Copy to this device</button>
+      <button type="button" class="btn" id="rdp-clip-set">Send to desktop</button>
+    </div>
+    <details class="rdp-options" id="rdp-clip-transfer" hidden>
+      <summary>Copy between desktops</summary>
+      <div class="rdp-options-fields">
+        <label for="rdp-clip-destination">Destination clipboard</label>
+        <select id="rdp-clip-destination"></select>
+        <button type="button" class="btn btn-secondary" id="rdp-clip-copy">Copy desktop clipboard</button>
+      </div>
+    </details>
+    <p class="rdp-result" id="rdp-clip-result" role="status" hidden></p>
+    <div class="rdp-dialog-actions"><button type="button" class="btn btn-secondary" data-rdp-close>Close</button></div>
+  </dialog>
+
+  <dialog class="rdp-dialog" id="rdp-share-dialog" aria-labelledby="rdp-share-title">
+    <header class="rdp-dialog-head"><span class="rdp-dialog-icon">{{template "icon" "i-users"}}</span><h2 id="rdp-share-title">Share desktop access</h2></header>
+    <p id="rdp-share-target"></p>
+    <p class="muted">A Worker can see the full desktop. Access lasts until this desktop disconnects, your Hub sign-in ends, or you revoke it. Choose clipboard access only for a Worker that needs it.</p>
+    <ul class="rdp-item-list" id="rdp-shares"></ul>
+    <form class="rdp-form" id="rdp-share-form" method="post">
+      <fieldset id="rdp-share-fields" disabled>
+        <label for="rdp-share-worker">Worker</label>
+        <select id="rdp-share-worker" required></select>
+        <label for="rdp-share-access">Access</label>
+        <select id="rdp-share-access">
+          <option value="view">View</option>
+          <option value="view-clipboard">View and read clipboard</option>
+          <option value="control">View and control</option>
+          <option value="control-clipboard">View, control and use clipboard</option>
+        </select>
+        <button type="submit" class="btn" id="rdp-share-submit">Grant access</button>
+      </fieldset>
+    </form>
+    <p class="rdp-result" id="rdp-share-result" role="status" hidden></p>
+    <div class="rdp-dialog-actions"><button type="button" class="btn btn-secondary" data-rdp-close>Close</button></div>
+  </dialog>
+
+  <dialog class="rdp-dialog" id="rdp-keys-dialog" aria-labelledby="rdp-keys-title">
+    <header class="rdp-dialog-head"><span class="rdp-dialog-icon">{{template "icon" "i-control"}}</span><h2 id="rdp-keys-title">Send a remote key</h2></header>
+    <p class="muted">Send a key the browser uses for navigation or clipboard shortcuts.</p>
+    <div class="rdp-buttons" id="rdp-keys">
+      <button type="button" class="btn btn-secondary" data-rdp-key="Escape">Escape</button>
+      <button type="button" class="btn btn-secondary" data-rdp-key="Tab">Tab</button>
+      <button type="button" class="btn btn-secondary" data-rdp-key="Tab" data-rdp-shift>Shift+Tab</button>
+      <button type="button" class="btn btn-secondary" data-rdp-key="KeyC" data-rdp-ctrl>Ctrl+C</button>
+      <button type="button" class="btn btn-secondary" data-rdp-key="KeyV" data-rdp-ctrl>Ctrl+V</button>
+    </div>
+    <p class="rdp-result" id="rdp-keys-result" role="status" hidden></p>
+    <div class="rdp-dialog-actions"><button type="button" class="btn btn-secondary" data-rdp-close>Close</button></div>
+  </dialog>
+</div>
+{{end}}

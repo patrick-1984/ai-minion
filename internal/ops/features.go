@@ -123,7 +123,12 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 // so it must refuse the request instead (SC-5). An app_install or
 // app_install_status that names a Worker needs only
 // proto.FeatureAppInstallForward: the local daemon sends it to the Hub.
+// Desktop calls always require proto.FeatureRDPForward because the Hub serves
+// them under the Worker identity of the connection.
 func LocalRequiredFeatures(op string, args json.RawMessage) []string {
+	if RDPClientOp(op) {
+		return []string{proto.FeatureRDPForward}
+	}
 	if IsAppInstallOp(op) {
 		// An app op that names a Worker is sent on by the local daemon (the
 		// Android Worker serves it only through the Hub): it needs the

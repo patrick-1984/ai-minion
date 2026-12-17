@@ -7,7 +7,7 @@ Run and steer terminal AI agents (Claude Code, Codex and others) in tmux session
 
 One binary, `minion` (also installed as `mn` by the Linux packages), is the Hub, the Worker, the command line and the MCP server.
 
-Version 0.35.8. License: Apache-2.0.
+Version 0.35.15. License: Apache-2.0.
 
 ## Start here
 
@@ -23,6 +23,8 @@ You need a Hub only if you want the web UI, several users or Workers on several 
 4. **Use Minion from the Claude desktop app (Cowork, Duet)**: install the plugin **minion-app** from the marketplace `patrick-1984/marketplace` (Claude app: **Customize > Plugins**), then say "Connect Minion to my Hub https://…" in Cowork on this computer (Duet: to be confirmed on your PC, [Check it with Duet](docs/guides/claude-desktop.md#check-it-with-duet)). Steps: [Use Minion from the Claude desktop app](#use-minion-from-the-claude-desktop-app-cowork-duet).
 
 When the Hub and Worker support usage monitoring, an approved Worker reports available usage metadata from shared and unshared sessions by default. Terminal access follows the Worker's sharing settings and Hub grants. [Usage monitoring](docs/guides/usage.md#register-a-worker).
+
+Administrators can also open an [RDP desktop](docs/guides/rdp.md) from the Hub, focus on a visible region, and share viewing, control or clipboard access with selected Workers.
 
 ### One-line install
 
