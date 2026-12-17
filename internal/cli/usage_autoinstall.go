@@ -73,12 +73,16 @@ func autoInstallClaudeExporter(ctx context.Context, res *config.Resolver, stateD
 			continue
 		}
 		discover := agent.CurrentClaudeSubscription
+		integration := claudeUsageIntegration{Version: 1, Binary: binary, StateDir: stateDir, Shell: shell, PowerShell: powerShell}
 		if profile, ok := activeByDir[dir]; ok {
 			discover = func(ctx context.Context, _ string) (ops.UsageAccount, bool) {
 				return profile.CurrentSubscription(ctx)
 			}
+			integration.AutoProfileMode = claudeProfileOverride
+			if profile.Home != "" {
+				integration.AutoProfileMode = claudeProfileHome
+			}
 		}
-		integration := claudeUsageIntegration{Version: 1, Binary: binary, StateDir: stateDir, Shell: shell, PowerShell: powerShell}
 		_, err := installClaudeUsage(ctx, dir, integration, discover)
 		switch {
 		case errors.Is(err, errClaudeNotEnrolled), errors.Is(err, errClaudeNotAccepted):

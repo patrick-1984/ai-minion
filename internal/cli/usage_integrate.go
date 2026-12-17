@@ -64,6 +64,11 @@ var errClaudeSettingsConflict = errors.New("the Claude Code settings were change
 
 var errClaudeHooksDisabled = errors.New("this Claude Code profile has disabled hooks; the file was left intact")
 
+const (
+	claudeProfileHome     = "home"
+	claudeProfileOverride = "override"
+)
+
 type claudeUsageIntegration struct {
 	Version      int    `json:"version"`
 	Binary       string `json:"binary"`
@@ -79,6 +84,9 @@ type claudeUsageIntegration struct {
 	// Auto marks an account discovered from the profile's login, which a later
 	// pass refreshes (first login, account switch); an explicit binding is kept.
 	Auto bool `json:"auto_account,omitempty"`
+	// AutoProfileMode identifies the profile selection that attested the login.
+	// Older manifests and operator-supplied accounts leave it empty.
+	AutoProfileMode string `json:"auto_profile_mode,omitempty"`
 }
 
 type claudeUsageHook struct {
@@ -327,7 +335,7 @@ func installClaudeUsageOnce(ctx context.Context, dir string, desired claudeUsage
 	}
 	explicit := desired.Account != "" || desired.Profile != ""
 	notSubscription := false // a confirmed switch away from the subscription
-	if !explicit && discover != nil {
+	if !explicit && discover != nil && (prior == nil || prior.AutoProfileMode == "" || desired.AutoProfileMode != "") {
 		a, ok := discover(ctx, dir)
 		notSubscription = ok && a.AuthMode != "subscription"
 		if ok && a.Provider == "Anthropic" && a.AuthMode == "subscription" &&
@@ -366,13 +374,18 @@ func installClaudeUsageOnce(ctx context.Context, dir string, desired claudeUsage
 			// The login now uses a key: never keep the old subscription.
 		default: // nothing new was discovered, or the binding is explicit
 			desired.Account, desired.Profile, desired.Plan, desired.Label, desired.Auto = prior.Account, prior.Profile, prior.Plan, prior.Label, prior.Auto
+			desired.AutoProfileMode = prior.AutoProfileMode
 		}
 		other, want := desired, *prior
 		other.Account, other.Profile, other.Plan, other.Label, other.Auto = "", "", "", "", false
 		want.Account, want.Profile, want.Plan, want.Label, want.Auto = "", "", "", "", false
+		other.AutoProfileMode, want.AutoProfileMode = "", ""
 		if other != want || explicit && !refreshable && (desired.Account != prior.Account || desired.Profile != prior.Profile) {
 			return false, errors.New("this Claude Code profile is bound to a different Minion setup; remove its existing integration before rebinding")
 		}
+	}
+	if !desired.Auto {
+		desired.AutoProfileMode = ""
 	}
 	status, oldStatus, err := claudeUsageStatus(settings["statusLine"])
 	if err != nil {
@@ -812,6 +825,9 @@ func parseClaudeUsageManifest(raw []byte) (*claudeUsageIntegration, error) {
 	if json.Unmarshal(raw, &m) != nil || m.Version != 1 || !filepath.IsAbs(m.Binary) || !filepath.IsAbs(m.StateDir) ||
 		!filepath.IsAbs(m.Shell) || len(m.Grant) != 64 || validateClaudeUsageAttribution(m.Account, m.Profile) != nil || m.Label != "" && !validClaudeUsageLabel(m.Label) {
 		return nil, errors.New("the Claude Code usage manifest is invalid")
+	}
+	if m.AutoProfileMode != "" && (!m.Auto || m.AutoProfileMode != claudeProfileHome && m.AutoProfileMode != claudeProfileOverride) {
+		return nil, errors.New("the Claude Code usage manifest has an invalid automatic profile mode")
 	}
 	return &m, nil
 }

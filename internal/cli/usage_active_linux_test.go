@@ -8,7 +8,9 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 )
 
@@ -99,5 +101,51 @@ func TestActiveProfileInstallWithoutWorkerProfiles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestActiveClaudeCallbackKeepsProfileModesSeparate(t *testing.T) {
+	st, en := claudeFixtureEnrollment(t, true)
+	grant, err := st.UsageGrantID(t.Context(), en.WorkerID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	home := t.TempDir()
+	profile := filepath.Join(home, ".claude")
+	if err := os.Mkdir(profile, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	account := ops.UsageID("subscription", "profile-mode")
+	now := time.Now()
+	started := now.Add(-time.Minute).UnixMilli()
+	report := ops.UsageReport{ObservedAt: now.Add(time.Minute).UnixMilli()}
+	for _, tc := range []struct {
+		name, mode string
+		override   string
+		auto, want bool
+	}{
+		{name: "home-selected", mode: claudeProfileHome, auto: true, want: true},
+		{name: "wrong-override", mode: claudeProfileHome, override: profile, auto: true},
+		{name: "override-selected", mode: claudeProfileOverride, override: profile, auto: true, want: true},
+		{name: "wrong-home", mode: claudeProfileOverride, auto: true},
+		{name: "old-auto-manifest", auto: true, want: true},
+		{name: "operator-binding", want: true},
+	} {
+		m := claudeUsageIntegration{StateDir: st.Dir(), Grant: claudeUsageGrant(grant), Account: account, Auto: tc.auto, AutoProfileMode: tc.mode}
+		lookup := func(name string) (string, bool) {
+			env := map[string]string{"HOME": home, "CLAUDE_CONFIG_DIR": tc.override}
+			value, ok := env[name]
+			return value, ok
+		}
+		raw := []byte(`{"session_id":"` + tc.name + `","rate_limits":{"seven_day":{"used_percentage":5,"resets_at":1800000000}}}`)
+		recordBoundClaudeUsage(t.Context(), m, "status-line", tc.name, "", 0, 0, "", claudeAccessSubscription, raw, now, lookup, profile)
+		report.Sessions = append(report.Sessions, ops.UsageSession{ID: ops.UsageID("host-session", tc.name), Name: tc.name, StartedAt: &started})
+		if err := st.NativeUsage(t.Context(), &report, 0); err != nil {
+			t.Fatal(err)
+		}
+		last := report.Sessions[len(report.Sessions)-1]
+		if (last.AccountID == account) != tc.want {
+			t.Errorf("%s attributed to %q, want account: %t", tc.name, last.AccountID, tc.want)
+		}
 	}
 }
