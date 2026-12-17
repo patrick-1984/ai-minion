@@ -103,6 +103,15 @@ func (s *Store) SetUsageMonitor(ctx context.Context, owner string, args ops.Usag
 		if row.AccountID != args.AccountID || row.MonitorBinding != args.Binding {
 			return ErrMonitorConflict
 		}
+		if args.Revision != "" {
+			if !exists || old.Revision != args.Revision {
+				return ErrMonitorConflict
+			}
+			if err := resumeUsageMonitor(ctx, tx, old, row, now); err != nil {
+				return err
+			}
+			return auditUsageMonitor(tx, audit)
+		}
 		if exists {
 			if old.AccountID == args.AccountID && old.Binding == args.Binding &&
 				old.Harness == row.Harness && old.Name == row.Name && old.AuthMode == row.AuthMode &&
@@ -137,6 +146,39 @@ func (s *Store) SetUsageMonitor(ctx context.Context, owner string, args ops.Usag
 		}
 		return auditUsageMonitor(tx, audit)
 	})
+}
+
+// Only the signed-in owner can select the displayed process again. The
+// previous and current identities must match even if the process binding
+// changed. Neither the old update permission nor a new prompt is implied.
+// Keep usage_monitor_prompts intact, including holds for uncertain writes.
+func resumeUsageMonitor(ctx context.Context, tx *sql.Tx, old MonitorJob, row ops.UsageSession, now time.Time) error {
+	validProvider := row.Harness == "claude" && row.Provider == "Anthropic" ||
+		row.Harness == "codex" && row.Provider == "OpenAI"
+	if !validProvider || old.NextCheck != 0 || old.Status != "changed" && old.Status != "reselect" ||
+		old.LoginRequired || old.AutoUpdate || old.Binding == "" || old.NativeLabel == "" ||
+		row.Name != old.Name || row.Harness != old.Harness || row.Provider != old.Provider ||
+		row.AuthMode != "subscription" || row.AuthMode != old.AuthMode || row.CustomEndpoint || row.Endpoint != "" ||
+		row.AccountID == "" || row.AccountID != old.AccountID || row.MonitorBinding == "" {
+		return ErrMonitorConflict
+	}
+	result, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET
+		binding=?,revision=?,status='pending',next_check=?,last_check=0,
+		update_status='off',last_update_check=0,running_version='',available_version='',next_update=0
+		WHERE owner_id=? AND worker_id=? AND session_id=? AND revision=?
+		AND attempt_id='' AND update_attempt='' AND auto_update=0 AND next_check=0`,
+		row.MonitorBinding, NewID(), now.UnixMilli(), old.OwnerID, old.WorkerID, old.SessionID, old.Revision)
+	if err != nil {
+		return err
+	}
+	n, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if n != 1 {
+		return ErrMonitorConflict
+	}
+	return nil
 }
 
 func auditUsageMonitor(tx *sql.Tx, audit []func(Execer) error) error {
@@ -206,11 +248,17 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob) (ops.Usa
 	if err != nil {
 		return row, "", err
 	}
-	if row.Name != job.Name || row.Harness != job.Harness ||
+	if row.Name != job.Name || row.Harness != "" && row.Harness != job.Harness ||
 		row.Provider != "" && job.Provider != "" && row.Provider != job.Provider ||
 		row.AccountID != "" && row.AccountID != job.AccountID ||
 		row.MonitorBinding != "" && row.MonitorBinding != job.Binding {
 		return row, "reselect", nil
+	}
+	// A foreground process lookup can miss a still-running harness.
+	// Keep the binding and both selections, but authorize no work from
+	// that snapshot. Any positive contradiction above still retires it.
+	if row.Harness == "" {
+		return row, "unavailable", nil
 	}
 	if job.Binding != "" && row.MonitorBinding == "" {
 		return row, "worker_update", nil

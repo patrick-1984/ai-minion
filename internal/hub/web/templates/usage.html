@@ -461,7 +461,7 @@
 {{define "usage_monitor_help"}}
 {{$p := .}}
   <h3>How monitoring works</h3>
-  <p>The Hub checks monitors about every five minutes. It skips refresh prompts when it has quota readings or account activity from the past 15 minutes.</p>
+  <p>The Hub checks monitors about every five minutes. Compatible native quota checks work with unshared sessions. The Hub skips refresh prompts when it has quota readings or account activity from the past 15 minutes.</p>
   <p>An eligible Claude Code subscription session may get <q>{{$p.MonitorPrompt}}</q> The Worker requires a signed-in, shared session with no attached client and a verified empty prompt. A turn can consume quota for the conversation context as well as the reply. You can keep working in the session with your existing sharing settings.</p>
   <p>Harness updates are optional. The Worker can restart an idle native Claude Code session or a dedicated Codex monitor. A standard Codex conversation continues running its current version until you restart it.</p>
 {{end}}
@@ -492,10 +492,16 @@
 {{define "usage_monitor_row"}}
 {{$p := .Page}}{{$m := .Monitor}}
 <tr data-key="monitor-{{$m.WorkerID}}-{{$m.SessionID}}" tabindex="-1"{{if $m.CanMark}} data-usage-candidate="{{$m.Name}} {{$m.WorkerName}} {{$p.Harness $m.Harness}} {{$m.NativeLabel}}"{{end}}>
-  <th scope="row"><span class="usage-primary">{{$m.Name}}</span><small class="usage-dim">{{$m.WorkerName}}</small><span class="usage-mobile-identity">{{$p.Harness $m.Harness}}<span class="usage-identity">{{$p.NativeAccount $m.NativeLabel}}</span>{{if $m.Revision}}<small class="usage-dim">{{$m.StatusLabel}}</small>{{end}}</span>{{if $m.CanMark}}<small class="usage-tablet-identity">{{$m.ShortMode}}</small>{{end}}</th>
+  <th scope="row">
+    <span class="usage-primary">{{$m.Name}}</span><small class="usage-dim">{{$m.WorkerName}}</small>
+    <span class="usage-mobile-identity">{{$p.Harness $m.Harness}}<span class="usage-identity">{{$p.NativeAccount $m.NativeLabel}}</span>
+      {{if $m.Revision}}<small class="usage-dim">{{$m.StatusLabel}}</small>{{with $m.StatusHint}}<small class="usage-dim">{{.}}</small>{{end}}{{end}}
+    </span>
+    {{if $m.CanMark}}<small class="usage-tablet-identity">{{$m.ShortMode}}</small>{{end}}
+  </th>
   <td class="usage-secondary"><span class="usage-primary">{{$p.Harness $m.Harness}}</span><span class="usage-identity">{{$p.NativeAccount $m.NativeLabel}}</span></td>
   {{if $m.Revision}}
-  <td class="usage-secondary">{{$m.StatusLabel}}</td>
+  <td class="usage-secondary">{{$m.StatusLabel}}{{with $m.StatusHint}}<small class="usage-dim">{{.}}</small>{{end}}</td>
   <td class="usage-wide">
     {{if or $m.CanMaintain $m.AutoUpdate}}
     <form class="usage-auto-inline" method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-trigger="change" hx-target="#usage-result" hx-disabled-elt="find input[type=checkbox]">
@@ -505,10 +511,11 @@
     </form>
     {{if $m.AutoUpdate}}<small class="usage-dim">{{$m.MaintenanceLabel}}</small>
     {{if $m.RunningVersion}}<small class="usage-dim">Running {{$m.RunningVersion}}{{if and $m.AvailableVersion (ne $m.AvailableVersion $m.RunningVersion)}} · Available {{$m.AvailableVersion}}{{end}}</small>{{end}}{{end}}
-    {{else}}<span class="usage-dim">Unavailable for this session</span>{{end}}
+    {{else if $m.Retired}}<span class="usage-dim">Off</span>{{else}}<span class="usage-dim">Unavailable for this session</span>{{end}}
   </td>
   {{else}}<td class="usage-wide"><span title="{{$m.Mode}}">{{$m.ShortMode}}</span></td>{{end}}
   <td class="usage-actions"><div class="usage-row-actions">
+    {{if $m.ResumeBinding}}{{template "usage_resume_monitor" .}}{{end}}
     {{template "usage_monitor" .}}
     {{$id := printf "usage-monitor-details-%s-%s" $m.WorkerID $m.SessionID}}
     <button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="{{$id}}">{{if $m.Revision}}Updates{{else}}Details{{end}}<span class="sr-only"> for {{$m.Name}}</span></button>
@@ -518,6 +525,7 @@
       <p class="muted">{{$m.WorkerName}} · {{$p.Harness $m.Harness}} · {{$p.NativeAccount $m.NativeLabel}}</p>
       {{if $m.Revision}}
       <p><strong>Quota monitoring</strong> · {{$m.StatusLabel}}</p>
+      {{with $m.StatusHelp}}<p class="help">{{.}}</p>{{end}}
       {{if or $m.LastCheck $m.LastEvidence $m.LastPrompt $m.NextCheck}}
       <dl class="usage-facts">
         {{if $m.LastCheck}}<div><dt>Last monitor check</dt><dd>{{$p.At $m.LastCheck}}</dd></div>{{end}}
@@ -556,6 +564,20 @@
 <input type="hidden" name="monitor_binding" value="{{.Binding}}">
 {{end}}
 
+{{define "usage_resume_monitor"}}
+{{$p := .Page}}{{$m := .Monitor}}
+<form method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-target="#usage-result" hx-disabled-elt="find button" data-usage-monitor-form>
+  {{template "usage_form_state" $p}}
+  <input type="hidden" name="monitor_action" value="resume">
+  <input type="hidden" name="monitor_worker" value="{{$m.WorkerID}}">
+  <input type="hidden" name="monitor_session" value="{{$m.SessionID}}">
+  <input type="hidden" name="monitor_revision" value="{{$m.Revision}}">
+  <input type="hidden" name="monitor_account" value="{{$m.AccountID}}">
+  <input type="hidden" name="monitor_binding" value="{{$m.ResumeBinding}}">
+  <button type="submit" class="btn usage-compact" data-control="resume-monitor">Resume monitoring<span class="sr-only"> {{$m.Name}}</span></button>
+</form>
+{{end}}
+
 {{define "usage_monitor"}}
 {{$p := .Page}}{{$m := .Monitor}}
 <form method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-target="#usage-result" hx-disabled-elt="find button" data-usage-monitor-form>
@@ -563,7 +585,7 @@
   {{if $m.Revision}}
   <input type="hidden" name="monitor_worker" value="{{$m.WorkerID}}"><input type="hidden" name="monitor_session" value="{{$m.SessionID}}"><input type="hidden" name="monitor_revision" value="{{$m.Revision}}">
   <input type="hidden" name="monitor_action" value="disable">
-  <button type="submit" class="btn btn-secondary usage-compact" data-control="stop-monitor">Stop monitoring<span class="sr-only"> {{$m.Name}}</span></button>
+  <button type="submit" class="btn btn-secondary usage-compact" data-control="stop-monitor">{{if $m.Retired}}Remove<span class="sr-only"> monitor for</span>{{else}}Stop monitoring{{end}}<span class="sr-only"> {{$m.Name}}</span></button>
   {{else}}
   {{template "usage_monitor_target" $m}}<input type="hidden" name="monitor_action" value="enable">
   <button type="submit" class="btn usage-compact" data-control="start-monitor">Start monitoring<span class="sr-only"> {{$m.Name}}</span></button>

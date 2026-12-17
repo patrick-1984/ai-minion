@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -14,11 +15,13 @@ type usageMonitorKey struct {
 
 type usageMonitorView struct {
 	ops.UsageMonitor
-	WorkerName  string
-	NativeLabel string
-	Mode        string
-	CanMark     bool
-	CanMaintain bool
+	WorkerName     string
+	NativeLabel    string
+	Mode           string
+	CanMark        bool
+	CanMaintain    bool
+	ResumeBinding  string
+	customEndpoint bool
 }
 
 type usageMonitors struct {
@@ -52,7 +55,7 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 				AuthMode: row.AuthMode, Provider: row.Provider,
 			},
 			WorkerName: worker.Name, NativeLabel: row.NativeLabel, CanMark: true,
-			Mode: usageMonitorMode(row, worker),
+			Mode: usageMonitorMode(row, worker), customEndpoint: row.CustomEndpoint || row.Endpoint != "",
 		}
 	}
 
@@ -70,6 +73,10 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 		if current.NativeLabel != "" && current.AccountID == monitor.AccountID && current.Binding == monitor.Binding {
 			view.NativeLabel = current.NativeLabel
 		}
+		if canResumeUsageMonitor(monitor, current, worker) {
+			view.ResumeBinding = current.Binding
+			view.NativeLabel = current.NativeLabel
+		}
 		view.CanMaintain = monitor.AuthMode == "subscription" && monitor.AccountID != "" && monitor.Binding != "" &&
 			proto.HasFeature(worker.Features, proto.FeatureUsageMaintenanceV1) && !view.Retired() && !monitor.LoginRequired
 		monitors.sessions[key] = view
@@ -84,6 +91,23 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 		}
 	}
 	return monitors
+}
+
+func canResumeUsageMonitor(saved ops.UsageMonitor, current usageMonitorView, worker ops.WorkerInfo) bool {
+	if saved.Status != "changed" && saved.Status != "reselect" || saved.NextCheck != 0 ||
+		saved.LoginRequired || saved.AutoUpdate || saved.Binding == "" || saved.NativeLabel == "" ||
+		!ops.ValidUUIDv7(saved.Revision) || !current.CanMark || current.customEndpoint ||
+		!worker.Online || worker.Pending || !proto.HasFeature(worker.Features, proto.FeatureUsageMonitorV1) ||
+		!slices.Contains(worker.Ops, ops.OpWorkerUsage) {
+		return false
+	}
+	supported := current.Harness == "claude" && current.Provider == "Anthropic" ||
+		current.Harness == "codex" && current.Provider == "OpenAI"
+	return supported && saved.AuthMode == "subscription" && current.AuthMode == saved.AuthMode &&
+		saved.WorkerID == current.WorkerID && saved.SessionID == current.SessionID &&
+		saved.Name != "" && current.Name == saved.Name && current.Harness == saved.Harness &&
+		current.Provider == saved.Provider && current.AccountID != "" && current.AccountID == saved.AccountID &&
+		current.Binding != "" && current.NativeLabel != ""
 }
 
 func usageMonitorMode(row ops.UsageSessionRow, worker ops.WorkerInfo) string {
@@ -154,13 +178,13 @@ func (m usageMonitorView) StatusLabel() string {
 		return "Worker is offline"
 	case "paused":
 		if m.Retired() {
-			return "Paused after restore. Stop monitoring and select this session again to resume."
+			return "Paused after restore"
 		}
 		return "Usage collection is paused"
 	case "forbidden":
 		return "Session access is unavailable"
 	case "changed", "reselect":
-		return "Session or account changed. Stop monitoring and select the current session."
+		return "Monitoring stopped"
 	case "worker_update":
 		return "Passive tracking. Update the Worker and select the session again for guarded refresh and sign-in checks."
 	case "no_reading":
@@ -172,7 +196,9 @@ func (m usageMonitorView) StatusLabel() string {
 	case "busy":
 		return "Session is busy"
 	case "not_shared":
-		return "Session does not allow refresh prompts"
+		return "Read-only monitoring"
+	case "unavailable":
+		return "Refresh check unavailable"
 	case "no_exporter":
 		return "Claude Code usage exporter is unavailable"
 	case "needs_turn":
@@ -186,6 +212,52 @@ func (m usageMonitorView) StatusLabel() string {
 	default:
 		return "Refresh check unavailable"
 	}
+}
+
+// Keep comparison rows short. Details explain the exact check and
+// distinguish account-level collection from optional prompt access.
+func (m usageMonitorView) StatusHint() string {
+	if m.LoginRequired && !m.Retired() {
+		return ""
+	}
+	switch m.Status {
+	case "paused":
+		if m.Retired() {
+			return "Select again"
+		}
+	case "changed", "reselect":
+		if m.ResumeBinding != "" {
+			return "Account verified"
+		}
+		return "Check current session"
+	case "not_shared":
+		return "Prompts off"
+	case "unavailable":
+		return "Will retry"
+	}
+	return ""
+}
+
+func (m usageMonitorView) StatusHelp() string {
+	if m.LoginRequired && !m.Retired() {
+		return ""
+	}
+	switch m.Status {
+	case "paused":
+		if m.Retired() {
+			return "Remove this saved monitor and choose the intended session again. A restored backup cannot authorize automatic updates."
+		}
+	case "changed", "reselect":
+		if m.ResumeBinding != "" {
+			return "The session and verified account match. Resume monitoring to use the current process. Automatic updates stay off."
+		}
+		return "Check the live session and account in Usage → Sessions. To monitor a different session or subscription, remove this monitor and choose the intended session."
+	case "not_shared":
+		return "The session's access policy blocks refresh prompts. Native quota checks run separately when available."
+	case "unavailable":
+		return "The Hub will retry when it can verify the current session."
+	}
+	return ""
 }
 
 func (m usageMonitorView) MaintenanceLabel() string {
@@ -251,6 +323,14 @@ func setUsageMonitor(r *http.Request, c OpCaller) string {
 		args.Enabled = true
 		args.AccountID = r.PostForm.Get("monitor_account")
 		args.Binding = r.PostForm.Get("monitor_binding")
+	case "resume":
+		args.Enabled = true
+		args.Revision = r.PostForm.Get("monitor_revision")
+		args.AccountID = r.PostForm.Get("monitor_account")
+		args.Binding = r.PostForm.Get("monitor_binding")
+		if !ops.ValidUUIDv7(args.Revision) || args.AccountID == "" || args.Binding == "" {
+			return "Reload Subscription monitors to review the current session and account before resuming."
+		}
 	case "disable":
 		args.Revision = r.PostForm.Get("monitor_revision")
 	case "maintenance":

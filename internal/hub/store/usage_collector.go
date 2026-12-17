@@ -13,12 +13,19 @@ import (
 
 var ErrUsageNoNativeReader = errors.New("this account has no supported native background query")
 
-// storedUsageAccount is an account body with the login label kept apart from
-// the label of the latest observation. Readers decode it as a plain account.
+// Readers decode this body as a plain account. The Hub separately retains the
+// login label and the profile observation that can unlock a legacy Ultra retry.
 type storedUsageAccount struct {
 	ops.UsageAccount
-	LoginLabel string `json:"login_label,omitempty"`
+	LoginLabel       string `json:"login_label,omitempty"`
+	UltraRetryAt     int64  `json:"ultra_retry_at,omitempty"`
+	UltraInventoryAt int64  `json:"ultra_inventory_at,omitempty"`
 }
+
+// A positive UltraRetryAt dates an explicit native profile. UltraInventoryAt
+// ties it to the scan which reported that profile. A newer scan can omit it.
+// Once the Hub grants a native lease, later failures keep their full backoff.
+const ultraRetryConsumed int64 = -1
 
 func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.UsageAccount, now time.Time, boundSource bool) error {
 	a.Provider = ops.UsageProvider(a.Provider)
@@ -26,6 +33,8 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	nativeRead := a.AuthMode == "subscription" && !a.CustomEndpoint && a.EndpointOrigin == "" &&
 		(a.Provider == "OpenAI" && (a.Source == "codex-account" || a.Source == "codex-app-server") ||
 			a.Provider == "Anthropic" && (a.Source == "claude-account" || a.Source == "claude-usage"))
+	claudeProfile := a.Provider == "Anthropic" && (a.Source == "claude-account" || a.Source == "native-account") && a.SourceSessionID == ""
+	verifiedUltra := claudeProfile && nativeRead && a.Plan == "ultra" && a.NativeLabel != ""
 	nativeIdentity := a.AuthMode == "subscription" && (nativeRead || a.Provider == "Anthropic" && a.Source == "native-account")
 	if !nativeIdentity {
 		a.NativeLabel = ""
@@ -54,7 +63,9 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	// from the quota observations: a quota sample of the same account carries
 	// only a generic label, however many samples follow, and must not replace it.
 	var stored string
-	err = tx.QueryRowContext(ctx, `SELECT body FROM usage_accounts WHERE worker_id=? AND account_id=?`, workerID, a.ID).Scan(&stored)
+	var inventoryAt int64
+	err = tx.QueryRowContext(ctx, `SELECT coalesce(a.body,''),coalesce(w.inventory_at,0) FROM usage_workers w
+		LEFT JOIN usage_accounts a ON a.worker_id=w.worker_id AND a.account_id=? WHERE w.worker_id=?`, a.ID, workerID).Scan(&stored, &inventoryAt)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
@@ -64,6 +75,13 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 		login = old.LoginLabel
 		if login == "" && old.Source == "native-account" {
 			login = old.Label
+		}
+	}
+	ultraRetryAt, ultraInventoryAt := old.UltraRetryAt, old.UltraInventoryAt
+	if claudeProfile && ultraRetryAt != ultraRetryConsumed {
+		ultraRetryAt, ultraInventoryAt = 0, 0
+		if verifiedUltra {
+			ultraRetryAt, ultraInventoryAt = a.ObservedAt, inventoryAt
 		}
 	}
 	if a.NativeLabel == "" {
@@ -98,7 +116,7 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 		a.ObservedAt = max(a.ObservedAt, old.ObservedAt)
 		merged = true
 	}
-	b, err := json.Marshal(storedUsageAccount{UsageAccount: a, LoginLabel: login})
+	b, err := json.Marshal(storedUsageAccount{UsageAccount: a, LoginLabel: login, UltraRetryAt: ultraRetryAt, UltraInventoryAt: ultraInventoryAt})
 	if err != nil {
 		return err
 	}
@@ -109,6 +127,13 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	  (json_extract(excluded.body,'$.source')<>'native-account' OR json_extract(usage_accounts.body,'$.source')='native-account')`, workerID, a.ID, a.ObservedAt, string(b), nativeRead, merged)
 	if err == nil && nativeRead {
 		_, err = tx.ExecContext(ctx, `UPDATE usage_accounts SET can_poll=1 WHERE worker_id=? AND account_id=? AND can_poll=0`, workerID, a.ID)
+	}
+	if err == nil && (ultraRetryAt != old.UltraRetryAt || ultraInventoryAt != old.UltraInventoryAt) {
+		// Discovery may share a timestamp with an older Hub's stored profile
+		// or be kept behind a real window. Only update the private evidence.
+		_, err = tx.ExecContext(ctx, `UPDATE usage_accounts SET body=json_set(body,'$.ultra_retry_at',?1,'$.ultra_inventory_at',?2)
+			WHERE worker_id=?3 AND account_id=?4 AND (coalesce(json_extract(body,'$.ultra_retry_at'),0)<>?1 OR coalesce(json_extract(body,'$.ultra_inventory_at'),0)<>?2)`,
+			ultraRetryAt, ultraInventoryAt, workerID, a.ID)
 	}
 	if err != nil || a.AuthMode != "subscription" {
 		return err
@@ -141,21 +166,36 @@ func (s *Store) ClaimUsagePoll(ctx context.Context, workerID, owner string, now 
 func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, now time.Time, claude bool) (lease UsageLease, err error) {
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
 		var account, provider string
+		// The early retry applies only to the same Worker's rejected profile.
+		// Keep the shared deadline intact for every other source.
 		err := tx.QueryRowContext(ctx, `SELECT c.account_id,json_extract(a.body,'$.provider') FROM usage_collectors c
-		 JOIN usage_accounts a ON a.account_id=c.account_id AND a.worker_id=? JOIN workers w ON w.id=a.worker_id
-		 WHERE w.owner_id=? AND w.approval='approved' AND a.can_poll=1 AND c.preferred_session=''
-		   AND (c.preferred_worker IS NULL OR c.preferred_worker=w.id) AND c.next_due<=? AND c.lease_until<=?
-		   AND (json_extract(a.body,'$.provider')='OpenAI' OR (? AND json_extract(a.body,'$.provider')='Anthropic'
+		 JOIN usage_accounts a ON a.account_id=c.account_id AND a.worker_id=?1 JOIN workers w ON w.id=a.worker_id
+		 WHERE w.owner_id=?2 AND w.approval='approved' AND a.can_poll=1 AND c.preferred_session=''
+		   AND (c.preferred_worker IS NULL OR c.preferred_worker=w.id) AND c.lease_until<=?3
+		   AND (c.next_due<=?3 OR (c.status='account_changed' AND c.active_worker=w.id AND c.lease_id=''
+		       AND json_extract(a.body,'$.provider')='Anthropic' AND c.last_probe>0 AND c.last_probe<=?5
+		       AND json_extract(a.body,'$.ultra_retry_at')>c.last_probe
+		       AND coalesce(json_extract(a.body,'$.ultra_inventory_at'),0)=coalesce((SELECT inventory_at FROM usage_workers WHERE worker_id=w.id),0)
+		       AND json_extract(a.body,'$.ultra_retry_at') BETWEEN ?6 AND ?3))
+		   AND (json_extract(a.body,'$.provider')='OpenAI' OR (?4 AND json_extract(a.body,'$.provider')='Anthropic'
 		       AND EXISTS (SELECT 1 FROM usage_sessions active WHERE active.worker_id=w.id AND active.ended_at IS NULL
 		         AND json_extract(active.body,'$.harness')='claude' AND json_extract(active.body,'$.auth_mode')='subscription'
-		         AND json_extract(active.body,'$.account_id')=a.account_id)))
+		         AND json_extract(active.body,'$.account_id')=a.account_id
+		         AND (c.next_due<=?3 OR (json_extract(active.body,'$.provider')='Anthropic' AND coalesce(json_extract(active.body,'$.custom_endpoint'),0)=0)))))
 		   AND json_extract(a.body,'$.auth_mode')='subscription'
-		 ORDER BY c.requested DESC,c.next_due,c.account_id LIMIT 1`, workerID, owner, now.UnixMilli(), now.UnixMilli(), claude).Scan(&account, &provider)
+		   ORDER BY c.requested DESC,c.next_due,c.account_id LIMIT 1`, workerID, owner, now.UnixMilli(), claude,
+			now.Add(-5*time.Minute).UnixMilli(), now.Add(-ops.UsageMeterMaxAge).UnixMilli()).Scan(&account, &provider)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if provider == "Anthropic" {
+			if _, err := tx.ExecContext(ctx, `UPDATE usage_accounts SET body=json_set(body,'$.ultra_retry_at',?,'$.ultra_inventory_at',0)
+				WHERE worker_id=? AND account_id=? AND json_extract(body,'$.ultra_retry_at')>0`, ultraRetryConsumed, workerID, account); err != nil {
+				return err
+			}
 		}
 		lease = UsageLease{ID: NewID(), AccountID: account, WorkerID: workerID, OwnerID: owner, Provider: provider}
 		_, err = tx.ExecContext(ctx, `UPDATE usage_collectors SET active_worker=?,lease_id=?,lease_until=?,next_due=?,last_probe=?,requested=0,hide_previous_schedule=0,status='querying' WHERE account_id=?`, workerID, lease.ID, now.Add(time.Minute).UnixMilli(), now.Add(5*time.Minute).UnixMilli(), now.UnixMilli(), account)

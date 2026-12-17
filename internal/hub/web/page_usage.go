@@ -816,6 +816,8 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 			switch r.PostFormValue("monitor_action") {
 			case "disable":
 				message = "Monitoring stopped."
+			case "resume":
+				message = "Monitoring resumed. Automatic updates are off."
 			case "maintenance":
 				message = "Automatic harness update and restart turned off."
 				if r.PostFormValue("monitor_auto_update") == "yes" {

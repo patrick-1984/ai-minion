@@ -225,3 +225,194 @@ func TestClaudePartialQuotaPreservesIndependentAges(t *testing.T) {
 		t.Fatal("an exhausted window without a reset survived its full duration")
 	}
 }
+
+func TestClaudeUltraRecoveryAfterIdentityRejection(t *testing.T) {
+	for _, order := range []string{"hub first", "worker first"} {
+		t.Run(order, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			f := seedMonitor(t, s, "observer", 1, now)
+			if order == "worker first" {
+				// This installation has only seen login discovery so far.
+				if _, err := s.db.ExecContext(ctx, "DELETE FROM usage_accounts WHERE worker_id=?", f.workerID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at := now.Add(2 * time.Second)
+			saveClaudeDiscovery(t, s, f, now.Add(time.Second), nil)
+			j, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, at, true)
+			if err != nil || j.ID == "" {
+				t.Fatalf("initial lease: %+v, %v", j, err)
+			}
+			if err := s.CompleteUsagePoll(ctx, j, nil, "account_changed", 0, at); err != nil {
+				t.Fatal(err)
+			}
+			if order == "worker first" {
+				// An old Hub already persisted the new Worker's Ultra plan.
+				if _, err := s.db.ExecContext(ctx, "UPDATE usage_accounts SET body=json_set(body,'$.plan','ultra'),can_poll=1 WHERE worker_id=?", f.workerID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A reconnect can report both the new session and its profile in
+			// one transaction. Give it a new session ID to exercise admission.
+			f.report.Sessions[0].ID = ops.UsageID("new session")
+			saveUltra := func(when time.Time) {
+				saveClaudeDiscovery(t, s, f, when, func(r *ops.UsageReport) { r.Accounts[0].Plan = "ultra" })
+			}
+			saveUltra(at.Add(time.Minute))
+			workers := []ops.WorkerInfo{{ID: f.workerID, OwnerID: f.owner, Online: true}}
+			out, err := s.ReadUsage(ctx, workers, f.owner, ops.UsageListArgs{Section: "accounts"}, at.Add(time.Minute))
+			if err != nil || len(out.Accounts) != 1 {
+				t.Fatalf("read account: %v", err)
+			}
+			row := out.Accounts[0]
+			if row.Collector == nil || row.Collector.Status != "account_changed" || row.Collector.LastProbe == nil || *row.Collector.LastProbe != at.UnixMilli() {
+				t.Fatal("discovery advanced or erased the last probe")
+			}
+			if order == "hub first" {
+				if row.Source != "claude-statusline" || row.ObservedAt != f.report.Accounts[0].ObservedAt || len(row.Windows) != 1 || *row.Windows[0].UsedPercent != 20 {
+					t.Fatal("discovery overwrote a real measurement")
+				}
+			} else if row.Source != "native-account" || row.Plan != "ultra" || len(row.Windows) != 0 || row.Collector.LastSuccess != nil {
+				t.Fatal("discovery fabricated a quota measurement")
+			}
+			due := at.Add(5 * time.Minute)
+			try := func(when time.Time, owner string, capable, want bool) UsageLease {
+				t.Helper()
+				lease, err := s.ClaimUsagePollFor(ctx, f.workerID, owner, when, capable)
+				if err != nil || (lease.ID != "") != want || want && (lease.AccountID != f.session.AccountID || lease.Provider != "Anthropic") {
+					t.Fatalf("claim at %v, capable=%t: got %+v, %v; want lease=%t", when.Sub(at), capable, lease, err, want)
+				}
+				return lease
+			}
+			try(due.Add(-time.Millisecond), f.owner, true, false)
+			try(due, "another-owner", true, false)
+			try(due, f.owner, false, false)
+			j = try(due, f.owner, true, true)
+			try(due, f.owner, true, false)
+			if err := s.CompleteUsagePoll(ctx, j, nil, "account_changed", 0, due); err != nil {
+				t.Fatal(err)
+			}
+			saveUltra(due.Add(time.Minute))
+			try(due.Add(5*time.Minute), f.owner, true, false)
+			try(due.Add(21*time.Minute), f.owner, true, true)
+		})
+	}
+}
+
+func saveClaudeDiscovery(t *testing.T, s *Store, f monitorFixture, at time.Time, edit func(*ops.UsageReport)) {
+	t.Helper()
+	r := f.newer(at)
+	r.InventoryAt = &r.ObservedAt
+	r.Inventory = []ops.UsageHarness{{Name: "claude", Status: "installed"}}
+	a := &r.Accounts[0]
+	a.Source, a.SourceSessionID, a.Plan = "claude-account", "", "max"
+	a.NativeLabel = "profile@example.invalid"
+	a.Label = a.NativeLabel
+	a.Windows, a.ObservedAt = nil, r.ObservedAt
+	if edit != nil {
+		edit(&r)
+	}
+	if err := s.SaveUsage(t.Context(), f.workerID, f.owner, r, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestClaudeUltraRecoveryBoundaries(t *testing.T) {
+	for _, scenario := range []string{
+		"unavailable", "rate_limited", "unsupported", "older Worker", "downgraded Worker", "ambient account",
+		"missing native identity", "new account", "different session login", "ended session", "custom session",
+		"passive preference", "preferred other Worker", "other Worker", "stale proof", "expired proof", "withdrawn from inventory",
+	} {
+		t.Run(scenario, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			f := seedMonitor(t, s, "observer", 1, now)
+			var other monitorFixture
+			if scenario == "other Worker" || scenario == "preferred other Worker" {
+				other = seedMonitor(t, s, "second-owner", 2, now)
+				saveClaudeDiscovery(t, s, other, now.Add(time.Second), nil)
+			}
+			saveClaudeDiscovery(t, s, f, now.Add(time.Second), nil)
+			at := now.Add(2 * time.Second)
+			j, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, at, true)
+			if err != nil || j.ID == "" {
+				t.Fatalf("initial lease: %+v, %v", j, err)
+			}
+			status := "account_changed"
+			switch scenario {
+			case "unavailable", "unsupported", "rate_limited":
+				status = scenario
+			}
+			if err := s.CompleteUsagePoll(ctx, j, nil, status, time.Hour, at); err != nil {
+				t.Fatal(err)
+			}
+			workers := []ops.WorkerInfo{{ID: f.workerID, OwnerID: f.owner, Online: true}}
+			switch scenario {
+			case "other Worker":
+				// A second enrollment seeing exactly the same account has its
+				// own profile and must observe the original shared cooldown.
+				saveClaudeDiscovery(t, s, f, at.Add(time.Minute), func(r *ops.UsageReport) { r.Accounts[0].Plan = "ultra" })
+				f = other
+			case "preferred other Worker", "passive preference":
+				preference := ops.UsageCollectorSetArgs{AccountID: j.AccountID, WorkerID: f.workerID, SessionID: f.args().SessionID}
+				if other.workerID != "" {
+					workers = append(workers, ops.WorkerInfo{ID: other.workerID, OwnerID: other.owner, Online: true})
+					preference.WorkerID, preference.SessionID = other.workerID, ""
+				}
+				if _, err := s.SetUsageCollector(ctx, workers, preference); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saveClaudeDiscovery(t, s, f, at.Add(time.Minute), func(r *ops.UsageReport) {
+				a := &r.Accounts[0]
+				a.Plan = "ultra"
+				switch scenario {
+				case "older Worker":
+					a.Plan = "max"
+				case "ambient account":
+					a.Source = "native-account"
+				case "missing native identity":
+					a.NativeLabel = ""
+				case "new account":
+					a.ID = ops.UsageID("new account")
+				case "different session login":
+					r.Sessions[0].AccountID = ops.UsageID("another login")
+				case "ended session":
+					r.Sessions = nil
+				case "custom session":
+					r.Sessions[0].CustomEndpoint = true
+				case "stale proof":
+					a.ObservedAt = at.Add(-time.Minute).UnixMilli()
+				}
+			})
+			if scenario == "downgraded Worker" {
+				saveClaudeDiscovery(t, s, f, at.Add(2*time.Minute), nil)
+			}
+			if scenario == "withdrawn from inventory" {
+				saveClaudeDiscovery(t, s, f, at.Add(2*time.Minute), func(r *ops.UsageReport) { r.Accounts = nil })
+			}
+			checkAt := at.Add(5 * time.Minute)
+			if scenario == "expired proof" {
+				checkAt = at.Add(ops.UsageMeterMaxAge + 2*time.Minute)
+			}
+			got, err := s.ClaimUsagePollFor(ctx, f.workerID, f.owner, checkAt, true)
+			if err != nil || got.ID != "" {
+				t.Fatalf("accelerated ineligible lease: %+v, %v", got, err)
+			}
+			if scenario == "passive preference" || scenario == "preferred other Worker" {
+				view, err := s.ReadUsage(ctx, workers, f.owner, ops.UsageListArgs{Section: "accounts"}, checkAt)
+				if err != nil || len(view.Accounts) != 1 || view.Accounts[0].Collector == nil {
+					t.Fatalf("read preferred source: %v", err)
+				}
+				c := view.Accounts[0].Collector
+				if scenario == "passive preference" && (c.PreferredWorker != f.workerID || c.PreferredSession != f.args().SessionID) ||
+					scenario == "preferred other Worker" && (c.PreferredWorker != other.workerID || c.PreferredSession != "") {
+					t.Fatal("Ultra discovery replaced the selected source")
+				}
+			}
+		})
+	}
+}

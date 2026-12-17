@@ -71,9 +71,10 @@ func TestUsageMonitorOwnerControlsAndSignInAlert(t *testing.T) {
 	if got := strings.Count(body, "Start monitoring"); got != 3 {
 		t.Errorf("mark buttons = %d, want one each for the current subscription, key and legacy sessions", got)
 	}
-	if got := strings.Count(body, "Stop monitoring"); got != 2 {
-		t.Errorf("stop buttons = %d, want one each for the ended and saved sessions", got)
+	if got := strings.Count(body, `data-control="stop-monitor"`); got != 2 {
+		t.Errorf("withdrawal buttons = %d, want one each for the ended and saved sessions", got)
 	}
+	mustHave(t, body, "Stop monitoring", `data-control="stop-monitor">Remove`)
 	if strings.Contains(body, `name="monitor_session" value="`+foreign.ID) {
 		t.Error("administrator can mark another user's session")
 	}
@@ -190,5 +191,171 @@ func TestUsageMonitorRetiredSelectionDoesNotAskForSignIn(t *testing.T) {
 		if len(v.SavedMonitors) != 1 || len(v.MonitorAlerts) != 0 || v.SavedMonitors[0].StatusLabel() == "Sign in again" {
 			t.Fatalf("retired %s selection prompted for credentials", status)
 		}
+		if status == "paused" && (v.SavedMonitors[0].StatusHint() != "Select again" || !strings.Contains(v.SavedMonitors[0].StatusHelp(), "Remove this saved monitor")) {
+			t.Fatal("paused monitor did not explain how to choose the session again")
+		}
+	}
+}
+
+func TestUsageMonitorResumeCurrentSelection(t *testing.T) {
+	worker := ops.WorkerInfo{ID: onbWorkerID, Name: "Workstation", OwnerID: onbUserID, Online: true,
+		Ops: []string{ops.OpWorkerUsage}, Features: []string{proto.FeatureUsageMonitorV1}}
+	current := ops.UsageSessionRow{WorkerID: worker.ID, NativeLabel: "subscription@example.test", UsageSession: ops.UsageSession{
+		ID: ops.UsageID("session", "resume"), Name: "Research", Harness: "claude", Provider: "Anthropic", AuthMode: "subscription",
+		AccountID: ops.UsageID("account", "resume"), MonitorBinding: ops.UsageID("binding", "current"),
+	}}
+	saved := ops.UsageMonitor{WorkerID: worker.ID, SessionID: current.ID, Name: current.Name,
+		Harness: current.Harness, Provider: current.Provider, AuthMode: current.AuthMode, AccountID: current.AccountID,
+		Binding: ops.UsageID("binding", "saved"), NativeLabel: current.NativeLabel, Revision: onbInviteID, Status: "reselect"}
+	fixture := func(t *testing.T, w ops.WorkerInfo, row ops.UsageSessionRow, monitor ops.UsageMonitor) (*Server, *fakeOps) {
+		t.Helper()
+		f := usagePageFixtures().reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{w}}).
+			on(ops.OpUsageList, func(args map[string]any) (any, error) {
+				rows := ops.UsageListResult{}
+				if args["section"] == "sessions" {
+					rows.Sessions, rows.Monitors = []ops.UsageSessionRow{row}, []ops.UsageMonitor{monitor}
+				}
+				return rows, nil
+			})
+		connect(t, f)
+		return onbUser(t), f
+	}
+	const resume = `data-control="resume-monitor"`
+	const path = "/usage?view=monitors"
+	t.Run("explicit_resume_and_conflict", func(t *testing.T) {
+		srv, f := fixture(t, worker, current, saved)
+		f.on(ops.OpUsageMonitorSet, func(args map[string]any) (any, error) {
+			if args["revision"] != saved.Revision || args["binding"] != current.MonitorBinding {
+				return nil, &OpError{Status: http.StatusConflict, Message: "The monitor changed. Reload Subscription monitors."}
+			}
+			return ops.UsageMonitorSetResult{Enabled: true}, nil
+		})
+		page := onbGet(t, srv, path)
+		if page.Code != http.StatusOK {
+			t.Fatalf("monitors page returned %d", page.Code)
+		}
+		body := page.Body.String()
+		mustHave(t, body, resume, "Resume monitoring", `data-control="stop-monitor">Remove`, "Account verified", "Monitoring stopped", current.NativeLabel, "Automatic updates stay off.")
+		mustNotHave(t, body, "Login changed", `hx-confirm`)
+		_, action, ok := strings.Cut(body, `name="monitor_action" value="resume"`)
+		if !ok {
+			t.Fatal("resume button has no explicit form")
+		}
+		formHTML, _, _ := strings.Cut(action, "</form>")
+		mustHave(t, formHTML, `name="monitor_worker" value="`+worker.ID+`"`, `name="monitor_session" value="`+current.ID+`"`,
+			`name="monitor_revision" value="`+saved.Revision+`"`, `name="monitor_account" value="`+current.AccountID+`"`,
+			`name="monitor_binding" value="`+current.MonitorBinding+`"`, resume)
+		mustNotHave(t, formHTML, saved.Binding, `name="monitor_auto_update"`, `type="checkbox"`)
+
+		form := url.Values{"for_user": {onbUserID}, "view": {"monitors"}, "monitor_action": {"resume"},
+			"monitor_worker": {worker.ID}, "monitor_session": {current.ID}, "monitor_revision": {saved.Revision},
+			"monitor_account": {current.AccountID}, "monitor_binding": {current.MonitorBinding}}
+		res := onbPost(t, srv, "/usage/monitor", form)
+		mustHave(t, res.Body.String(), "Monitoring resumed. Automatic updates are off.")
+		if res.Header().Get("HX-Trigger") != "usage-monitor-changed" {
+			t.Fatal("successful resume did not request readback")
+		}
+		want := map[string]any{"worker_id": worker.ID, "session_id": current.ID, "enabled": true, "revision": saved.Revision,
+			"account_id": current.AccountID, "binding": current.MonitorBinding}
+		if calls := f.called(ops.OpUsageMonitorSet); len(calls) != 1 || !reflect.DeepEqual(calls[0].Args, want) {
+			t.Fatalf("resume changed the selected request: %+v", calls)
+		}
+		for key, stale := range map[string]string{"monitor_revision": onbWorker2ID, "monitor_binding": saved.Binding} {
+			valid := form.Get(key)
+			form.Set(key, stale)
+			res = onbPost(t, srv, "/usage/monitor", form)
+			mustHave(t, res.Body.String(), `role="alert"`, "The monitor changed. Reload Subscription monitors.")
+			mustNotHave(t, res.Body.String(), "Monitoring resumed")
+			if res.Header().Get("HX-Trigger") != "" || res.Header().Get("HX-Redirect") != "" {
+				t.Fatal("a stale form was treated as successful")
+			}
+			form.Set(key, valid)
+		}
+		for _, key := range []string{"monitor_revision", "monitor_account", "monitor_binding"} {
+			valid := form.Get(key)
+			form.Del(key)
+			res = onbPost(t, srv, "/usage/monitor", form)
+			mustHave(t, res.Body.String(), `role="alert"`, "before resuming")
+			if calls := f.called(ops.OpUsageMonitorSet); len(calls) != 3 {
+				t.Fatalf("an incomplete resume reached the selection operation: %d calls", len(calls))
+			}
+			form.Set(key, valid)
+		}
+	})
+
+	t.Run("changed_same_codex_binding", func(t *testing.T) {
+		monitor, row := saved, current
+		monitor.Status, row.MonitorBinding = "changed", saved.Binding
+		monitor.Provider, row.Provider = "OpenAI", "OpenAI"
+		monitor.Harness, row.Harness = "codex", "codex"
+		srv, _ := fixture(t, worker, row, monitor)
+		mustHave(t, onbGet(t, srv, path).Body.String(), resume, "Resume monitoring", `data-control="stop-monitor">Remove`, "Account verified")
+	})
+
+	t.Run("read_only_and_retry_statuses", func(t *testing.T) {
+		for status, explanation := range map[string]string{
+			"not_shared":  "Native quota checks run separately when available.",
+			"unavailable": "The Hub will retry when it can verify the current session.",
+		} {
+			monitor := saved
+			monitor.Status, monitor.NextCheck = status, onbNow.UnixMilli()
+			srv, _ := fixture(t, worker, current, monitor)
+			body := onbGet(t, srv, path).Body.String()
+			mustHave(t, body, explanation)
+			mustNotHave(t, body, resume, "Login changed")
+		}
+	})
+
+	for _, tc := range []struct {
+		name   string
+		change func(*ops.WorkerInfo, *ops.UsageSessionRow, *ops.UsageMonitor)
+	}{
+		{"offline", func(w *ops.WorkerInfo, _ *ops.UsageSessionRow, _ *ops.UsageMonitor) { w.Online = false }},
+		{"pending", func(w *ops.WorkerInfo, _ *ops.UsageSessionRow, _ *ops.UsageMonitor) { w.Pending = true }},
+		{"foreign", func(w *ops.WorkerInfo, _ *ops.UsageSessionRow, _ *ops.UsageMonitor) { w.OwnerID = otherUserID }},
+		{"missing-operation", func(w *ops.WorkerInfo, _ *ops.UsageSessionRow, _ *ops.UsageMonitor) { w.Ops = nil }},
+		{"missing-feature", func(w *ops.WorkerInfo, _ *ops.UsageSessionRow, _ *ops.UsageMonitor) { w.Features = nil }},
+		{"different-session", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) {
+			r.ID = ops.UsageID("different-session")
+		}},
+		{"different-name", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) { r.Name = "Different session" }},
+		{"different-harness", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) { r.Harness = "codex" }},
+		{"different-provider", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) { r.Provider = "OpenAI" }},
+		{"different-account", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) {
+			r.AccountID = ops.UsageID("different-account")
+		}},
+		{"missing-account", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) { r.AccountID = "" }},
+		{"missing-binding", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) { r.MonitorBinding = "" }},
+		{"missing-verified-label", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, m *ops.UsageMonitor) {
+			r.NativeLabel, m.NativeLabel = "", "historical@example.test"
+		}},
+		{"api", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) { r.AuthMode = "api" }},
+		{"custom-endpoint", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) { r.CustomEndpoint = true }},
+		{"stopped-session", func(_ *ops.WorkerInfo, r *ops.UsageSessionRow, _ *ops.UsageMonitor) {
+			r.StoppedAt = new(onbNow.UnixMilli())
+		}},
+		{"missing-saved-evidence", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) { m.Binding = "" }},
+		{"missing-saved-native-label", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) {
+			m.NativeLabel = ""
+		}},
+		{"ended-monitor", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) { m.Status = "ended" }},
+		{"restored-monitor", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) { m.Status = "paused" }},
+		{"prompt-hold", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) { m.Status = "uncertain" }},
+		{"awaiting-retry", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) { m.Status = "unavailable" }},
+		{"active-monitor", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) { m.NextCheck = onbNow.UnixMilli() }},
+		{"prior-maintenance-enabled", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) { m.AutoUpdate = true }},
+		{"login-warning", func(_ *ops.WorkerInfo, _ *ops.UsageSessionRow, m *ops.UsageMonitor) { m.LoginRequired = true }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w, row, monitor := worker, current, saved
+			tc.change(&w, &row, &monitor)
+			srv, _ := fixture(t, w, row, monitor)
+			res := onbGet(t, srv, path)
+			if res.Code != http.StatusOK {
+				t.Fatalf("monitors page returned %d", res.Code)
+			}
+			mustNotHave(t, res.Body.String(), resume, `name="monitor_action" value="resume"`)
+			mustHave(t, res.Body.String(), `data-control="stop-monitor"`)
+		})
 	}
 }

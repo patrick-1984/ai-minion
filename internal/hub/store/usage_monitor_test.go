@@ -771,6 +771,143 @@ func TestUsageMonitorChangedProfileRequiresNewDesignation(t *testing.T) {
 	}
 }
 
+// Report another observation of the same live terminal session, without a new
+// quota measurement that could independently prevent a prompt.
+func saveMonitorIdentityObservation(t *testing.T, s *Store, f monitorFixture, at time.Time, change func(*ops.UsageSession)) {
+	t.Helper()
+	report := f.newer(at)
+	report.Accounts = nil
+	if change != nil {
+		change(&report.Sessions[0])
+	}
+	if err := s.SaveUsage(t.Context(), f.workerID, f.owner, report, at); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func clearMonitorObservedIdentity(row *ops.UsageSession) {
+	row.Harness, row.Provider, row.AccountID, row.MonitorBinding = "", "", "", ""
+	row.AuthMode = "unknown"
+}
+
+func TestUsageMonitorDefersMissingHarness(t *testing.T) {
+	for _, when := range []string{"before-claim", "before-prompt-reservation"} {
+		t.Run(when, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			f := seedMonitor(t, s, "monitor-transient-harness", 1, now)
+			markMonitor(t, s, f, now)
+			selected := getMonitor(t, s, f)
+			at := now.Add(time.Second)
+			var verified MonitorJob
+			if when == "before-prompt-reservation" {
+				verified = claimMonitor(t, s, now)
+			}
+			saveMonitorIdentityObservation(t, s, f, at, clearMonitorObservedIdentity)
+			if when == "before-claim" {
+				if got, err := s.ClaimUsageMonitor(ctx, at); err != nil || got.SessionID != selected.SessionID || got.AttemptID != "" {
+					t.Fatalf("unknown harness opened an inspection attempt: status=%q err=%v", got.Status, err)
+				}
+			} else if reserved, err := s.ReserveUsagePrompt(ctx, verified, at); err != nil || reserved {
+				t.Fatalf("previous verification authorized a prompt after identity became unknown: reserved=%t err=%v", reserved, err)
+			}
+			deferred := getMonitor(t, s, f)
+			if deferred.Status != "unavailable" || deferred.NextCheck <= at.UnixMilli() {
+				t.Fatalf("unknown harness must defer without retiring: status=%q next_check=%d", deferred.Status, deferred.NextCheck)
+			}
+			if deferred.Revision != selected.Revision || deferred.AccountID != selected.AccountID ||
+				deferred.Binding != selected.Binding || deferred.Harness != selected.Harness || deferred.LastPrompt != 0 {
+				t.Fatal("deferral changed the saved selection or recorded a prompt")
+			}
+
+			// Restoring the same attested terminal does not authorize input
+			// until the next attempt also receives current Worker verification.
+			restored := at.Add(time.Second)
+			saveMonitorIdentityObservation(t, s, f, restored, nil)
+			due := time.UnixMilli(deferred.NextCheck)
+			job, err := s.ClaimUsageMonitor(ctx, due)
+			if err != nil || job.AttemptID == "" || job.AccountVerified ||
+				job.Revision != selected.Revision || job.AccountID != selected.AccountID || job.Binding != selected.Binding {
+				t.Fatalf("matching session did not resume with fresh verification required: status=%q err=%v", job.Status, err)
+			}
+			if reserved, err := s.ReserveUsagePrompt(ctx, job, due); err != nil || reserved {
+				t.Fatalf("the restored report alone authorized a prompt: reserved=%t err=%v", reserved, err)
+			}
+			due = time.UnixMilli(getMonitor(t, s, f).NextCheck)
+			verified = claimMonitor(t, s, due)
+			if reserved, err := s.ReserveUsagePrompt(ctx, verified, due); err != nil || !reserved {
+				t.Fatalf("the same selection could not resume after exact verification: reserved=%t err=%v", reserved, err)
+			}
+		})
+	}
+}
+
+func TestUsageMonitorStillRetiresConfirmedReplacement(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change func(*ops.UsageSession)
+	}{
+		{"harness", func(row *ops.UsageSession) { row.Harness = "codex" }},
+		{"provider", func(row *ops.UsageSession) { row.Provider = "OpenAI" }},
+		{"profile-or-process-binding", func(row *ops.UsageSession) { row.MonitorBinding = ops.UsageID("new-process") }},
+		{"account", func(row *ops.UsageSession) { row.AccountID = ops.UsageID("another-account") }},
+		{"missing-harness-with-confirmed-account-change", func(row *ops.UsageSession) {
+			row.Harness = ""
+			row.AccountID = ops.UsageID("another-account")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			f := seedMonitor(t, s, "monitor-identity-replacement", 1, now)
+			markMonitor(t, s, f, now)
+			at := now.Add(time.Second)
+			saveMonitorIdentityObservation(t, s, f, at, tc.change)
+			got, err := s.ClaimUsageMonitor(ctx, at)
+			if err != nil || got.Status != "reselect" || got.AttemptID != "" {
+				t.Fatalf("confirmed replacement did not retire the old selection: status=%q err=%v", got.Status, err)
+			}
+			saved := getMonitor(t, s, f)
+			if saved.NextCheck != 0 || saved.AccountID != f.session.AccountID || saved.Binding != f.session.MonitorBinding || saved.LastPrompt != 0 {
+				t.Fatal("confirmed replacement changed authorization or remained scheduled")
+			}
+		})
+	}
+}
+
+func TestUsageMaintenancePreservesOptInWhenHarnessIsMissing(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	f := enableMaintenance(t, s, now)
+	selected := getMonitor(t, s, f)
+	at := now.Add(time.Second)
+	saveMonitorIdentityObservation(t, s, f, at, clearMonitorObservedIdentity)
+	if got, err := s.ClaimUsageMaintenance(ctx, at); err != nil || got.AttemptID != "" {
+		t.Fatalf("unknown harness authorized maintenance: status=%q err=%v", got.UpdateStatus, err)
+	}
+	if got, err := s.ClaimUsageMonitor(ctx, at); err != nil || got.AttemptID != "" {
+		t.Fatalf("unknown harness opened an inspection attempt: status=%q err=%v", got.Status, err)
+	}
+	deferred := getMonitor(t, s, f)
+	if !deferred.AutoUpdate || deferred.Revision != selected.Revision ||
+		deferred.Status != "unavailable" || deferred.UpdateStatus != "unavailable" || deferred.NextCheck <= at.UnixMilli() {
+		t.Fatalf("unknown harness must preserve both authorizations for later checks: monitor=%q maintenance=%q opted_in=%t next_check=%d",
+			deferred.Status, deferred.UpdateStatus, deferred.AutoUpdate, deferred.NextCheck)
+	}
+	saveMonitorIdentityObservation(t, s, f, at.Add(time.Second), nil)
+	due := at.Add(usageMonitorInterval)
+	job := claimMaintenance(t, s, due)
+	if job.Revision != selected.Revision || job.AccountID != selected.AccountID || job.Binding != selected.Binding {
+		t.Fatal("maintenance did not resume for the same verified selection")
+	}
+	if ok, err := s.DispatchMaintenance(ctx, job, due); err != nil || !ok {
+		t.Fatalf("the restored selection could not resume maintenance: admitted=%t err=%v", ok, err)
+	}
+}
+
 func TestUsageMonitorRearmPreservesAccountCooldown(t *testing.T) {
 	s := openTest(t)
 	ctx := t.Context()
@@ -883,5 +1020,120 @@ func TestUsageMonitorLegacyRedrawCannotAuthorizeInput(t *testing.T) {
 	}
 	if m := getMonitor(t, s, f); m.Status != "uncertain" {
 		t.Fatalf("expected hold, got %q", m.Status)
+	}
+}
+
+// Resume must not turn a transient gap into a second permission grant.
+// An owner can explicitly bind the current process of the same account
+// while preserving the original cooldown and every uncertain prompt hold.
+func TestUsageMonitorResumeFencesSelection(t *testing.T) {
+	for _, scenario := range []string{"same binding", "new process", "other account", "other provider", "unverified", "stale binding", "stale revision", "signed out", "restore", "ended", "still active"} {
+		t.Run(scenario, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			f := enableMaintenance(t, s, now)
+			a := f.args()
+			old := getMonitor(t, s, f)
+			a.Revision = old.Revision
+			at := now.Add(time.Second)
+			current := f.newer(at)
+			current.Accounts[0].Source = "claude-account"
+			current.Accounts[0].SourceSessionID = ""
+			current.Accounts[0].NativeLabel = "account@example.invalid"
+			current.Accounts[0].Label = current.Accounts[0].NativeLabel
+			current.Accounts[0].ObservedAt = at.UnixMilli()
+			current.Accounts[0].Windows = nil
+			if scenario != "same binding" && scenario != "still active" && scenario != "restore" {
+				a.Binding = ops.UsageID("new-process")
+				current.Sessions[0].MonitorBinding = a.Binding
+			}
+			switch scenario {
+			case "other account":
+				a.AccountID = ops.UsageID("replacement")
+				current.Sessions[0].AccountID = a.AccountID
+				current.Accounts[0].ID = a.AccountID
+			case "other provider":
+				current.Sessions[0].Provider = "OpenAI"
+			case "unverified":
+				current.Sessions[0].AccountID = ""
+			case "stale binding":
+				a.Binding = ops.UsageID("stale")
+			case "stale revision":
+				a.Revision = NewID()
+			case "ended":
+				current.Sessions = nil
+			}
+			if err := s.SaveUsage(ctx, f.workerID, f.owner, current, at); err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "restore" {
+				if err := suspendRestoredUsageMonitors(ctx, s.db); err != nil {
+					t.Fatal(err)
+				}
+			} else if scenario != "still active" {
+				if scenario == "same binding" {
+					job := claimMonitor(t, s, at)
+					if err := s.FinishUsageMonitor(ctx, job, "changed", at); err != nil {
+						t.Fatal(err)
+					}
+				} else if _, err := s.ClaimUsageMonitor(ctx, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "signed out" {
+				if _, err := s.db.ExecContext(ctx, "UPDATE usage_monitors SET login_required=1 WHERE session_id=?", a.SessionID); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := s.db.ExecContext(ctx, `INSERT INTO usage_monitor_prompts(account_id,owner_id,session_id,attempt_id,reserved_at,held) VALUES(?,?,?,?,?,1)`, old.AccountID, f.owner, a.SessionID, NewID(), now.UnixMilli()); err != nil {
+				t.Fatal(err)
+			}
+			prior := getMonitor(t, s, f)
+			if err := s.SetUsageMonitor(ctx, "another", a, at); err == nil {
+				t.Fatal("another user resumed monitoring")
+			}
+			if scenario != "new process" && scenario != "same binding" {
+				if err := s.SetUsageMonitor(ctx, f.owner, a, at); err == nil {
+					t.Fatal("unverified reactivation")
+				}
+				if got := getMonitor(t, s, f); got != prior {
+					t.Fatal("refusal changed the saved selection")
+				}
+				return
+			}
+			if prior.NextCheck != 0 || prior.AutoUpdate || prior.NativeLabel == "" {
+				t.Fatal("test needs a stopped known account")
+			}
+			auditFailed := errors.New("audit unavailable")
+			if err := s.SetUsageMonitor(ctx, f.owner, a, at, func(Execer) error { return auditFailed }); !errors.Is(err, auditFailed) {
+				t.Fatalf("expected transactional audit failure: %v", err)
+			}
+			if got := getMonitor(t, s, f); got != prior {
+				t.Fatal("failed audit changed monitor")
+			}
+			writes := 0
+			if err := s.SetUsageMonitor(ctx, f.owner, a, at, func(Execer) error { writes++; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			got := getMonitor(t, s, f)
+			if writes != 1 || got.Status != "pending" || got.Revision == old.Revision || got.AccountID != old.AccountID || got.Binding != a.Binding || got.AutoUpdate || got.NextCheck != at.UnixMilli() {
+				t.Fatal("explicit reactivation did not select the current matching process")
+			}
+			if err := s.SetUsageMonitor(ctx, f.owner, a, at); !errors.Is(err, ErrMonitorConflict) {
+				t.Fatalf("old revision reused: %v", err)
+			}
+			var held bool
+			var stamp int64
+			if err := s.db.QueryRowContext(ctx, "SELECT held,reserved_at FROM usage_monitor_prompts WHERE account_id=?", got.AccountID).Scan(&held, &stamp); err != nil || !held || stamp != now.UnixMilli() {
+				t.Fatalf("a resume released a pending prompt hold: %v", err)
+			}
+			if j, err := s.ClaimUsageMaintenance(ctx, at); err != nil || j.AttemptID != "" {
+				t.Fatal("maintenance restarted without opt-in")
+			}
+			if j := claimMonitor(t, s, at); j.Binding != a.Binding || j.Revision != got.Revision {
+				t.Fatal("old binding survived resume")
+			}
+		})
 	}
 }

@@ -50,6 +50,14 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 		if a.Enabled {
 			action = "usage_monitor.enable"
 		}
+		if a.Enabled && a.AutoUpdate == nil && a.Revision != "" {
+			on, ok := s.online(a.WorkerID)
+			if !ok || on.Pending || on.OwnerID != owner || on.WorkerID != a.WorkerID ||
+				!on.HasFeature(proto.FeatureUsageMonitorV1) || !on.Announces(ops.OpWorkerUsage) {
+				return ops.UsageMonitorSetResult{}, api.NewError(proto.CodeConflict, "the current session cannot be verified on this Worker")
+			}
+			action = "usage_monitor.resume"
+		}
 		if a.AutoUpdate != nil {
 			action = "usage_monitor.updates_off"
 			if *a.AutoUpdate {

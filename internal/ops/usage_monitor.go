@@ -78,7 +78,12 @@ func (a UsageMonitorSetArgs) Validate() error {
 		}
 		return nil
 	}
-	if a.Enabled && a.Revision != "" || !a.Enabled && !ValidUUIDv7(a.Revision) {
+	// Only the Hub's private selection operation accepts an explicit
+	// resume. A missing revision is still an ordinary new designation.
+	if a.Enabled && a.Revision != "" && (!ValidUUIDv7(a.Revision) || a.AccountID == "" || a.Binding == "") {
+		return invalid("revision", "resuming requires a current monitor, subscription and session")
+	}
+	if !a.Enabled && !ValidUUIDv7(a.Revision) {
 		return invalid("revision", "use the current monitor revision to stop monitoring")
 	}
 	return nil
