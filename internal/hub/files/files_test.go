@@ -471,3 +471,53 @@ func TestPushIntoMinionFilesIsDecidedOnTheWorker(t *testing.T) {
 		t.Errorf("no session and no area: %v", err)
 	}
 }
+
+// A receiver can publish the file before the relay loses its receipt.
+// Preserve that uncertainty: a failed-not-sent record could prompt a retry.
+func TestPushUnreadableReceiptAfterPublicationGate(t *testing.T) {
+	for name, receipt := range map[string]string{
+		"truncated": `{"outcome":`,
+		"invalid":   `{"outcome":"invented"}`,
+		"too-large": strings.Repeat("x", proto.MaxFileControlResult+1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			gated := make(chan bool, 1)
+			hs := newHarness(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				body, err := io.ReadAll(r.Body)
+				gated <- err == nil && bytes.Equal(body, content) && r.Trailer.Get(proto.HeaderContentDigest) == digestField
+				w.Header().Set("Content-Type", proto.ContentTypeReceipt)
+				w.WriteHeader(http.StatusCreated)
+				_, _ = io.WriteString(w, receipt)
+			}), nil)
+			adm, _ := hs.admit(ops.OpFilePush, ops.FilePushArgs{Path: "a.txt", As: "in/a.txt", Kind: ops.FileKindFile, Size: int64(len(content))}, fileAnswer())
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodPut, hs.srv.URL+adm.LegPath, io.NopCloser(bytes.NewReader(content)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.ContentLength = -1
+			req.Trailer = http.Header{proto.HeaderContentDigest: {digestField}}
+			req.Header.Set(proto.HeaderLegToken, adm.LegToken)
+			resp, err := http.DefaultClient.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			select {
+			case ok := <-gated:
+				if !ok {
+					t.Fatal("target did not receive the verified body and commit trailer")
+				}
+			default:
+				t.Fatal("target was never reached")
+			}
+			if resp.StatusCode != proto.HTTPStatus(proto.CodeInternal) {
+				t.Fatalf("caller got HTTP %d", resp.StatusCode)
+			}
+			row := waitState(t, hs.st, adm.TransferID, ops.FileStateUnknown)
+			if row.Reason != string(proto.CodeInternal) {
+				t.Fatalf("reason %q", row.Reason)
+			}
+		})
+	}
+}

@@ -1,0 +1,19 @@
+schema: spec-driven
+context: |
+  Minion connects a multi-user Hub to native, Android and thin Workers. One operation catalog drives several user interfaces.
+  Start in openspec/README.md. Query a registration or file and read the matching requirements before editing.
+  Respect the architecture spine and repository instructions. Keep unapproved proposals separate from the current contract.
+rules:
+  proposal:
+    - Capture the exact Git base, caller objective, counterexample, current capabilities, affected clients and non-goals.
+    - Record who owns decisions about scope, defaults, access, disclosure, compatibility and recovery.
+  design:
+    - Trace one concrete identity through entry, checks, durable state, acknowledgement, replay and downstream observation.
+    - Explain how existing peers and stored data behave before, during and after deployment.
+  specs:
+    - Give observable success and refusal scenarios and explicit handling for interrupted or delayed work.
+    - Keep the existing transition IDs for unchanged cases. Include every retained scenario when replacing a requirement.
+    - Follow the transition format in openspec/context/workflow.md and cite executable tests or concrete manual checks.
+  tasks:
+    - Verify the behavior independently of the initiating response, including a controlled wrong result and a recovery path.
+    - Reconcile the affected registrations and file owners. Validate the candidate and rehearse the archive in isolation.

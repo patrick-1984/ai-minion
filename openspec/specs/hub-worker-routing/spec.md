@@ -1,0 +1,199 @@
+# Hub Worker Routing Specification
+
+## Purpose
+
+The Hub resolves authorized Worker and session targets, applies live authority and capability checks when opening a lane, and preserves the operation outcome across protocol and application boundaries.
+
+## Requirements
+
+### Requirement: Resolve and authorize a concrete live target
+
+The Hub SHALL resolve visible target forms to a concrete Worker and session and use current ownership, caller scope, sharing and capability. It SHALL derive the routed origin from the authenticated principal. It SHALL refuse an unauthorized or ambiguous route before issuing an operation request.
+
+#### Scenario: Resolve the target through the current directory
+
+- **WHEN** a client looks up a visible Worker and session using a supported target form
+- **THEN** the Hub resolves the qualified target under the caller’s scope
+
+[Source](../../../internal/hub/workers/route.go) · [TestResolveTargetTable](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.resolve","from":"hub.online","to":"hub-worker-routing.target-known","actor":"client","event":"resolve","outcome":"resolved","requires":["resolved","ambiguous"],"expect":{"resolvedInScope":true},"source":["code:internal/hub/workers/route.go"],"paths":["internal/hub/server/mod_route.go"],"test":"internal/hub/workers/route_test.go::TestResolveTargetTable","via":["test"],"logs":[],"noLog":"Target lookup uses the directory and does not send an operation."} -->
+
+#### Scenario: Return qualified alternatives for ambiguous names
+
+- **WHEN** a target spelling matches more than one visible Worker
+- **THEN** the Hub returns a conflict with qualified forms the caller can use
+
+[Source](../../../internal/hub/workers/route.go) · [TestResolveConflictNamesTheQualifiedForms](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.ambiguous","from":"hub.online","to":"hub.online","actor":"client","event":"resolve","outcome":"ambiguous","stay":"Retry with one qualified identifier.","expect":{"code":"conflict","qualifiedChoices":true},"source":["code:internal/hub/workers/route.go"],"test":"internal/hub/workers/route_test.go::TestResolveConflictNamesTheQualifiedForms","via":["test"],"logs":[],"noLog":"An ambiguous target is resolved before any operation write or audit."} -->
+
+#### Scenario: Keep unauthorized traffic off the Worker stream
+
+- **WHEN** the authenticated caller lacks the target operation action
+- **THEN** the Hub refuses before opening a stream to the Worker
+
+[Source](../../../internal/hub/workers/route.go) · [TestCallDeniesBeforeAnythingIsOpened](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.denied","from":"hub-worker-routing.target-known","to":"hub-worker-routing.route-refused","actor":"hub","event":"route","outcome":"forbidden","end":true,"expect":{"streamsOpened":0},"source":["code:internal/hub/workers/route.go"],"paths":["internal/hub/authz/decide.go"],"test":"internal/hub/workers/route_test.go::TestCallDeniesBeforeAnythingIsOpened","via":["test"],"logs":[],"noLog":"The router probe stops before opening the Worker lane. REST and call-server denial audit are separate."} -->
+
+#### Scenario: Return worker_offline before a write stream can open
+
+- **WHEN** the resolved Worker is offline when the Hub tries to route the operation
+- **THEN** worker_offline is returned as an error without a write outcome
+
+[Source](../../../internal/hub/workers/route.go) · [TestOfflineWorkerIsWorkerOffline](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.unavailable","from":"hub-worker-routing.target-known","to":"hub-worker-routing.route-refused","actor":"hub","event":"route","outcome":"offline","end":true,"expect":{"code":"worker_offline","hasOutcome":false},"source":["code:internal/hub/workers/route.go"],"paths":["internal/hub/workers/registry.go"],"test":"internal/hub/workers/route_test.go::TestOfflineWorkerIsWorkerOffline","via":["test"],"logs":[],"noLog":"The write has not reached a Worker lane."} -->
+
+#### Scenario: Require an announced operation
+
+- **WHEN** the target Worker did not advertise the requested operation
+- **THEN** the Hub returns unsupported_op before opening a stream
+
+[Source](../../../internal/hub/workers/route.go) · [TestUnannouncedOpIsUnsupportedWithoutOpeningAStream](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.capability","from":"hub-worker-routing.target-known","to":"hub-worker-routing.route-refused","actor":"hub","event":"route","outcome":"unsupported","end":true,"expect":{"code":"unsupported_op","streamsOpened":0},"source":["code:internal/hub/workers/route.go"],"paths":["internal/hub/workers/registry.go"],"test":"internal/hub/workers/route_test.go::TestUnannouncedOpIsUnsupportedWithoutOpeningAStream","via":["test"],"logs":[],"noLog":"The routing capability gate declines the operation before Worker dispatch."} -->
+
+#### Scenario: Carry the exact write ID and effective actions
+
+- **WHEN** a permitted Worker write proceeds on the live route
+- **THEN** the Hub forwards the operation with its original request ID and the effective actions
+
+[Source](../../../internal/hub/workers/route.go) · [TestCallRoutesAWriteWithItsRequestIDAndActions](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.send-write","from":"hub-worker-routing.target-known","to":"hub-worker-routing.request-open","actor":"hub","event":"route","outcome":"opened","requires":["opened","forbidden","offline","unsupported","origin-required"],"expect":{"requestIdPreserved":true,"actionsPresent":true},"source":["code:internal/hub/workers/route.go","op:send_text","frame:op.request","hub:route"],"paths":["internal/hub/workers/registry.go"],"test":"internal/hub/workers/route_test.go::TestCallRoutesAWriteWithItsRequestIDAndActions","via":["test"],"logs":[],"noLog":"This transport probe checks the forwarded envelope. The API owns caller-side mutation auditing."} -->
+
+#### Scenario: Fail closed when provenance cannot be derived
+
+- **WHEN** the authenticated principal lacks a usable kind, source Worker or required identity field
+- **THEN** the Hub sends no request frame
+
+[Source](../../../internal/hub/workers/route.go) · [TestRequestWithoutADerivableOriginIsNotSent](../../../internal/hub/workers/route_origin_test.go)
+
+<!-- transition {"id":"hub-worker-routing.origin-required","from":"hub-worker-routing.target-known","to":"hub-worker-routing.route-refused","actor":"hub","event":"route","outcome":"origin-required","end":true,"expect":{"requestFrames":0},"source":["code:internal/hub/workers/route.go"],"test":"internal/hub/workers/route_origin_test.go::TestRequestWithoutADerivableOriginIsNotSent","via":["test"],"logs":[],"noLog":"The missing authenticated origin prevents dispatch."} -->
+
+#### Scenario: Preserve the authenticated browser origin
+
+- **WHEN** request arguments contain an origin different from the authenticated user session
+- **THEN** the routed origin remains the authenticated user
+
+[Source](../../../internal/hub/workers/route.go) · [TestOriginIsNeverTakenFromTheArguments](../../../internal/hub/workers/route_origin_test.go)
+
+<!-- transition {"id":"hub-worker-routing.origin-from-session","from":"hub-worker-routing.target-known","to":"hub-worker-routing.route-answered","actor":"hub","event":"origin","outcome":"authenticated","end":true,"expect":{"originKind":"user","usesAuthenticatedIdentity":true},"source":["code:internal/hub/workers/route.go"],"test":"internal/hub/workers/route_origin_test.go::TestOriginIsNeverTakenFromTheArguments","via":["test"],"logs":[],"noLog":"The tested call reads the session list and performs no mutation."} -->
+
+### Requirement: Gate operations on the current access map
+
+For a Worker negotiating map enforcement, the Hub SHALL wait for acknowledgement of its current applicable policy snapshot before opening operations. A stale acknowledgement SHALL leave newer withdrawals in effect. The Hub SHALL end a link whose required policy push fails.
+
+#### Scenario: Wait for the negotiated map acknowledgement
+
+- **WHEN** the mapped approved Worker is online but has not acknowledged its required map
+- **THEN** the operation cannot open and the attempted request can return not_ready
+
+[Source](../../../internal/hub/workers/policy_push.go) · [TestMapPushReadiness](../../../internal/hub/workers/policy_push_test.go)
+
+<!-- transition {"id":"hub-worker-routing.await-map","from":"hub.online","to":"hub-worker-routing.waiting-for-map","actor":"hub","event":"map-admission","outcome":"pending","requires":["pending","legacy"],"expect":{"beforeAckCode":"not_ready"},"source":["code:internal/hub/workers/policy_push.go"],"paths":["internal/hub/workers/registry.go"],"test":"internal/hub/workers/policy_push_test.go::TestMapPushReadiness","via":["test"],"logs":[],"noLog":"No Worker operation opens while the negotiated policy is unacknowledged."} -->
+
+#### Scenario: Use the supported unmapped route for a legacy peer
+
+- **WHEN** an approved compatible Worker has no map feature
+- **THEN** the Hub starts operations under the legacy connection enforcement path with no map acknowledgement
+
+[Source](../../../internal/hub/workers/policy_push.go) · [TestMapPushReadiness](../../../internal/hub/workers/policy_push_test.go)
+
+<!-- transition {"id":"hub-worker-routing.legacy-map","from":"hub.online","to":"hub-worker-routing.target-known","actor":"hub","event":"map-admission","outcome":"legacy","expect":{"mapped":false,"operationOpened":true},"source":["code:internal/hub/workers/policy_push.go"],"paths":["internal/hub/workers/registry.go"],"test":"internal/hub/workers/policy_push_test.go::TestMapPushReadiness","via":["test"],"logs":[],"noLog":"This read-routing probe uses a legacy connection and performs no grant mutation."} -->
+
+#### Scenario: Send a newer map when an opening grant has been withdrawn
+
+- **WHEN** a grant is withdrawn while the first map is in flight and the Worker acknowledges that older serial
+- **THEN** the Hub sends a later map without the grant and keeps the requested operation blocked
+
+[Source](../../../internal/hub/workers/policy_push.go) · [TestMapPushWithdrawnGrantNotInOpeningMap](../../../internal/hub/workers/policy_push_test.go)
+
+<!-- transition {"id":"hub-worker-routing.older-ack","from":"hub-worker-routing.waiting-for-map","to":"hub-worker-routing.waiting-for-map","actor":"worker","event":"ack-map","outcome":"stale","stay":"Await acknowledgement of the new map.","requires":["stale","current"],"expect":{"serialIncreased":true,"grantPresent":false,"openedBeforeCurrentAck":false},"source":["code:internal/hub/workers/policy_push.go"],"paths":["internal/hub/workers/registry.go"],"test":"internal/hub/workers/policy_push_test.go::TestMapPushWithdrawnGrantNotInOpeningMap","via":["test"],"logs":[],"noLog":"The revoke transaction owns its audit. Policy acknowledgement does not change the grant."} -->
+
+#### Scenario: Open routing when the current map is acknowledged
+
+- **WHEN** the mapped Worker confirms the active serial
+- **THEN** the registry permits opening a supported operation
+
+[Source](../../../internal/hub/workers/policy_push.go) · [TestMapPushReadiness](../../../internal/hub/workers/policy_push_test.go)
+
+<!-- transition {"id":"hub-worker-routing.current-ack","from":"hub-worker-routing.waiting-for-map","to":"hub-worker-routing.target-known","actor":"worker","event":"ack-map","outcome":"current","expect":{"openedAfterAck":true},"source":["code:internal/hub/workers/policy_push.go","frame:policy.ack","migration:hub/0058_worker_policy_delivery"],"paths":["internal/hub/workers/registry.go"],"test":"internal/hub/workers/policy_push_test.go::TestMapPushReadiness","via":["test"],"logs":[],"noLog":"The acknowledgement changes the routing gate and creates no grant."} -->
+
+#### Scenario: Close after an unsuccessful required map push
+
+- **WHEN** policy-map delivery to the Worker fails
+- **THEN** the Hub closes the affected link and a later authenticated reconnect can receive current policy
+
+[Source](../../../internal/hub/workers/policy_push.go) · [TestMapPushFailedPushCloses](../../../internal/hub/workers/policy_push_test.go)
+
+<!-- transition {"id":"hub-worker-routing.delivery-error","from":"hub-worker-routing.waiting-for-map","to":"hub.approved","actor":"hub","event":"push-map","outcome":"link-closed","expect":{"linkClosed":true},"source":["code:internal/hub/workers/policy_push.go"],"paths":["internal/hub/workers/registry.go"],"test":"internal/hub/workers/policy_push_test.go::TestMapPushFailedPushCloses","via":["test"],"logs":[],"noLog":"The probe ends the link before an operation can run."} -->
+
+#### Scenario: Recheck a policy mark encountered inside the final lookup
+
+- **WHEN** policy changes while the router performs the final current-owner lookup
+- **THEN** the Hub prevents the operation from reaching the Worker until its current policy is usable
+
+[Source](../../../internal/hub/workers/route.go) · [TestMarkDuringFinalLookupBlocksDispatch](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.final-mark","from":"hub-worker-routing.target-known","to":"hub-worker-routing.waiting-for-map","actor":"hub","event":"final-check","outcome":"policy-stale","expect":{"forwardedBeforeNewMap":false},"source":["code:internal/hub/workers/route.go"],"paths":["internal/hub/workers/policy_push.go","internal/hub/workers/registry.go"],"test":"internal/hub/workers/route_test.go::TestMarkDuringFinalLookupBlocksDispatch","via":["test"],"logs":[],"noLog":"The final gate refuses an operation before forwarding its request."} -->
+
+### Requirement: Preserve Worker proof and outcome semantics
+
+A Worker-originated operation that can reach a Worker SHALL present the required proof form before relay. The Hub SHALL preserve signed caller arguments and route its own policy-owned fields separately. The receiving Worker verifies the signature and local policy. A lost write result SHALL remain unknown without an automatic retry.
+
+#### Scenario: Relay the Worker proof with its signed call arguments
+
+- **WHEN** a Worker-origin call arrives with the required signed envelope
+- **THEN** the target receives the caller proof and the unchanged signed argument bytes
+
+[Source](../../../internal/hub/workers/call_sign.go) · [TestCallRelayOutsideSignerBytes](../../../internal/hub/workers/call_sign_test.go)
+
+<!-- transition {"id":"hub-worker-routing.signed-relay","from":"hub-worker-routing.target-known","to":"hub-worker-routing.request-open","actor":"worker","event":"relay-call","outcome":"accepted","requires":["accepted","proof-required"],"expect":{"signedBytesPreserved":true,"proofPresent":true},"source":["code:internal/hub/workers/call_sign.go"],"paths":["internal/hub/workers/route.go"],"test":"internal/hub/workers/call_sign_test.go::TestCallRelayOutsideSignerBytes","via":["test"],"logs":[],"noLog":"The probe checks routing envelope integrity. Mutation audit lives at the operation boundary."} -->
+
+#### Scenario: Refuse an unsigned Worker-origin operation before delivery
+
+- **WHEN** a Worker without a usable proof calls an operation that can reach a Worker
+- **THEN** the Hub returns caller_proof_required before the target handles it
+
+[Source](../../../internal/hub/workers/call_sign.go) · [TestCompatE5Step2](../../../test/e2e/compat_e5_unix_test.go)
+
+<!-- transition {"id":"hub-worker-routing.proof-required","from":"hub-worker-routing.target-known","to":"hub-worker-routing.route-refused","actor":"worker","event":"relay-call","outcome":"proof-required","end":true,"expect":{"code":"caller_proof_required","targetHandled":false},"source":["code:internal/hub/workers/call_sign.go"],"paths":["internal/hub/workers/callserver.go"],"test":"test/e2e/compat_e5_unix_test.go::TestCompatE5Step2","via":["test"],"logs":[],"noLog":"The cited fixture checks the stated outcome. Delivery to a log sink is unmeasured."} -->
+
+#### Scenario: Preserve a typed Worker result
+
+- **WHEN** the Worker answers the routed operation with a valid result frame
+- **THEN** the Hub decodes the payload to the catalog operation’s result type
+
+[Source](../../../internal/hub/workers/route.go) · [TestCallDecodesTheResultIntoTheOpsResultType](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.reply","from":"hub-worker-routing.request-open","to":"hub-worker-routing.route-answered","actor":"worker","event":"result","outcome":"decoded","end":true,"requires":["decoded","worker-refusal","unknown","read-offline"],"expect":{"typedResult":true},"source":["code:internal/hub/workers/route.go","frame:op.result"],"test":"internal/hub/workers/route_test.go::TestCallDecodesTheResultIntoTheOpsResultType","via":["test"],"logs":[],"noLog":"The cited fixture checks the stated outcome. Delivery to a log sink is unmeasured."} -->
+
+#### Scenario: Preserve a typed refusal from the target
+
+- **WHEN** the Worker returns not_shared, preview_only, target_not_found or forbidden
+- **THEN** the Hub relays the same error code and omits the write result
+
+[Source](../../../internal/hub/workers/route.go) · [TestWorkerErrorFrameIsReturnedAsTheSameCode](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.explicit-refusal","from":"hub-worker-routing.request-open","to":"hub-worker-routing.route-refused","actor":"worker","event":"result","outcome":"worker-refusal","end":true,"expect":{"workerCodePreserved":true,"hasOutcome":false},"source":["code:internal/hub/workers/route.go"],"test":"internal/hub/workers/route_test.go::TestWorkerErrorFrameIsReturnedAsTheSameCode","via":["test"],"logs":[],"noLog":"The router probe sees the typed refusal. Higher-level write handling owns audit."} -->
+
+#### Scenario: Keep a lost write result unknown without repeating the action
+
+- **WHEN** the stream disappears before the final write result
+- **THEN** the caller sees unknown with the no-answer warning, and the router opens the write once
+
+[Source](../../../internal/hub/workers/route.go) · [TestDroppedStreamDuringAWriteIsUnknownAndNeverRetried](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.lost-write","from":"hub-worker-routing.request-open","to":"hub-worker-routing.route-unknown","actor":"worker","event":"result","outcome":"unknown","end":true,"expect":{"outcome":"unknown","forceable":false,"streamsOpened":1},"source":["code:internal/hub/workers/route.go"],"test":"internal/hub/workers/route_test.go::TestDroppedStreamDuringAWriteIsUnknownAndNeverRetried","via":["test"],"logs":[],"noLog":"The router probe returns a typed result. Caller-side dispatch audits any write independently."} -->
+
+#### Scenario: Report lost read as worker_offline
+
+- **WHEN** an open read stream ends before its reply
+- **THEN** the Hub reports worker_offline and ends this attempt
+
+[Source](../../../internal/hub/workers/route.go) · [TestDroppedStreamDuringAReadIsWorkerOffline](../../../internal/hub/workers/route_test.go)
+
+<!-- transition {"id":"hub-worker-routing.lost-read","from":"hub-worker-routing.request-open","to":"hub-worker-routing.route-refused","actor":"worker","event":"result","outcome":"read-offline","end":true,"expect":{"code":"worker_offline","streamsOpened":1},"source":["code:internal/hub/workers/route.go"],"test":"internal/hub/workers/route_test.go::TestDroppedStreamDuringAReadIsWorkerOffline","via":["test"],"logs":[],"noLog":"The cited fixture checks the stated outcome. Delivery to a log sink is unmeasured."} -->

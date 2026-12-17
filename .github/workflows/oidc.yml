@@ -8,6 +8,7 @@ name: oidc
 on:
   pull_request:
     paths:
+      - 'openspec/specs/hub-federation/**'
       - 'internal/hub/auth/oidc/**'
       - 'internal/hub/auth/session/**'
       - 'internal/hub/store/oidc*.go'

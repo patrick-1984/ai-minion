@@ -2,6 +2,12 @@
 
 These rules apply to every agent (Claude Code, Codex and others) that changes this repository. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the build, test and documentation rules; this file adds what agents must not skip.
 
+## Start research and changes with OpenSpec
+
+Read the [behavior index](openspec/README.md) and [workflow](openspec/context/workflow.md). Query the affected operation, state or file with `python3 -B scripts/specmap/check.py --find QUERY`. Read the owning requirements and follow the actual effect through related clients, persistence, refusal and recovery. Confirm behavior against source and tests. Preserve the architecture spine and the delivery rules below. Bring contradictions to the gap register.
+
+For a new rule, start a native change in `openspec/changes/` before implementation. For a restoration, cite the violated scenario and add a failing regression. Reconcile the exact candidate with its base, current specs, file index and registration snapshot. Run `make check-spec` and the relevant product tests. Never infer runtime coverage from the map alone.
+
 ## UX directive (owner, binding)
 
 Minion is streamlined the way NetBird is. Every design, plan, review and change of a screen, dialog, page or command follows these rules; they win over any other design note in this repository or in research documents:

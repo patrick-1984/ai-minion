@@ -11,6 +11,7 @@ English.
 ## Requirements
 
 - Go 1.27.5 (see `go.mod`)
+- Python 3.11+, Node.js 22.20+ and npm for the [OpenSpec checks](openspec/README.md). The native CLI is pinned at 2.4.1.
 - `make`, `git`, `perl` (for `scripts/check-english.sh`)
 - [golangci-lint](https://golangci-lint.run/) v2, built with the Go version of
   this module (`go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.15.0`)
@@ -28,6 +29,7 @@ English.
 | `make test-race` | `go test -race ./...` (needs CGO; `TAGS=tmux` adds the tmux-tagged tests, which CI always runs). |
 | `make lint` | `go vet`, golangci-lint with the import rules for every release `GOOS`/`GOARCH` with the `tmux` and `e2e` tags, and the tmux, English, private-name, documentation-link, skeleton and headless checks. CI runs the release contexts in parallel groups. |
 | `make check-tmux` | Parses the test files and fails on `kill-server` or on tmux started directly in a test (nested and multi-line calls included); tests use `internal/testutil/tmuxtest`. |
+| `make check-spec` | Validates current and proposed OpenSpec items, checks archived tasks and runs map consistency and coverage tests. Linux additionally compares the live registration inventory. |
 | `make check-docs` | Fails on a relative Markdown link or `#anchor` in `README.md`, `CONTRIBUTING.md`, `docs/install`, `docs/guides` and `docs/security.md` that does not resolve, on a page without a link back to the README, and on a page the README does not link to. Needs no network. |
 | `make check-compose` | Runs `docker compose config` on `deploy/compose/*.yaml` with dummy variables and dummy secret files in a scratch directory (it only reads the files: no daemon, no pull, no build, nothing started). Needs the docker CLI with the compose plugin; first runs a self test with a stand-in `docker`. |
 | `make check-skeleton` | Fails if a Structural Seed package lacks a `doc.go` with purpose and owner story, if this table and the Makefile disagree, or if `ci.yml` drops a lint context, required check or ldflags assertion. |
@@ -59,6 +61,10 @@ A story is done when `make lint test-race vuln cross` is green.
   is `ops` importing `proto`).
 
 Adding a top-level package under `internal/` needs a spine update.
+
+## Behavior and evidence
+
+Start with the [behavior index](openspec/README.md) and follow the affected transition to its consumers. Use the architecture spine for implementation constraints. Record a conflict before changing a rule. The [change workflow](openspec/context/workflow.md) covers research, fixes, proposed behavior, review and delivery. Keep test observations outside the checkout. Include the relevant requirements, test selectors and observed results in the pull request.
 
 ## Delivery rules
 
