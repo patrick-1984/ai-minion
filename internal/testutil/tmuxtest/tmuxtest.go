@@ -166,6 +166,33 @@ func (s *Server) NewSession(name string, argv ...string) string {
 	return sessionTarget(name)
 }
 
+// AttachControlClient holds a noninteractive control-mode attachment open on
+// this private server until the test ends.
+func (s *Server) AttachControlClient(name string) {
+	s.t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, s.bin, append(s.baseArgs(), "-C", "attach-session", "-t", "="+name)...)
+	cmd.Env = s.env
+	cmd.WaitDelay = time.Second
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		s.t.Fatalf("tmuxtest: control client input: %v", err)
+		return
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		_ = in.Close()
+		s.t.Fatalf("tmuxtest: start control client: %v", err)
+		return
+	}
+	s.t.Cleanup(func() {
+		cancel()
+		_ = in.Close()
+		_ = cmd.Wait()
+	})
+}
+
 // transientCommands returns the pane_current_command values that only exist
 // until the program of a new session has exec'd: "tmux" (tmux forks the pane
 // process from the server and reports the server's name until the exec) and,

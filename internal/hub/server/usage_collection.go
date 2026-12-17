@@ -40,7 +40,7 @@ func (u *usageCollector) sample(ctx context.Context, p authz.Principal, args ops
 		return zero, err
 	}
 	report, ok := result.(ops.UsageReport)
-	if !ok {
+	if !ok || report.MonitorStatus != "" || report.MonitorVerified {
 		return zero, errors.New("invalid Worker usage report")
 	}
 	// Return the redacted report: a legacy Worker's endpoint host never leaves the Hub.
@@ -123,17 +123,30 @@ func registerUsageCollection(ctx context.Context, env *Env, st *store.Store, r *
 		// Even when a session key can read a single session's resource, the
 		// caller must independently have read on the whole requested Worker.
 		target, ok := c.Resource.(authz.WorkerResource)
-		if !ok || target.ID == "" || target.ID != a.WorkerID || a.AccountID != "" {
+		if !ok || target.ID == "" || target.ID != a.WorkerID || a.AccountID != "" || a.Monitor != nil {
 			return ops.UsageReport{}, api.NewError(proto.CodeForbidden, "usage inventory requires access to the registered Worker")
 		}
-		return collector.sample(ctx, c.Principal, a)
+		report, err := collector.sample(ctx, c.Principal, a)
+		// Bindings are delivered to the owner's usage page only.
+		for i := range report.Sessions {
+			report.Sessions[i].MonitorBinding = ""
+		}
+		return report, err
 	}); err != nil {
 		return err
 	}
 
+	monitors, err := registerUsageMonitors(env, st, r, svc, rt)
+	if err != nil {
+		return err
+	}
 	run, cancel := context.WithCancel(ctx)
 	var mu sync.Mutex
 	var group sync.WaitGroup
+	env.OnStart(func(context.Context) error {
+		group.Go(func() { monitors.run(run) })
+		return nil
+	})
 	svc.Registry().OnAdd(func(w workers.Online, sess workers.OpSession) {
 		mu.Lock()
 		defer mu.Unlock()

@@ -4713,6 +4713,9 @@
           "force": {
             "type": "boolean"
           },
+          "monitor": {
+            "$ref": "#/components/schemas/UsageMonitorTarget"
+          },
           "request_id": {
             "type": "string"
           },
@@ -5957,6 +5960,12 @@
             },
             "type": "array"
           },
+          "monitors": {
+            "items": {
+              "$ref": "#/components/schemas/UsageMonitor"
+            },
+            "type": "array"
+          },
           "next": {
             "type": "string"
           },
@@ -6150,6 +6159,142 @@
         ],
         "type": "object"
       },
+      "UsageMonitor": {
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "auth_mode": {
+            "type": "string"
+          },
+          "binding": {
+            "type": "string"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "last_check": {
+            "type": "integer"
+          },
+          "last_evidence": {
+            "type": "integer"
+          },
+          "last_prompt": {
+            "type": "integer"
+          },
+          "login_required": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_check": {
+            "type": "integer"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "auth_mode",
+          "harness",
+          "login_required",
+          "name",
+          "revision",
+          "session_id",
+          "status",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "UsageMonitorSetArgs": {
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "binding": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "session_id",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "UsageMonitorSetResult": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "type": "object"
+      },
+      "UsageMonitorTarget": {
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "auth_mode": {
+            "type": "string"
+          },
+          "binding": {
+            "type": "string"
+          },
+          "expires_at": {
+            "type": "integer"
+          },
+          "harness": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "auth_mode",
+          "binding",
+          "expires_at",
+          "harness",
+          "name",
+          "session_id"
+        ],
+        "type": "object"
+      },
       "UsageNominationListArgs": {
         "properties": {},
         "type": "object"
@@ -6281,6 +6426,12 @@
           "inventory_at": {
             "type": "integer"
           },
+          "monitor_status": {
+            "type": "string"
+          },
+          "monitor_verified": {
+            "type": "boolean"
+          },
           "observed_at": {
             "type": "integer"
           },
@@ -6401,6 +6552,9 @@
               "$ref": "#/components/schemas/UsageModel"
             },
             "type": "array"
+          },
+          "monitor_binding": {
+            "type": "string"
           },
           "name": {
             "type": "string"
@@ -6545,6 +6699,9 @@
               "$ref": "#/components/schemas/UsageModel"
             },
             "type": "array"
+          },
+          "monitor_binding": {
+            "type": "string"
           },
           "name": {
             "type": "string"
@@ -8193,6 +8350,9 @@
           },
           "inventory": {
             "type": "boolean"
+          },
+          "monitor": {
+            "$ref": "#/components/schemas/UsageMonitorTarget"
           },
           "worker_id": {
             "type": "string"
@@ -16185,7 +16345,8 @@
           }
         ],
         "x-minion-hidden-members": [
-          "agent_only"
+          "agent_only",
+          "monitor"
         ],
         "x-minion-mutates": false,
         "x-minion-scope": "worker",
@@ -18304,6 +18465,91 @@
         "x-minion-mutates": false,
         "x-minion-scope": "hub",
         "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/usage_monitor_set": {
+      "post": {
+        "operationId": "usage_monitor_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsageMonitorSetArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageMonitorSetResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "security": [
+          {
+            "csrfHeader": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Mark or stop monitoring one of your Worker sessions from your own signed-in Hub session.",
+        "x-minion-actions": [
+          "operate"
+        ],
+        "x-minion-guards": [],
+        "x-minion-mutates": true,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": true,
         "x-minion-stream": false,
         "x-minion-write": false
       }
@@ -21991,7 +22237,8 @@
         "x-minion-guards": [],
         "x-minion-hidden-members": [
           "account_id",
-          "after_event"
+          "after_event",
+          "monitor"
         ],
         "x-minion-mutates": false,
         "x-minion-scope": "worker",
@@ -22072,7 +22319,8 @@
         "x-minion-guards": [],
         "x-minion-hidden-members": [
           "account_id",
-          "after_event"
+          "after_event",
+          "monitor"
         ],
         "x-minion-mutates": false,
         "x-minion-scope": "worker",

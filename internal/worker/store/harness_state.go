@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -23,20 +24,31 @@ type HarnessEvent struct {
 	Created                                        int64
 	At                                             time.Time
 	Registry                                       map[string]string
+	SchedulesKnown, PendingSchedules               bool
 }
 
 type HarnessState struct {
 	RuntimeKnown          bool // local-only completeness of the Claude runtime registry
+	SchedulesKnown        bool // local-only, known from the latest schedule projection
+	PendingSchedules      bool // local-only presence, without ids or schedule contents
 	ProcessPID            int  // local-only foreground correlation
 	State, Reason, Source string
 	LastEvent             time.Time
+	LastHeartbeat         time.Time // local-only proof that the status line is exporting
 }
+
+var harnessSchedulesKey = ops.UsageID("harness-monitor-schedules")
 
 const (
 	harnessSilence   = 15 * time.Minute
 	harnessMaxAge    = 30 * time.Minute
 	maxHarnessEvents = 1024
 )
+
+// UsageMonitorStateAge bounds historical evidence used alongside a fresh
+// composer check. An idle Claude status line can be silent for over 15 minutes
+// without having stopped exporting or changed state.
+const UsageMonitorStateAge = time.Hour
 
 func harnessDigest(s string) bool {
 	if len(s) != 64 {
@@ -57,6 +69,10 @@ func (s *Store) RecordHarnessEvent(ctx context.Context, grant string, e HarnessE
 			return errors.New("missing harness entity")
 		}
 	case "session_start", "session_end", "turn_start", "turn_end", "wait_permission", "wait_input", "resume", "batch_end", "idle", "heartbeat":
+	case "turn_succeeded", "turn_auth_failed":
+		if e.Harness != "claude" {
+			return errors.New("unexpected Claude hook evidence on another harness")
+		}
 	default:
 		return errors.New("unknown harness event")
 	}
@@ -65,7 +81,7 @@ func (s *Store) RecordHarnessEvent(ctx context.Context, grant string, e HarnessE
 			return errors.New("invalid runtime task")
 		}
 	}
-	registry, err := json.Marshal(e.Registry)
+	registry, err := encodeHarnessRegistry(e)
 	if err != nil {
 		return err
 	}
@@ -90,15 +106,109 @@ func (s *Store) RecordHarnessEvent(ctx context.Context, grant string, e HarnessE
 			return err
 		}
 	}
-	if _, err = tx.ExecContext(ctx, `DELETE FROM harness_events WHERE seq IN (SELECT seq FROM harness_events WHERE at<? ORDER BY at LIMIT 128)`, time.Now().Add(-24*time.Hour).UnixNano()); err != nil {
+	// Preserve the last unresolved error for the bound process until a
+	// later Stop or replacement failure. An aged event must never be
+	// mistaken for recovery merely because local credentials are configured.
+	if _, err = tx.ExecContext(ctx, `DELETE FROM harness_events WHERE seq IN (
+ SELECT old.seq FROM harness_events old WHERE old.at<? AND (old.kind<>'turn_auth_failed' OR EXISTS (
+  SELECT 1 FROM harness_events newer
+  WHERE newer.session=old.session AND newer.pane=old.pane AND newer.created=old.created AND newer.harness=old.harness
+	    AND newer.pid=old.pid AND newer.birth=old.birth AND (newer.at,newer.seq)>(old.at,old.seq)
+	    AND newer.kind IN ('turn_succeeded','turn_auth_failed')))
+ ORDER BY old.at,old.seq LIMIT 128)`, time.Now().Add(-24*time.Hour).UnixNano()); err != nil {
 		return err
 	}
 	return tx.Commit()
 }
 
+func encodeHarnessRegistry(e HarnessEvent) ([]byte, error) {
+	registry := e.Registry
+	if e.SchedulesKnown {
+		if e.Harness != "claude" || (e.Kind != "turn_succeeded" && e.Kind != "subagent_end") {
+			return nil, errors.New("invalid schedule observation")
+		}
+		value := "clear"
+		if e.PendingSchedules {
+			value = "pending"
+		}
+		if registry == nil {
+			registry = make(map[string]string, 1)
+			value += "_partial"
+		} else {
+			registry = maps.Clone(registry)
+		}
+		registry[harnessSchedulesKey] = value
+	}
+	return json.Marshal(registry)
+}
+
+func decodeHarnessRegistry(raw string, e *HarnessEvent) error {
+	if err := json.Unmarshal([]byte(raw), &e.Registry); err != nil {
+		return err
+	}
+	value := e.Registry[harnessSchedulesKey]
+	delete(e.Registry, harnessSchedulesKey)
+	if strings.HasSuffix(value, "_partial") {
+		e.Registry = nil
+		value = strings.TrimSuffix(value, "_partial")
+	}
+	e.SchedulesKnown = value == "clear" || value == "pending"
+	e.PendingSchedules = value == "pending"
+	return nil
+}
+
+// MonitorAuthEvidence reads the last typed authentication result of the exact
+// Claude process and its latest native conversation generation. A different
+// conversation with an unresolved failure yields "pending" until this one
+// reports a subsequent successful Stop.
+func (s *Store) MonitorAuthEvidence(ctx context.Context, session, pane string, created int64, pid int, birth string, now time.Time) (string, error) {
+	if birth == "" || agentdetect.ProcessBirth(pid) != birth {
+		return "", errors.New("the monitored Claude process changed")
+	}
+	var kind string
+	err := s.db.QueryRowContext(ctx, `WITH bound AS (
+ SELECT native,kind,at,seq FROM harness_events
+ WHERE session=?1 AND pane=?2 AND created=?3 AND harness='claude' AND pid=?4 AND birth=?5 AND at<=?6
+   AND EXISTS(SELECT 1 FROM effective_usage_enrollment WHERE id=1)
+ ), generation AS (
+ SELECT native,at,seq FROM bound WHERE kind='session_start' ORDER BY at DESC,seq DESC LIMIT 1
+ ), latest AS (
+ SELECT native FROM bound ORDER BY at DESC,seq DESC LIMIT 1
+ ), authentication AS (
+ SELECT b.kind,b.native,b.at,b.seq FROM bound b LEFT JOIN generation g ON TRUE JOIN latest l ON TRUE
+ WHERE b.kind IN ('turn_succeeded','turn_auth_failed')
+   AND b.native=coalesce(g.native,l.native) AND (g.at IS NULL OR (b.at,b.seq)>=(g.at,g.seq))
+ ORDER BY b.at DESC,b.seq DESC LIMIT 1
+ ), unresolved AS (
+ SELECT f.at,f.seq FROM bound f
+ WHERE f.kind='turn_auth_failed' AND NOT EXISTS (
+   SELECT 1 FROM bound success WHERE success.kind='turn_succeeded' AND success.native=f.native AND (success.at,success.seq)>(f.at,f.seq))
+ ORDER BY f.at DESC,f.seq DESC LIMIT 1
+ )
+ SELECT CASE
+   WHEN a.kind='turn_auth_failed' THEN CASE WHEN EXISTS(
+     SELECT 1 FROM bound evidence WHERE evidence.native=a.native AND evidence.at>=?7
+   ) THEN 'failed' ELSE 'pending' END
+   WHEN u.at IS NOT NULL AND (a.at IS NULL OR (u.at,u.seq)>(a.at,a.seq)) THEN 'pending'
+   ELSE '' END
+ FROM (SELECT 1) LEFT JOIN authentication a ON TRUE LEFT JOIN unresolved u ON TRUE`, session, pane, created, pid, birth, now.UnixNano(), now.Add(-UsageMonitorStateAge).UnixNano()).Scan(&kind)
+	return kind, err
+}
+
 // NativeHarnessState reads one pane generation. Overflow falls back unless
 // replay reaches a session start that makes the truncated prefix immaterial.
 func (s *Store) NativeHarnessState(ctx context.Context, session, pane, harness string, created int64, now time.Time) (HarnessState, bool, error) {
+	return s.harnessStateWithin(ctx, session, pane, harness, created, now, harnessMaxAge, harnessSilence)
+}
+
+// MonitorHarnessState gives the subscription monitor the longer history it
+// needs to corroborate a freshly inspected composer. It does not change the
+// freshness of any state displayed or used outside that Worker operation.
+func (s *Store) MonitorHarnessState(ctx context.Context, session, pane, harness string, created int64, now time.Time) (HarnessState, bool, error) {
+	return s.harnessStateWithin(ctx, session, pane, harness, created, now, UsageMonitorStateAge, UsageMonitorStateAge)
+}
+
+func (s *Store) harnessStateWithin(ctx context.Context, session, pane, harness string, created int64, now time.Time, maxAge, silence time.Duration) (HarnessState, bool, error) {
 	// An old turn in a long-lived pane cannot displace newer observations
 	// from the bounded replay. A session-start fence remains effective even
 	// when its own state has aged out. Read both from one SQLite snapshot.
@@ -115,7 +225,7 @@ func (s *Store) NativeHarnessState(ctx context.Context, session, pane, harness s
       WHERE session=?1 AND pane=?2 AND created=?3 AND harness=?4 AND e.at BETWEEN ?6 AND ?5
         AND e.native=coalesce(g.native,l.native) AND (g.at IS NULL OR (e.at,e.seq)>=(g.at,g.seq))
         AND EXISTS(SELECT 1 FROM effective_usage_enrollment WHERE id=1)
-      ORDER BY e.at DESC,e.seq DESC LIMIT ?7`, session, pane, created, harness, now.UnixNano(), now.Add(-harnessMaxAge).UnixNano(), maxHarnessEvents+1)
+	      ORDER BY e.at DESC,e.seq DESC LIMIT ?7`, session, pane, created, harness, now.UnixNano(), now.Add(-maxAge).UnixNano(), maxHarnessEvents+1)
 	if err != nil {
 		return HarnessState{}, false, err
 	}
@@ -129,7 +239,7 @@ func (s *Store) NativeHarnessState(ctx context.Context, session, pane, harness s
 		if err := rows.Scan(&e.NativeID, &e.Kind, &e.Entity, &registry, &at, &e.ProcessPID, &e.ProcessBirth); err != nil {
 			return HarnessState{}, false, err
 		}
-		if err := json.Unmarshal([]byte(registry), &e.Registry); err != nil {
+		if err := decodeHarnessRegistry(registry, &e); err != nil {
 			return HarnessState{}, false, err
 		}
 		e.At = time.Unix(0, at)
@@ -150,7 +260,7 @@ func (s *Store) NativeHarnessState(ctx context.Context, session, pane, harness s
 		return HarnessState{}, false, nil
 	}
 	slices.Reverse(events)
-	state, ok := projectHarness(events, harness, now)
+	state, ok := projectHarnessWithin(events, harness, now, maxAge, silence)
 	state.ProcessPID = latest.ProcessPID
 	return state, ok, nil
 }
@@ -161,6 +271,10 @@ type harnessFact struct {
 }
 
 func projectHarness(events []HarnessEvent, harness string, now time.Time) (HarnessState, bool) {
+	return projectHarnessWithin(events, harness, now, harnessMaxAge, harnessSilence)
+}
+
+func projectHarnessWithin(events []HarnessEvent, harness string, now time.Time, maxAge, silence time.Duration) (HarnessState, bool) {
 	var out HarnessState
 	out.Source = harness + "-hooks"
 	native := events[0].NativeID
@@ -178,10 +292,18 @@ func projectHarness(events []HarnessEvent, harness string, now time.Time) (Harne
 		}
 		lastSeen = e.At
 		if e.Kind == "heartbeat" {
+			out.LastHeartbeat = e.At
 			continue
 		}
-		if e.Kind == "turn_end" && e.Entity != "" && turn != "" && e.Entity != turn {
+		endTurn := e.Kind == "turn_end" || e.Kind == "turn_succeeded" || e.Kind == "turn_auth_failed"
+		if endTurn && e.Entity != "" && turn != "" && e.Entity != turn {
 			continue
+		}
+		if e.Kind == "turn_succeeded" || e.Kind == "subagent_end" {
+			out.SchedulesKnown = e.SchedulesKnown
+			if e.SchedulesKnown {
+				out.PendingSchedules = e.PendingSchedules
+			}
 		}
 		if e.Registry != nil {
 			registryAt = e.At
@@ -201,7 +323,7 @@ func projectHarness(events []HarnessEvent, harness string, now time.Time) (Harne
 		case "turn_start":
 			foreground, turn, fgAt = ops.PaneStateBusy, e.Entity, e.At
 			delete(waits, "")
-		case "turn_end":
+		case "turn_end", "turn_succeeded", "turn_auth_failed":
 			foreground, turn, fgAt = ops.PaneStateStable, "", e.At
 			delete(waits, "")
 		case "wait_permission", "wait_input":
@@ -229,15 +351,15 @@ func projectHarness(events []HarnessEvent, harness string, now time.Time) (Harne
 		}
 		out.LastEvent = e.At
 	}
-	if ended || now.Sub(lastSeen) > harnessSilence || out.LastEvent.IsZero() || now.Sub(out.LastEvent) > harnessMaxAge {
+	if ended || now.Sub(lastSeen) > silence || out.LastEvent.IsZero() || now.Sub(out.LastEvent) > maxAge {
 		return HarnessState{}, false
 	}
-	out.RuntimeKnown = !registryAt.IsZero() && now.Sub(registryAt) <= harnessMaxAge
+	out.RuntimeKnown = !registryAt.IsZero() && now.Sub(registryAt) <= maxAge
 	// A parent may finish its foreground turn while a background agent
 	// still has a permission dialog. Give permission deterministic priority.
 	for _, kind := range []string{"wait_permission", "wait_input"} {
 		for _, f := range waits {
-			if f.kind == kind && now.Sub(f.at) <= harnessMaxAge {
+			if f.kind == kind && now.Sub(f.at) <= maxAge {
 				out.State, out.Reason = ops.PaneStateDialog, "Input requested"
 				if kind == "wait_permission" {
 					out.Reason = "Permission requested"
@@ -249,13 +371,13 @@ func projectHarness(events []HarnessEvent, harness string, now time.Time) (Harne
 	counts := map[string]int{}
 	for _, set := range []map[string]harnessFact{runtimeTasks, tasks} {
 		for _, f := range set {
-			if now.Sub(f.at) <= harnessMaxAge {
+			if now.Sub(f.at) <= maxAge {
 				counts[f.kind]++
 			}
 		}
 	}
 	for id, f := range agents {
-		if _, ok := runtimeTasks[id]; !ok && now.Sub(f.at) <= harnessMaxAge {
+		if _, ok := runtimeTasks[id]; !ok && now.Sub(f.at) <= maxAge {
 			counts["subagent"]++
 		}
 	}
@@ -276,7 +398,7 @@ func projectHarness(events []HarnessEvent, harness string, now time.Time) (Harne
 		out.State = ops.PaneStateBusy
 		return out, true
 	}
-	if now.Sub(fgAt) > harnessMaxAge || foreground == "" {
+	if now.Sub(fgAt) > maxAge || foreground == "" {
 		return HarnessState{}, false
 	}
 	out.State = foreground

@@ -716,6 +716,9 @@ func filterRecords(in []WorkerRecord, keep func(WorkerRecord) bool) []WorkerReco
 
 // CallRequest is one op call to route.
 type CallRequest struct {
+	// monitor is set exclusively by CallUsageMonitor after binding a
+	// scheduler attempt. Public and brokered calls cannot opt in via JSON.
+	monitor bool
 	// Principal is the caller; for act-as it is the act-as principal.
 	Principal authz.Principal
 	// Op is the catalog name of a Worker op.
@@ -1485,6 +1488,9 @@ func (rt *Router) prepare(ctx context.Context, req CallRequest, wantStream bool)
 	}
 	if req.Args == nil || (reflect.ValueOf(req.Args).Kind() == reflect.Pointer && reflect.ValueOf(req.Args).IsNil()) {
 		args = []byte("{}")
+	}
+	if !req.monitor && carriesUsageMonitor(op.Name, args) {
+		return nil, proto.NewError(proto.CodeForbidden, "subscription checks require a scheduled monitor")
 	}
 	// The direct grants that authorize the request, read once by the
 	// admission for the caller's audit; the origin names them from here and

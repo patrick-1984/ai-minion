@@ -28,6 +28,7 @@ func TestUsageOpenAPIReconcilesOperationRefsAndNullableDTOs(t *testing.T) {
 	}
 	var spec struct {
 		Paths map[string]map[string]struct {
+			Security    []map[string][]string          `json:"security"`
 			OperationID string                         `json:"operationId"`
 			RequestBody usageOpenAPIContent            `json:"requestBody"`
 			Responses   map[string]usageOpenAPIContent `json:"responses"`
@@ -51,12 +52,18 @@ func TestUsageOpenAPIReconcilesOperationRefsAndNullableDTOs(t *testing.T) {
 		}
 		return resolved
 	}
-	for _, name := range []string{ops.OpUsageList, ops.OpUsageBucketList, ops.OpUsageSharedList, ops.OpUsageReadback, ops.OpUsageBucketSet, ops.OpUsageAccountSet, ops.OpUsageCollectorSet, ops.OpWorkerUsage} {
+	for _, name := range []string{ops.OpUsageList, ops.OpUsageBucketList, ops.OpUsageSharedList, ops.OpUsageReadback, ops.OpUsageBucketSet, ops.OpUsageAccountSet, ops.OpUsageCollectorSet, ops.OpUsageMonitorSet, ops.OpWorkerUsage} {
 		op, ok := ops.Lookup(name)
 		if !ok {
 			t.Fatalf("operation %q is missing from the actual catalog", name)
 		}
 		post := spec.Paths[ops.RESTPrefix+name]["post"]
+		if op.SessionOnly {
+			if len(post.Security) != 1 || post.Security[0]["sessionCookie"] == nil ||
+				post.Security[0]["csrfHeader"] == nil || len(post.Security[0]) != 2 {
+				t.Errorf("missing browser-only security for %s", name)
+			}
+		}
 		if post.OperationID != name {
 			t.Errorf("OpenAPI POST for %s uses operation ID %q", name, post.OperationID)
 		}
@@ -90,6 +97,7 @@ func TestUsageOpenAPIReconcilesOperationRefsAndNullableDTOs(t *testing.T) {
 	check("UsageListResult", ops.UsageListResult{
 		Version: ops.UsageVersion, AsOf: 1_800_000_000_000,
 		Sessions: []ops.UsageSessionRow{{UsageSession: ops.UsageSession{UsageCounters: ops.UsageCounters{InputTokens: &tokens, CostUSD: &zero}}}},
+		Monitors: []ops.UsageMonitor{{WorkerID: ops.NewUUIDv7(), SessionID: ops.UsageID("fixture"), Revision: ops.NewUUIDv7(), LoginRequired: true, Status: "signed_out"}},
 		Workers:  []ops.UsageWorkerRow{{}},
 		Accounts: []ops.UsageAccountRow{
 			{UsageAccount: ops.UsageAccount{Windows: []ops.UsageWindow{{UsedPercent: &zero}, {UsedPercent: nil}}}, Collector: &ops.UsageCollector{Mode: "passive_events"}},
@@ -99,9 +107,10 @@ func TestUsageOpenAPIReconcilesOperationRefsAndNullableDTOs(t *testing.T) {
 	check("UsageReport", ops.UsageReport{Version: ops.UsageVersion, ObservedAt: 1_800_000_000_000})
 	check("UsageCollectorSetArgs", ops.UsageCollectorSetArgs{AccountID: strings.Repeat("0", 64), Start: true})
 	check("UsageCollector", ops.UsageCollector{Mode: "native_background", CanStart: true})
+	check("UsageMonitorSetArgs", ops.UsageMonitorSetArgs{WorkerID: ops.NewUUIDv7(), SessionID: ops.UsageID("fixture"), Enabled: true})
 	check("WorkerUsageArgs", ops.WorkerUsageArgs{WorkerID: ops.NewUUIDv7(), Inventory: true, Fresh: true})
 	workerRequest := use("WorkerUsageArgs")
-	for internal, value := range map[string]any{"account_id": strings.Repeat("1", 64), "after_event": float64(1)} {
+	for internal, value := range map[string]any{"account_id": strings.Repeat("1", 64), "after_event": float64(1), "monitor": map[string]any{}} {
 		if err := workerRequest.Validate(map[string]any{"worker_id": ops.NewUUIDv7(), internal: value}); err == nil {
 			t.Errorf("OpenAPI documents %s as a public WorkerUsageArgs member", internal)
 		}

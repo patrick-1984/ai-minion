@@ -38,6 +38,10 @@ var paneIDRE = regexp.MustCompile(`^%[0-9]{1,9}$`)
 // allow-listed SGR survives (AD-14). A pane that does not exist returns
 // term.ErrNotFound.
 func (h *Host) Snapshot(ctx context.Context, pane term.PaneRef) (ops.Screen, error) {
+	return h.snapshot(ctx, pane, false)
+}
+
+func (h *Host) snapshot(ctx context.Context, pane term.PaneRef, preserveSpaces bool) (ops.Screen, error) {
 	if err := checkPaneID(pane.ID); err != nil {
 		return ops.Screen{}, err
 	}
@@ -45,7 +49,11 @@ func (h *Host) Snapshot(ctx context.Context, pane term.PaneRef) (ops.Screen, err
 	if err != nil {
 		return ops.Screen{}, err
 	}
-	raw, err := h.run(ctx, "capture-pane", "-p", "-e", "-t", tgt)
+	args := []string{"capture-pane", "-p", "-e", "-t", tgt}
+	if preserveSpaces {
+		args = append(args, "-N")
+	}
+	raw, err := h.run(ctx, args...)
 	if err != nil {
 		return ops.Screen{}, err
 	}

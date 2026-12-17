@@ -26,6 +26,28 @@ Session lists order names naturally: `wb-2` comes before `wb-10`.
 
 **Token buckets** organize either sessions or provider identities. Select individual members, all members on a Worker or all accessible members. A member can move to one bucket at a time within its kind or remain unassigned. This affects your view only, unless the bucket is shown to everyone (marked **shown to everyone** in the move menu): then its observations count in what everyone sees.
 
+## Monitor a subscription from a session
+
+Open **Usage → Sessions** in your own Hub account. Choose **Mark for monitoring** on a Claude Code or Codex session you own. Keep using the session normally. Marking it leaves its sharing, bucket and preferred quota source unchanged. **Stop monitoring** ends future checks. The Hub also lists saved monitors when their sessions end or move off the current page.
+
+The Hub checks a marked session about every five minutes. It shows a private **Subscription sign-in required** warning when the selected profile reports a logout or Claude Code reports an authentication failure. Open the session on the Worker and sign back in to the same account. If a Claude request failed authentication, complete a normal turn to confirm recovery. A timeout, an offline Worker or a missing percentage cannot establish a logout. The Usage page refreshes monitor notices while open.
+
+| Selected session | What can happen |
+| --- | --- |
+| Codex subscription | The Worker checks the profile. The existing native collector can read limits without an AI turn. Its source selection, rate-limit backoff and cooldown still apply. |
+| Claude Code subscription on a Linux Worker with tmux 3.1 or later | Once quota data is stale, the Hub may request one fixed turn, `Reply OK only. No tools.` The model still receives the conversation context and can consume quota. The instruction requests a text-only reply. The harness keeps its own permissions. |
+| Unshared or preview-only console | An eligible profile can report sign-in problems. Minion cannot type into it. |
+| API key or custom endpoint | Passive tracking only. An aggregate key label or gateway balance does not identify a subscription that a chat message can refresh. |
+| Older or unsupported Worker | Existing usage continues. Upgrade the Linux Worker and select the session again for guarded checks. |
+
+With tmux 3.0a, sign-in checks work but automatic input is unavailable because tmux can miss an attached control client.
+
+**When Claude Code can refresh.** Use a configured [Claude Code integration](../../research/minion-usage/claude-integration.md) on the same profile. A first measured limit, a recent completed turn with activity and schedule information, and a working status line establish that a refresh can help. The selected session must allow ordinary input, have no attached tmux client, and show a recognized empty prompt. A draft, dialog, background task, scheduled wakeup, unknown layout or ambiguous account blocks automatic input. A session silent for over an hour can need a new ordinary turn.
+
+A quota observation or recent turn, task or subagent activity on the same account suppresses a refresh for 15 minutes, including activity from a different session. A known exhausted window also blocks it. A reading from an older Worker can delay prompting. Only a reading tied to an updated Worker’s live profile can authorize a fallback or release a hold automatically. A refresh attempt is separate from the next measurement. If the result is uncertain or the exporter never supplies a new usable reading, further messages stay on hold. Check the session and exporter first. After reconciling, you can stop and reselect the same monitor to clear its hold. The account cooldown still applies.
+
+A replaced process or account requires a new selection. Restoring a Hub backup pauses saved monitors. Stopping a monitor cannot recall input that has already reached the Worker.
+
 ## Show a bucket to everyone on this Hub (shared buckets)
 
 Each bucket card has **Show to everyone on this Hub** (and **Stop showing to everyone**). A new or existing bucket is shown to nobody else until you press it; administrators cannot see private buckets either. A shown bucket appears read only under **Shared buckets** in **Token buckets** for every signed-in user of this Hub (an active account with a role, using their own session or a full-scope key; also the `usage_shared_list` operation). Administrators can show their own buckets the same way.

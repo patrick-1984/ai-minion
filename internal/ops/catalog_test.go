@@ -279,15 +279,15 @@ func TestSelectPanicsOnUnknown(t *testing.T) {
 
 func TestJSONFieldsFollowsEmbedding(t *testing.T) {
 	fields := jsonFields(reflect.TypeFor[SendTextArgs]())
-	for _, want := range []string{"request_id", "force", "target", "text", "submit", "agent_only", "shell", "shell_pane"} {
+	for _, want := range []string{"request_id", "force", "target", "text", "submit", "agent_only", "shell", "shell_pane", "monitor"} {
 		if _, ok := fields[want]; !ok {
 			t.Errorf("field %s missing from %v", want, fields)
 		}
 	}
-	if len(fields) != 8 {
+	if len(fields) != 9 {
 		t.Errorf("fields = %v", fields)
 	}
-	if !HiddenMember(OpSendText, "agent_only") {
+	if !HiddenMember(OpSendText, "agent_only") || !HiddenMember(OpSendText, "monitor") {
 		t.Error("the internal destination guard is visible to generic clients")
 	}
 }

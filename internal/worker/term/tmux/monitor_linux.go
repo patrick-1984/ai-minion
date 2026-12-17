@@ -1,0 +1,132 @@
+//go:build linux && !android
+
+package tmux
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
+)
+
+// UsageMonitorSupported reports whether the host has the tmux safeguards
+// required by the Linux subscription monitor.
+func (h *Host) UsageMonitorSupported() bool {
+	return h.ReportsInstances() && !h.psmux
+}
+
+// UsageMonitorInputSupported is separate from authentication checks. tmux
+// 3.0a omits some control clients from session_attached, so only passive
+// monitoring is available there. Also check the server in the command queue.
+func (h *Host) UsageMonitorInputSupported() bool {
+	return h.UsageMonitorSupported() && h.version.AtLeast(3, 1)
+}
+
+// UsageMonitorSnapshot preserves the inverse-space caret that tmux 3.3
+// otherwise trims at end of line. Leave ordinary console captures unchanged.
+func (h *Host) UsageMonitorSnapshot(ctx context.Context, pane term.PaneRef) (ops.Screen, error) {
+	preserve := h.version.Major == 3 && h.version.Minor == 3
+	screen, err := h.snapshot(ctx, pane, preserve)
+	if preserve && err == nil && screen.Cursor == nil {
+		trimMonitorPadding(&screen)
+	}
+	return screen, err
+}
+
+// With -N an erased line can still contain the blank, unstyled cells of
+// the previous turn. Keep the final styled caret and remove only the
+// unstyled padding after it. Never discard draft text or styling.
+func trimMonitorPadding(s *ops.Screen) {
+	for i, span := range s.Spans {
+		if !span.Inverse || span.End != span.Start+1 || span.Line < 0 || span.Line >= len(s.Lines) ||
+			i+1 < len(s.Spans) && s.Spans[i+1].Line == span.Line {
+			continue
+		}
+		line := s.Lines[span.Line]
+		if !strings.HasPrefix(line, "❯\u00a0") || !strings.HasSuffix(line, "  ") {
+			continue
+		}
+		prefix := strings.TrimRight(line, " ")
+		if utf8.RuneCountInString(prefix) == span.Start {
+			s.Lines[span.Line] = prefix + " "
+		}
+	}
+}
+
+// monitorPredicate protects both effects at the tmux server. An attached
+// client, linked window, alternate pane or terminal mode defeats eligibility.
+func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row string) string {
+	// The modern single-row editor has its own inverse-space caret. Its
+	// physical position is still maintained by tmux, with cursor_flag off.
+	cursorFlag := "1"
+	if strings.HasPrefix(row, "❯\u00a0") {
+		cursorFlag = "0"
+	}
+	conditions := []string{
+		keepPredicate(pane),
+		"#{m/r:^(3[.][1-9][0-9]*|[4-9][0-9]*[.][0-9]+)[a-z]?$,#{version}}",
+		"#{==:#{session_id}," + formatEscape(sid) + "}",
+		"#{==:#{session_attached},0}", "#{==:#{window_linked},0}",
+		"#{==:#{window_active},1}", "#{==:#{pane_active},1}",
+		"#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
+		"#{==:#{cursor_flag}," + cursorFlag + "}",
+		fmt.Sprintf("#{==:#{cursor_x},%d}", cursor.Col),
+		fmt.Sprintf("#{==:#{cursor_y},%d}", cursor.Row),
+		// C/r searches visible rows and yields the first match as a 1-based
+		// index, or zero. Check the exact editor row in the tmux command queue.
+		fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(row)), cursor.Row+1),
+	}
+	// Older tmux versions bound nested format expansion at ten levels.
+	// Each comparison yields one boolean. A false or absent value fails.
+	return "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
+}
+
+// PasteUsageMonitor stages just the fixed monitor text. Submit is a separate
+// step because the Worker must see precisely that text in the composer first.
+func (h *Host) PasteUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) {
+		return term.ErrPaneChanged
+	}
+	_, err := h.pasteWithPredicate(ctx, pane, ops.UsageMonitorPrompt, pane, false, monitorPredicate(pane, sid, cursor, row))
+	return err
+}
+
+// SubmitUsageMonitor checks the same terminal restrictions in the command
+// queue that sends Enter. The caller has reviewed the exact staged composer.
+func (h *Host) SubmitUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) || checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
+		return term.ErrPaneChanged
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return err
+	}
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	okToken, err := newToken("ok")
+	if err != nil {
+		return err
+	}
+	refusedToken, err := newToken("refused")
+	if err != nil {
+		return err
+	}
+	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, monitorPredicate(pane, sid, cursor, row),
+		"send-keys -t "+quoted+" Enter ; display-message -p "+okToken, "display-message -p "+refusedToken)
+	if lines := strings.Fields(string(out)); len(lines) > 0 {
+		switch lines[len(lines)-1] {
+		case okToken:
+			return nil
+		case refusedToken:
+			return term.ErrPaneChanged
+		}
+	}
+	return errors.New("tmux did not confirm monitor submission")
+}

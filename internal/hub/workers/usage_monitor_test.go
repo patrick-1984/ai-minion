@@ -1,0 +1,73 @@
+package workers
+
+import (
+	"context"
+	"encoding/json"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+)
+
+func TestUsageMonitorFinalAdmission(t *testing.T) {
+	w := wAlicePi1
+	expected := Online{WorkerID: w.ID, OwnerID: w.OwnerID, TranscriptHash: []byte("first-connection"),
+		Ops:      []string{ops.OpSendText, ops.OpWorkerUsage},
+		Features: []string{proto.FeatureUsageMonitorV1, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextSubmit}}
+	slices.Sort(expected.Features)
+	target := ops.UsageMonitorTarget{Name: "research", SessionID: ops.UsageID("sid"), Binding: ops.UsageID("birth"),
+		Harness: "claude", Provider: "Anthropic", AuthMode: "subscription", AccountID: ops.UsageID("stable"), ExpiresAt: time.Now().Add(30 * time.Second).UnixMilli()}
+	a := ops.SendTextArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, Target: ops.Target{WorkerID: w.ID, SessionName: target.Name},
+		Text: ops.UsageMonitorPrompt, AgentOnly: true, Submit: true, Monitor: &target}
+	for _, tc := range []string{"unchanged", "unmarked", "reconnect", "reassigned", "downgrade", "pending"} {
+		t.Run(tc, func(t *testing.T) {
+			r := newRig(t, nil)
+			r.be.online[w.ID] = expected
+			r.be.beforeOpen = func(b *fakeBackend) {
+				on := b.online[w.ID]
+				switch tc {
+				case "reconnect":
+					on.TranscriptHash = []byte("replacement")
+				case "reassigned":
+					on.OwnerID = idBob
+				case "downgrade":
+					on.Features = nil
+				case "pending":
+					on.Pending = true
+				}
+				b.online[w.ID] = on
+			}
+			st := newFakeStream(resultFrame(t, ops.WriteResult{Outcome: ops.OutcomeDelivered}))
+			r.script(st)
+			checked := 0
+			_, err := r.rt.CallUsageMonitor(t.Context(), expected, a, func(context.Context) (bool, error) {
+				checked++
+				return tc != "unmarked", nil
+			})
+			if tc == "unchanged" {
+				if err != nil || checked != 1 {
+					t.Fatalf("valid reservation: %v, checks %d", err, checked)
+				}
+				req := st.request(t)
+				if req.RequestID != a.RequestID || req.Origin.Kind != proto.OriginUser || req.Origin.UserID != w.OwnerID || req.Origin.ActorID != "" || req.TargetWorkerID != "" {
+					t.Fatalf("wrong owner or stamp: %+v", req)
+				}
+			} else if tc == "reconnect" && code(err) != proto.CodeWorkerOffline {
+				t.Fatalf("same-owner reconnect must allow a later check: %v", err)
+			} else if err == nil || len(st.written) != 0 {
+				t.Fatalf("stale dispatch wrote %d frames, error %v", len(st.written), err)
+			}
+		})
+	}
+	// The same fields may not enter through normal, local or brokered calls.
+	r := newRig(t, nil)
+	raw, _ := json.Marshal(a)
+	for _, args := range []any{a, &a, json.RawMessage(raw)} {
+		_, err := r.rt.Call(t.Context(), CallRequest{Principal: routeAlice(), WorkerID: w.ID, Session: target.Name, Op: ops.OpSendText, Args: args})
+		if code(err) != proto.CodeForbidden || r.be.openCount() != 0 {
+			t.Fatalf("unscheduled operation was admitted: %T, %v", args, err)
+		}
+	}
+}

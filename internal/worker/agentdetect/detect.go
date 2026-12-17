@@ -255,6 +255,32 @@ func (d *Detector) Locate(ctx context.Context, in Input) (Result, int) {
 	return d.locate(ctx, in, true)
 }
 
+// ForegroundPID identifies the one verified process running the expected
+// harness in the pane's foreground group. A displayed command is not proof.
+func (d *Detector) ForegroundPID(ctx context.Context, root int, harness string) int {
+	if root <= 0 || d.procs == nil {
+		return 0
+	}
+	all, err := d.procs.Processes(ctx)
+	if err != nil {
+		return 0
+	}
+	tree := descendants(all, root)
+	pid := 0
+	for _, p := range tree {
+		if !p.Running() || !inPaneForeground(tree[0], p) {
+			continue
+		}
+		if a := d.matchStrict(p.Args); a != nil && a.Name == harness {
+			if pid != 0 {
+				return 0
+			}
+			pid = p.PID
+		}
+	}
+	return pid
+}
+
 func (d *Detector) locate(ctx context.Context, in Input, telemetry bool) (Result, int) {
 	cmd := progName(in.Command)
 	var hinted *Agent

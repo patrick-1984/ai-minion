@@ -39,6 +39,7 @@ type nativeFailure struct {
 func (e nativeFailure) Error() string { return e.status }
 
 type nativeAccount struct {
+	LoggedIn         *bool  `json:"loggedIn"` // Claude Code
 	Plan             string `json:"planType"`
 	SubscriptionType string `json:"subscriptionType"`
 	APIKeySource     string `json:"apiKeySource"`
@@ -290,6 +291,12 @@ func nativeCommand(ctx context.Context, name string, args ...string) (*exec.Cmd,
 // codexAccount uses an independent native stdio connection. It never opens,
 // lists or resumes a thread and does not send the harness a prompt.
 func codexAccount(ctx context.Context, profile, expected string) (ops.UsageAccount, error) {
+	return codexAccountWith(ctx, profile, func(p codexStatusPipe) (ops.UsageAccount, error) {
+		return readCodexAccount(p, expected, time.Now())
+	})
+}
+
+func codexAccountWith(ctx context.Context, profile string, read func(codexStatusPipe) (ops.UsageAccount, error)) (ops.UsageAccount, error) {
 	cmd, err := nativeCommand(ctx, "codex", "app-server")
 	if err != nil {
 		return ops.UsageAccount{}, err
@@ -317,7 +324,7 @@ func codexAccount(ctx context.Context, profile, expected string) (ops.UsageAccou
 	scan := bufio.NewScanner(io.LimitReader(stdout, 512<<10))
 	scan.Buffer(make([]byte, 4096), 128<<10)
 	p := codexStatusPipe{scan, json.NewEncoder(stdin)}
-	account, err := readCodexAccount(p, expected, time.Now())
+	account, err := read(p)
 	if ctx.Err() != nil {
 		return ops.UsageAccount{}, ctx.Err()
 	}
@@ -325,6 +332,10 @@ func codexAccount(ctx context.Context, profile, expected string) (ops.UsageAccou
 }
 
 func readCodexAccount(p codexStatusPipe, expected string, now time.Time) (ops.UsageAccount, error) {
+	return readCodexAccountStatus(p, expected, now, false)
+}
+
+func readCodexAccountStatus(p codexStatusPipe, expected string, now time.Time, requireProof bool) (ops.UsageAccount, error) {
 	var err error
 	if err = p.request(1, "initialize", map[string]any{"clientInfo": map[string]string{"name": "minion_usage", "version": "1"}}, nil); err != nil {
 		return ops.UsageAccount{}, err
@@ -333,22 +344,33 @@ func readCodexAccount(p codexStatusPipe, expected string, now time.Time) (ops.Us
 		return ops.UsageAccount{}, err
 	}
 	var who struct {
-		Account *nativeAccount `json:"account"`
+		Account            json.RawMessage `json:"account"`
+		RequiresOpenAIAuth bool            `json:"requiresOpenaiAuth"`
 	}
 	if err = p.request(2, "account/read", map[string]bool{"refreshToken": false}, &who); err != nil {
 		return ops.UsageAccount{}, err
 	}
-	if who.Account == nil {
+	var account *nativeAccount
+	if len(who.Account) != 0 && json.Unmarshal(who.Account, &account) != nil {
+		return ops.UsageAccount{}, errors.New("invalid native account")
+	}
+	if account == nil {
+		if requireProof && (!who.RequiresOpenAIAuth || string(who.Account) != "null") {
+			return ops.UsageAccount{}, errors.New("no native authentication evidence")
+		}
 		return ops.UsageAccount{}, nativeAuthStatus{"unknown", "signed_out", "OpenAI"}
 	}
-	if who.Account.Type != "chatgpt" {
+	if requireProof && !who.RequiresOpenAIAuth {
+		return ops.UsageAccount{}, nativeAuthStatus{"unknown", "configured", ""}
+	}
+	if account.Type != "chatgpt" {
 		mode := "unknown"
-		if who.Account.Type == "apiKey" || who.Account.Type == "amazonBedrock" {
+		if account.Type == "apiKey" || account.Type == "amazonBedrock" {
 			mode = "api"
 		}
-		return ops.UsageAccount{}, nativeAuthStatus{mode, "configured", map[string]string{"amazonBedrock": "Amazon Bedrock", "apiKey": "OpenAI"}[who.Account.Type]}
+		return ops.UsageAccount{}, nativeAuthStatus{mode, "configured", map[string]string{"amazonBedrock": "Amazon Bedrock", "apiKey": "OpenAI"}[account.Type]}
 	}
-	a, ok := subscriptionAccount("OpenAI", *who.Account, now.UnixMilli())
+	a, ok := subscriptionAccount("OpenAI", *account, now.UnixMilli())
 	if !ok {
 		return a, errors.New("account identity unavailable")
 	}
@@ -651,7 +673,7 @@ func withoutUsageEnv(names ...string) []string {
 	})
 }
 
-func readClaudeAuth(ctx context.Context, profileDir string, active *ClaudeUsageProfile) (nativeAccount, bool) {
+func readClaudeAuth(ctx context.Context, profileDir string, active *ClaudeUsageProfile, ignoreEnv ...string) (nativeAccount, bool) {
 	var n nativeAccount
 	cmd, err := nativeCommand(ctx, "claude", "auth", "status")
 	if err != nil {
@@ -667,7 +689,7 @@ func readClaudeAuth(ctx context.Context, profileDir string, active *ClaudeUsageP
 		// The probe answers for the profile's own login: credentials that only
 		// this Worker's environment carries are not the profile's and must not
 		// turn its subscription into API access.
-		ambient := []string{profileEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}
+		ambient := append([]string{profileEnv, "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL"}, ignoreEnv...)
 		// Claude reads ~/.claude.json for the default profile. An override
 		// moves that login metadata into the chosen directory, even if it is
 		// ~/.claude. Preserve an override the user already set for this profile.

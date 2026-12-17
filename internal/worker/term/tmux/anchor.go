@@ -224,6 +224,10 @@ func (h *Host) PasteMarked(ctx context.Context, pane term.PaneRef, text string, 
 // only in counters, which asks for the rows of the pane before the paste
 // (tmux 3.8 or later) so that the mark can anchor a turn.
 func (h *Host) pasteGuarded(ctx context.Context, pane term.PaneRef, text string, expect term.PaneRef, counters bool) (term.DeliveryMark, error) {
+	return h.pasteWithPredicate(ctx, pane, text, expect, counters, keepPredicate(expect))
+}
+
+func (h *Host) pasteWithPredicate(ctx context.Context, pane term.PaneRef, text string, expect term.PaneRef, counters bool, predicate string) (term.DeliveryMark, error) {
 	if err := checkPaneID(pane.ID); err != nil {
 		return term.DeliveryMark{}, err
 	}
@@ -265,7 +269,7 @@ func (h *Host) pasteGuarded(ctx context.Context, pane term.PaneRef, text string,
 	if counters {
 		args = append(args, ";", "capture-pane", "-p", "-t", tgt, "-S", "-"+strconv.Itoa(markHistoryRows))
 	}
-	args = append(args, ";", "if-shell", "-F", "-t", tgt, keepPredicate(expect),
+	args = append(args, ";", "if-shell", "-F", "-t", tgt, predicate,
 		"paste-buffer -d -p -r -b "+buf+" -t "+quoted+" ; display-message -p "+okTok,
 		"delete-buffer -b "+buf+" ; display-message -p "+refTok)
 	// The output is kept when the invocation fails: a user hook on

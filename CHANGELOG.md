@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.14
+
+- A Worker owner can mark a Claude Code or Codex session for [subscription monitoring](docs/guides/usage.md#monitor-a-subscription-from-a-session) in **Usage → Sessions**. Private sign-in alerts and periodic checks leave ordinary session access intact.
+- A compatible Linux Worker can refresh a stale Claude subscription with one fixed, potentially billable turn in a verified idle, shared session. A new measurement is required before automatic repeat. Codex keeps its native quota reader. API keys and private consoles receive no automatic text.
+- The Hub keeps account freshness separate from display-source preferences. The Linux Worker preserves the original quota time when a status line redisplays old windows.
+
 ## v0.35.13
 
 - Linux Workers find active Claude Code and Codex profiles in isolated tmux sessions, associate subscription limits with the matching account and install permitted usage integrations without requiring console sharing.

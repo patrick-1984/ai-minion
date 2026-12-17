@@ -264,6 +264,73 @@
       "UsageListResult": {
         "type": "object",
         "properties": {
+          "monitors": {
+            "type": [
+              "null",
+              "array"
+            ],
+            "items": {
+              "type": "object",
+              "properties": {
+                "worker_id": {
+                  "type": "string"
+                },
+                "session_id": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "account_id": {
+                  "type": "string"
+                },
+                "harness": {
+                  "type": "string"
+                },
+                "provider": {
+                  "type": "string"
+                },
+                "auth_mode": {
+                  "type": "string"
+                },
+                "binding": {
+                  "type": "string"
+                },
+                "revision": {
+                  "type": "string"
+                },
+                "status": {
+                  "type": "string"
+                },
+                "login_required": {
+                  "type": "boolean"
+                },
+                "last_check": {
+                  "type": "integer"
+                },
+                "last_evidence": {
+                  "type": "integer"
+                },
+                "last_prompt": {
+                  "type": "integer"
+                },
+                "next_check": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "worker_id",
+                "session_id",
+                "name",
+                "harness",
+                "auth_mode",
+                "revision",
+                "status",
+                "login_required"
+              ],
+              "additionalProperties": false
+            }
+          },
           "events": {
             "type": [
               "null",
@@ -570,6 +637,9 @@
                   "type": "string"
                 },
                 "stop_source": {
+                  "type": "string"
+                },
+                "monitor_binding": {
                   "type": "string"
                 },
                 "gateway_spend": {
@@ -1627,6 +1697,47 @@
         ],
         "additionalProperties": false
       },
+      "UsageMonitorSetArgs": {
+        "type": "object",
+        "properties": {
+          "worker_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "binding": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "worker_id",
+          "session_id",
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
+      "UsageMonitorSetResult": {
+        "type": "object",
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "enabled"
+        ],
+        "additionalProperties": false
+      },
       "UsageReadbackArgs": {
         "type": "object",
         "additionalProperties": false
@@ -1762,6 +1873,9 @@
             "items": {
               "type": "object",
               "properties": {
+                "monitor_binding": {
+                  "type": "string"
+                },
                 "gateway_spend": {
                   "type": [
                     "null",
@@ -2592,6 +2706,16 @@
       "bearer": {
         "scheme": "bearer",
         "type": "http"
+      },
+      "csrfHeader": {
+        "in": "header",
+        "name": "X-Minion-CSRF",
+        "type": "apiKey"
+      },
+      "sessionCookie": {
+        "in": "cookie",
+        "name": "minion_session",
+        "type": "apiKey"
       }
     }
   },
@@ -2792,6 +2916,50 @@
         "summary": "Read authorized Worker, session or account usage statistics, including metadata for unshared sessions on your Workers."
       }
     },
+    "/api/v1/ops/usage_monitor_set": {
+      "post": {
+        "operationId": "usage_monitor_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsageMonitorSetArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageMonitorSetResult"
+                }
+              }
+            },
+            "description": "Authorized usage result"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HubError"
+                }
+              }
+            },
+            "description": "Hub API error"
+          }
+        },
+        "security": [
+          {
+            "csrfHeader": [],
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Mark or stop monitoring one of your Worker sessions from your own signed-in Hub session."
+      }
+    },
     "/api/v1/ops/usage_readback": {
       "post": {
         "operationId": "usage_readback",
@@ -2910,6 +3078,10 @@
   "security": [
     {
       "bearer": []
+    },
+    {
+      "csrfHeader": [],
+      "sessionCookie": []
     }
   ]
 }

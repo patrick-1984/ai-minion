@@ -25,13 +25,15 @@ func claudeStateEnabled(dir string, lookup func(string) (string, bool)) bool {
 
 func parseClaudeHarnessEvent(mode string, raw []byte, grant string, at time.Time) (store.HarnessEvent, bool) {
 	var n struct {
-		Session      string `json:"session_id"`
-		Event        string `json:"hook_event_name"`
-		Agent        string `json:"agent_id"`
-		Task         string `json:"task_id"`
-		Prompt       string `json:"prompt_id"`
-		Source       string `json:"source"`
-		Notification string `json:"notification_type"`
+		Session      string          `json:"session_id"`
+		Event        string          `json:"hook_event_name"`
+		Agent        string          `json:"agent_id"`
+		Task         string          `json:"task_id"`
+		Prompt       string          `json:"prompt_id"`
+		Source       string          `json:"source"`
+		Notification string          `json:"notification_type"`
+		Failure      json.RawMessage `json:"error"`
+		Schedules    json.RawMessage `json:"session_crons"`
 		Background   []struct {
 			ID   string `json:"id"`
 			Type string `json:"type"`
@@ -59,8 +61,14 @@ func parseClaudeHarnessEvent(mode string, raw []byte, grant string, at time.Time
 		e.Kind = "session_end"
 	case "UserPromptSubmit":
 		e.Kind, e.Entity = "turn_start", id(n.Prompt)
-	case "Stop", "StopFailure":
+	case "Stop":
+		e.Kind, e.Entity = "turn_succeeded", id(n.Prompt)
+	case "StopFailure":
 		e.Kind, e.Entity = "turn_end", id(n.Prompt)
+		var failure string
+		if json.Unmarshal(n.Failure, &failure) == nil && failure == "authentication_failed" {
+			e.Kind = "turn_auth_failed"
+		}
 	case "TaskCreated":
 		e.Kind, e.Entity = "task_start", id(n.Task)
 	case "TaskCompleted":
@@ -99,7 +107,16 @@ func parseClaudeHarnessEvent(mode string, raw []byte, grant string, at time.Time
 	case "wait_permission", "wait_input", "resume", "batch_end":
 		e.Entity = id(n.Agent)
 	}
-	if n.Background != nil && (mode == "Stop" || mode == "SubagentStop") {
+	if mode != "Stop" && mode != "SubagentStop" {
+		return e, true
+	}
+	// The scheduler needs only to know whether the provider reported pending
+	// wakeups. Do not retain or interpret any field of the entries.
+	var schedules []struct{}
+	if json.Unmarshal(n.Schedules, &schedules) == nil && schedules != nil && len(schedules) <= 256 {
+		e.SchedulesKnown, e.PendingSchedules = true, len(schedules) > 0
+	}
+	if n.Background != nil {
 		if len(n.Background) > 256 {
 			return e, false
 		}

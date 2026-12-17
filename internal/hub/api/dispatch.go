@@ -675,6 +675,11 @@ func (d *Dispatcher) decode(w http.ResponseWriter, r *http.Request, op ops.Op, r
 	// declare.
 	hidden := ""
 	for name := range obj {
+		// Dropping the monitor guard from a public call would turn it into
+		// ordinary terminal input. Refuse even a case variant.
+		if (op.Name == ops.OpSendText || op.Name == ops.OpWorkerUsage) && strings.EqualFold(name, "monitor") {
+			return nil, "", errUnknownMember("monitor")
+		}
 		if callerDeclared[op.Name][name] {
 			continue
 		}

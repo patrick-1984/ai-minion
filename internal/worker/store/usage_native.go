@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -213,6 +214,7 @@ func (s *Store) NativeUsage(ctx context.Context, report *ops.UsageReport, after 
 		}
 		n.ID = base.ID
 		n.StartedAt = base.StartedAt
+		n.MonitorBinding = base.MonitorBinding
 		report.Sessions[idx] = n
 		runs[n.NativeID] = idx
 		known[n.NativeID] = base.ID
@@ -404,12 +406,23 @@ func keepLimitsTime(ctx context.Context, tx *sql.Tx, row ops.UsageSession, a *op
 	if json.Unmarshal([]byte(body), &old) != nil || !account.Valid || json.Unmarshal([]byte(account.String), &previous) != nil {
 		return nil
 	}
-	activity, ok := apiActivity(row)
-	if before, known := apiActivity(old); !ok || !known || activity != before {
+	if previous.ID != a.ID || previous.Plan != a.Plan || previous.Source != "claude-statusline" || len(a.Windows) == 0 || len(previous.Windows) == 0 {
 		return nil
 	}
-	if previous.ID != a.ID || previous.Plan != a.Plan || previous.Source != "claude-statusline" || len(a.Windows) == 0 {
-		return nil
+	activity, ok := apiActivity(row)
+	before, known := apiActivity(old)
+	if ok && known {
+		if activity != before {
+			return nil
+		}
+	} else {
+		// A missing counter cannot attest a new response. A newly measured
+		// window still can. Compare the same set of windows at the same time
+		// to avoid treating expiry or a subset of old data as a measurement.
+		at := time.UnixMilli(a.ObservedAt)
+		if !reflect.DeepEqual(ops.MergeUsageWindows(at, previous.Windows), ops.MergeUsageWindows(at, previous.Windows, a.Windows)) {
+			return nil
+		}
 	}
 	if previous.ObservedAt > 0 && previous.ObservedAt < a.ObservedAt {
 		a.ObservedAt = previous.ObservedAt
@@ -465,18 +478,24 @@ func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now
 		return err
 	}
 	readings := [][]ops.UsageWindow{a.Windows}
+	carrying := len(a.Windows) == 0
+	var carriedAt int64
 	for _, text := range previous {
 		var old ops.UsageAccount
-		if json.Unmarshal([]byte(text), &old) != nil || old.ID != a.ID || old.Source != "claude-statusline" || old.Plan != a.Plan {
+		if json.Unmarshal([]byte(text), &old) != nil || old.ID != a.ID || old.Source != "claude-statusline" || old.Plan != a.Plan || len(old.Windows) == 0 {
 			continue // another plan: its limits no longer apply
 		}
 		readings = append(readings, old.Windows)
+		carriedAt = max(carriedAt, old.ObservedAt)
 	}
 	if len(readings) > 1 {
 		a.Windows = ops.MergeUsageWindows(now, readings...)
 	}
 	if len(a.Windows) > 0 {
 		a.Source = "claude-statusline"
+		if carrying && carriedAt > 0 {
+			a.ObservedAt = min(a.ObservedAt, carriedAt)
+		}
 	}
 	return nil
 }

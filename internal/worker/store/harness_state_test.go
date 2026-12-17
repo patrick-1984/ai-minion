@@ -75,6 +75,135 @@ func TestHarnessActivityExpiresEvenWithHeartbeats(t *testing.T) {
 	}
 }
 
+func TestUsageMonitorCanCorroborateAnIdleSessionAfterQuotaAgesOut(t *testing.T) {
+	ctx := t.Context()
+	st := openStore(t, t.TempDir())
+	enrollment := Enrollment{HubPub: pubKey(1), WorkerID: "work", Owner: "owner", OwnerID: "owner-id"}
+	if err := st.SaveEnrollment(ctx, enrollment); err != nil {
+		t.Fatal(err)
+	}
+	storeApprovedUsageWelcome(t, st, enrollment)
+	grant, err := st.UsageMonitorGrantID(ctx, enrollment.WorkerID, enrollment.OwnerID)
+	if err != nil || grant == "" {
+		t.Fatalf("no approved monitor grant: %v", err)
+	}
+	now := time.Now()
+	start := now.Add(-21 * time.Minute)
+	settled := now.Add(-20 * time.Minute)
+	e := HarnessEvent{Session: "idle", Pane: "%1", Created: start.Unix(), Harness: "claude", ProcessPID: os.Getpid(),
+		ProcessBirth: agentdetect.ProcessBirth(os.Getpid()), NativeID: ops.UsageID("fake monitor"), At: start, Kind: "session_start"}
+	if e.ProcessBirth == "" {
+		t.Skip("process lifetime unavailable on this platform")
+	}
+	add := func(at time.Time, kind string, registry map[string]string) {
+		t.Helper()
+		e.At, e.Kind, e.Registry = at, kind, registry
+		if err := st.RecordHarnessEvent(ctx, grant, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	add(start, "session_start", nil)
+	add(settled, "turn_end", map[string]string{})
+	add(settled.Add(time.Second), "heartbeat", nil)
+	if _, ok, err := st.NativeHarnessState(ctx, e.Session, e.Pane, e.Harness, e.Created, now); err != nil || ok {
+		t.Fatalf("ordinary display state must expire after idle silence: %t, %v", ok, err)
+	}
+	got, ok, err := st.MonitorHarnessState(ctx, e.Session, e.Pane, e.Harness, e.Created, now)
+	if err != nil || !ok || got.State != ops.PaneStateStable || !got.RuntimeKnown || got.LastHeartbeat.IsZero() {
+		t.Fatalf("monitor lost an idle session's bounded local evidence: %+v, %t, %v", got, ok, err)
+	}
+	if _, ok, err := st.MonitorHarnessState(ctx, e.Session, e.Pane, e.Harness, e.Created, now.Add(UsageMonitorStateAge)); err != nil || ok {
+		t.Fatalf("monitor accepted aged-out evidence: %t, %v", ok, err)
+	}
+	add(now.Add(-time.Minute), "turn_start", nil)
+	got, ok, err = st.MonitorHarnessState(ctx, e.Session, e.Pane, e.Harness, e.Created, now)
+	if err != nil || !ok || got.State != ops.PaneStateBusy {
+		t.Fatalf("monitor lost a more recent turn: %+v, %t, %v", got, ok, err)
+	}
+}
+
+func TestUsageMonitorAuthenticationEvidenceSurvivesOnlyUntilSuccess(t *testing.T) {
+	ctx := t.Context()
+	st := openStore(t, t.TempDir())
+	enrollment := Enrollment{HubPub: pubKey(1), WorkerID: "work", Owner: "owner", OwnerID: "owner-id"}
+	if err := st.SaveEnrollment(ctx, enrollment); err != nil {
+		t.Fatal(err)
+	}
+	storeApprovedUsageWelcome(t, st, enrollment)
+	grant, err := st.UsageMonitorGrantID(ctx, enrollment.WorkerID, enrollment.OwnerID)
+	if err != nil || grant == "" {
+		t.Fatalf("no approved monitor grant: %v", err)
+	}
+	now := time.Now()
+	start := now.Add(-26 * time.Hour)
+	e := HarnessEvent{Session: "idle", Pane: "%1", Created: start.Unix(), Harness: "claude", ProcessPID: os.Getpid(),
+		ProcessBirth: agentdetect.ProcessBirth(os.Getpid()), NativeID: ops.UsageID("fake monitor")}
+	if e.ProcessBirth == "" {
+		t.Skip("process lifetime unavailable on this platform")
+	}
+	add := func(at time.Time, kind string) {
+		t.Helper()
+		e.At, e.Kind = at, kind
+		if err := st.RecordHarnessEvent(ctx, grant, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(pane, want string) {
+		t.Helper()
+		got, err := st.MonitorAuthEvidence(ctx, e.Session, pane, e.Created, e.ProcessPID, e.ProcessBirth, now)
+		if err != nil || got != want {
+			t.Fatalf("auth evidence in %s = %q, %v; want %q", pane, got, err, want)
+		}
+	}
+	add(start, "session_start")
+	add(start.Add(time.Second), "turn_auth_failed")
+	check(e.Pane, "pending")
+	add(now.Add(-4*time.Minute), "turn_end")
+	add(now.Add(-3*time.Minute), "heartbeat")
+	check(e.Pane, "failed")
+	check("%2", "")
+	e.NativeID = ops.UsageID("new conversation")
+	add(now.Add(-2*time.Minute), "session_start")
+	check(e.Pane, "pending")
+	add(now.Add(-time.Minute), "turn_succeeded")
+	check(e.Pane, "")
+}
+
+func TestUsageMonitorSchedulesDoNotChangeOrdinaryState(t *testing.T) {
+	now := time.Now()
+	makeEvent := func(kind string, offset time.Duration, known, pending bool, registry map[string]string) HarnessEvent {
+		t.Helper()
+		e := HarnessEvent{Kind: kind, NativeID: "fixture", Harness: "claude", At: now.Add(offset), Registry: registry, SchedulesKnown: known, PendingSchedules: pending}
+		raw, err := encodeHarnessRegistry(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var replay HarnessEvent
+		if err := decodeHarnessRegistry(string(raw), &replay); err != nil {
+			t.Fatal(err)
+		}
+		e.SchedulesKnown, e.PendingSchedules, e.Registry = replay.SchedulesKnown, replay.PendingSchedules, replay.Registry
+		return e
+	}
+	first := makeEvent("turn_succeeded", -time.Minute, true, true, nil)
+	if first.Registry != nil {
+		t.Fatal("schedule-only evidence claimed knowledge of the task registry")
+	}
+	events := []HarnessEvent{first}
+	check := func(known, pending bool) {
+		t.Helper()
+		state, ok := projectHarness(events, "claude", now)
+		if !ok || state.State != ops.PaneStateStable || state.Reason != "" || state.SchedulesKnown != known || state.PendingSchedules != pending {
+			t.Fatalf("schedule projection = %+v, want stable, known=%t pending=%t", state, known, pending)
+		}
+	}
+	check(true, true)
+	events = append(events, makeEvent("subagent_end", -30*time.Second, false, false, map[string]string{}))
+	check(false, true)
+	events = append(events, makeEvent("subagent_end", -time.Second, true, false, map[string]string{}))
+	check(true, false)
+}
+
 func TestHarnessJournalConsentRestartAndPaneGeneration(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()

@@ -74,6 +74,10 @@ const (
 	// announces no op for it and nothing but the Hub's own authenticated
 	// connection can reach it. Announced only when the Worker can publish.
 	FeatureUsageReadbackV1 = "usage_readback_v1"
+
+	// FeatureUsageMonitorV1 binds scheduled usage checks and guarded
+	// prompts to the selected Worker, session, profile and foreground agent.
+	FeatureUsageMonitorV1 = "usage.monitor.v1"
 	// FeatureSessionInstanceV1 is reserved for the whole instance contract:
 	// instance ids in sessions_list, instance-aware session events, and the
 	// refusal of a target that names another instance than the session behind

@@ -39,6 +39,7 @@ type usagePage struct {
 	// Shared holds the buckets their owners made visible to everyone on
 	// this Hub, as read-only aggregate slots.
 	Shared usagePreview
+	usageMonitors
 	// ExporterMissing names the Workers with Claude Code but without the
 	// Minion exporter; ExporterInstalled is true when any Worker has it.
 	ExporterMissing   []string
@@ -534,6 +535,7 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	if err := c.CallOp(r, ops.OpUsageList, args, &p.Rows); err != nil {
 		return nil, err
 	}
+	p.usageMonitors = newUsageMonitors(p.Private, u.ID, p.Workers, p.Rows)
 	accounts, next := p.Rows.Accounts, p.Rows.Next
 	switch section {
 	case "workers":
@@ -717,6 +719,11 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 		view = "overview"
 	}
 	switch r.PathValue("action") {
+	case "monitor":
+		if message := setUsageMonitor(r, c); message != "" {
+			writeResultError(w, message)
+			return
+		}
 	case "refresh":
 		usageRefresh(w, r, c)
 		return
