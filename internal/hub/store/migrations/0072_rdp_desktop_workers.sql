@@ -79,3 +79,22 @@ CREATE TABLE rdp_desktop_grants (
 );
 
 CREATE INDEX rdp_desktop_grants_source ON rdp_desktop_grants (source_worker_id);
+
+-- A change of the source's enrollment generation (reassignment, new key,
+-- approval change, owner disabled; migration 0067) ends its desktop grants
+-- for good: each leaves an audit row (actor 'system', action
+-- 'rdp.grant.end', its grant ID) and is deleted. The withdrawal list
+-- records the end (the reassignment itself, and the Hub's start from the
+-- audit rows), so a restored older copy cannot bring the grant back.
+CREATE TRIGGER rdp_desktop_grant_source_changed AFTER UPDATE OF rdp_epoch ON workers
+WHEN NEW.rdp_epoch <> OLD.rdp_epoch
+BEGIN
+    INSERT INTO audit_events (id, ts, actor, action, target, outcome, source, grant_id, detail)
+    SELECT lower(printf('%s-%s-7%s-%s%s-%s', substr(printf('%012x', n.ms), 1, 8), substr(printf('%012x', n.ms), 9, 4),
+               substr(hex(randomblob(2)), 1, 3), substr('89ab', 1 + (random() & 3), 1),
+               substr(hex(randomblob(2)), 1, 3), hex(randomblob(6)))),
+           n.ms, 'system', 'rdp.grant.end', g.desktop_id, 'success', '', g.id, 'cause=source_changed'
+    FROM rdp_desktop_grants g, grant_audit_now n
+    WHERE g.source_worker_id = NEW.id;
+    DELETE FROM rdp_desktop_grants WHERE source_worker_id = NEW.id;
+END;

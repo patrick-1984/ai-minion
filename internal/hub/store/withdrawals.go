@@ -819,12 +819,56 @@ func heldWithdrawals(ctx context.Context, tx *sql.Tx, tables map[string]bool) ([
 			return w, nil
 		}})
 	}
+	if tables["rdp_desktop_grants"] && grantIDs {
+		// Desktop access that a person revoked or that ended with a change
+		// of its source Worker's enrollment, and deleted desktop Workers,
+		// read from their audit rows.
+		queries = append(queries,
+			heldQuery{"audit_events", `SELECT grant_id, MIN(ts) FROM audit_events
+			 WHERE action IN ('` + AuditActionRDPRevoke + `', '` + AuditActionRDPGrantEnd + `') AND outcome = 'success' AND grant_id <> ''
+			 GROUP BY grant_id ORDER BY 2, 1`, revoked(WithdrawalRDPDesktopGrantRevoked)},
+			heldQuery{"audit_events", `SELECT target, MIN(ts) FROM audit_events
+			 WHERE action = '` + AuditActionRDPDelete + `' AND outcome = 'success' AND target <> ''
+			 GROUP BY target ORDER BY 2, 1`, revoked(WithdrawalRDPDesktopRemoved)})
+	}
 	for _, q := range queries {
 		if err := query(q.table, q.q, q.scan); err != nil {
 			return nil, err
 		}
 	}
 	return out, nil
+}
+
+// Audit actions of desktop withdrawals: a revoked desktop grant (its grant
+// ID), a desktop grant ended by its source's enrollment change (written by a
+// trigger) and a deleted desktop Worker (its ID as the target).
+const (
+	AuditActionRDPRevoke   = "rdp.revoke"
+	AuditActionRDPGrantEnd = "rdp.grant.end"
+	AuditActionRDPDelete   = "rdp.delete"
+)
+
+// rdpDesktopGrantsEnded returns the withdrawal lines of the desktop grants
+// whose source is the Worker id, read in tx before a change that ends them.
+func rdpDesktopGrantsEnded(ctx context.Context, tx *sql.Tx, id string, atMS int64) ([]Withdrawal, error) {
+	var n int
+	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'rdp_desktop_grants'`).Scan(&n); err != nil || n == 0 {
+		return nil, err
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT id FROM rdp_desktop_grants WHERE source_worker_id = ? ORDER BY id`, id)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	var out []Withdrawal
+	for rows.Next() {
+		var g string
+		if err := rows.Scan(&g); err != nil {
+			return nil, err
+		}
+		out = append(out, Withdrawal{Kind: WithdrawalRDPDesktopGrantRevoked, ID: g, At: withdrawalAt(atMS)})
+	}
+	return out, rows.Err()
 }
 
 // auditGrantPair is the pair of a converted grant from the source
