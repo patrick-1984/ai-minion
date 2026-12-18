@@ -45,6 +45,31 @@ Choose **Share**, pick an approved Worker, choose its access and choose **Grant 
 
 Remove an entry in **Share** to stop further access. A Worker must receive a fresh grant after reassignment. The grant cannot open a new desktop or approve a certificate.
 
+## Desktop Workers
+
+Save a desktop as a Worker when agents should use it again after it reconnects, or when two desktops should be used in parallel by agents on different Workers.
+
+- **Save as Worker** in the **New connection** form saves the address, user name, domain and size in one action, also when the desktop is offline or was never connected. With a password in the form, the Hub then signs in at once (after the usual certificate review). On a live desktop, **Save as Worker** in the toolbar keeps the running connection; it gets a new desktop ID and its live shares end.
+- The Hub never stores the password. After every Hub restart the desktop shows **Sign-in needed**. Choose **Sign in** under **Desktop workers** and enter the password once; nothing reconnects by itself.
+- A signed-in desktop Worker stays online after your browser sign-in ends, until the Hub restarts, you choose **Disconnect** or **Delete**, its certificate trust changes, or you stop being an administrator (a role change, deactivation or password reset). Becoming an administrator again does not reopen it.
+- The desktop Worker appears on the **Workers** page under **Desktop workers** and in `workers_list` with `kind` `desktop` and a `desktop.state`: `online`, `offline` (you disconnected it), `sign_in_needed`, `review_certificate` or `unreachable`. Only its owner sees it, in the owner's own browser session. It has no sessions and answers no Worker operation: `sessions_list`, `send_text`, file, update, grant, API-key and reassignment requests that name it return `unsupported_op`. Its owner is fixed.
+- Each name is generated from your user name and the host (`alice-rdp-desktop-example`, `alice-rdp-2001-db8-7-3390` for `[2001:db8::7]:3390`), with a number when the same host is saved twice.
+
+Choose **Access** to give one approved Worker durable access. Pick the Worker and its access, then choose **Grant access**. Clipboard read and clipboard write are separate choices and stay off unless you choose them; writing needs control. The access covers the programs on that Worker that may use its desktop tools. It survives reconnects and Hub restarts, and ends when you revoke it, delete the desktop Worker, or the Worker is reassigned, re-keyed, unapproved or its owner disabled. Sessions, **Everyone** and a desktop as the source are not available. A revoked access stops the next call; an observation, input or clipboard copy that was waiting is refused, and a revocation returns after an effect already sent finished.
+
+| Access | Observe | Control | Read clipboard | Offer clipboard |
+| --- | --- | --- | --- | --- |
+| View | Yes | No | No | No |
+| View and read clipboard | Yes | No | Yes | No |
+| View and control | Yes | Yes | No | No |
+| View, control and read clipboard | Yes | Yes | Yes | No |
+| View, control and write clipboard | Yes | Yes | No | Yes |
+| View, control and use clipboard | Yes | Yes | Yes | Yes |
+
+Agents find a desktop Worker with `minion rdp_list`: each desktop carries `worker_id` and `worker_name`. The `desktop_id` changes with every sign-in; the Worker does not. Each desktop Worker has its own connection, so two agents on two Workers drive two desktops at the same time. Two Workers on one desktop take turns: input waits up to two seconds for the other writer. Programs on the same Worker share one writer identity on a desktop.
+
+Deleting a desktop Worker and revoking access are recorded in the Hub's withdrawal list, so restoring an older backup does not bring them back. A restored Hub never reopens a desktop.
+
 ## Use the local Worker CLI
 
 Use a compatible, enrolled desktop Worker. Run `minion rdp_list` to see the available desktop IDs, geometry and permissions. In the examples, set `DESKTOP` and `DESTINATION` to IDs from that list. These commands use the local Worker connection. Never supply an RDP password to a command.

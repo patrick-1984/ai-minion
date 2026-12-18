@@ -122,3 +122,15 @@ body:has(.rdp-expanded[open]) { overflow: hidden; }
 @media (max-width: 350px) {
   .rdp-dialog .rdp-fingerprint { grid-template-columns: repeat(2, max-content); }
 }
+
+/* Desktop workers (saved desktops): one row per Worker with its state and actions. */
+.rdp-saved { margin-top: 16px; }
+.rdp-saved-list li { grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.rdp-saved-list .rdp-saved-facts { display: grid; gap: 2px; min-width: 0; }
+.rdp-saved-list .rdp-saved-facts span { overflow-wrap: anywhere; }
+.rdp-saved-list .rdp-buttons { justify-content: flex-end; flex-wrap: wrap; }
+.rdp-saved-list li[data-focus] { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-subtle); }
+@media (max-width: 640px) {
+  .rdp-saved-list li { grid-template-columns: minmax(0, 1fr); }
+  .rdp-saved-list .rdp-buttons { justify-content: flex-start; }
+}

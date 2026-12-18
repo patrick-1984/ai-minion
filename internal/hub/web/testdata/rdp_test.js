@@ -293,8 +293,73 @@ async function connectionTest(state, approve) {
   }
 }
 
+// Save as Worker: one action from the form. The save carries the address and
+// login name, never the password; the sign-in that follows reviews the saved
+// desktop without credentials and sends the password only with its connect.
+async function saveWorkerTest(state) {
+  const elements = new Map();
+  const el = (id) => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
+  el('rdp-address').value = 'desktop.example';
+  el('rdp-username').value = 'test-user';
+  el('rdp-password').value = 'test-password';
+  el('rdp-resolution').value = '1440x900';
+  const peer = {address: 'desktop.example:3389', fingerprint: 'a1'.repeat(32), challenge: 'test-challenge'};
+  const savedDesk = {worker_id: 'w-desk', worker_name: 'root-rdp-desktop-example', address: peer.address, username: 'test-user', state: 'sign_in_needed'};
+  const desk = {desktop_id: 'test-desktop', address: peer.address, owner: true, authenticated: true, worker_id: 'w-desk', worker_name: savedDesk.worker_name};
+  const requests = [];
+  let connected = false;
+  const script = fs.readFileSync(path.join(__dirname, '../static/rdp.js'), 'utf8');
+  vm.runInNewContext(script, {
+    document: {
+      getElementById: el, querySelector: () => ({content: 'test-session-csrf'}), addEventListener() {},
+      createElement: () => new Element(),
+    },
+    window: {
+      MinionRDPScreen: class { update() {} status() {} empty() {} disarm() {} cancelSelection() {} fit() {} },
+      addEventListener() {},
+    },
+    crypto, AbortController, setTimeout: () => 1, clearTimeout() {},
+    async fetch(url, request) {
+      const args = JSON.parse(request.body);
+      requests.push({url, args});
+      let answer = {desktops: connected ? [desk] : [], can_connect: true, saved: [savedDesk]};
+      if (args.action === 'save') answer = {state: 'saved', saved: savedDesk};
+      if (args.action === 'inspect') answer = {state, peer};
+      if (args.action === 'connect') {
+        connected = true;
+        answer = {state: 'connected', desktop: desk};
+      }
+      return {ok: true, json: async () => answer};
+    },
+  });
+  await new Promise(setImmediate);
+  await el('rdp-save-worker').fire('click');
+  await new Promise(setImmediate);
+  const manage = () => requests.filter(({url}) => url === '/api/v1/ops/rdp_manage').map(({args}) => args);
+  const save = manage()[0];
+  assert.equal(save.action, 'save');
+  assert.match(save.save_key, /^[0-9a-f]{8}-[0-9a-f]{4}-7/);
+  delete save.save_key;
+  assert.deepEqual(save, {action: 'save', address: 'desktop.example', username: 'test-user', domain: '', width: 1440, height: 900}, 'a save never carries the password');
+  assert.deepEqual(manage()[1], {action: 'inspect', desktop_worker_id: 'w-desk'}, 'the review of a saved desktop is credential-free');
+  if (state !== 'ready') {
+    assert.equal(manage().length, 2, 'the password waits for the certificate approval');
+    el('rdp-trust-approve').fire('click');
+    await new Promise(setImmediate);
+  }
+  assert.deepEqual(manage()[2], {action: 'connect', desktop_worker_id: 'w-desk', address: peer.address, challenge: peer.challenge,
+    fingerprint: peer.fingerprint, confirm: state !== 'ready', password: 'test-password'});
+  assert.equal(manage().length, 3);
+  assert.equal(el('rdp-password').value, '');
+  assert.equal(el('rdp-username').value, '');
+  assert.equal(el('rdp-share-open').hidden, true, 'a saved desktop has no live share');
+  assert.equal(el('rdp-access-open').hidden, false, 'a saved desktop offers its access form');
+}
+
 (async () => {
   coordinateAndKeyTests();
+  await saveWorkerTest('ready');
+  await saveWorkerTest('trust_required');
   await frameTests();
   await observeTests();
   await writeTests();

@@ -296,6 +296,9 @@ type SessionRow struct {
 type Dashboard struct {
 	Workers  []WorkerRow
 	Sessions []SessionRow
+	// Desktops are the caller's saved RDP desktops (desktop Workers). They
+	// are listed apart: they host no sessions and take no Worker action.
+	Desktops []DesktopRow
 	// Notice is a sentence shown above the tables, for example when this Hub
 	// does not serve the Worker list or the session list.
 	Notice string
@@ -434,6 +437,8 @@ const maxAttention = 8
 type DashboardView struct {
 	Workers  []WorkerRow
 	Sessions []SessionRow
+	// Desktops are the desktop Workers that match the filter.
+	Desktops []DesktopRow
 	Notice   string
 	// ShowOwner is true in the "all users" scope.
 	ShowOwner bool
@@ -686,6 +691,11 @@ func newFilteredView(d Dashboard, all bool, f ListFilter) DashboardView {
 		w.Sessions = nil
 		if f.matchWorker(w) {
 			v.Workers = append(v.Workers, w)
+		}
+	}
+	for _, x := range d.Desktops {
+		if f.matchDesktop(x) {
+			v.Desktops = append(v.Desktops, x)
 		}
 	}
 	workerAt := map[string]int{}
@@ -1305,6 +1315,10 @@ func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 	}
 	d.Admin = isAdminRequest(r)
 	for _, w := range wl.Workers {
+		if w.Desktop != nil {
+			d.Desktops = append(d.Desktops, newDesktopRow(w))
+			continue
+		}
 		d.Workers = append(d.Workers, WorkerRow{
 			ID: w.ID, Number: w.Number, Name: w.Name, Owner: w.Owner, Kind: w.Kind, Online: w.Online, Version: w.ProtoVersion,
 			Pending: w.Pending, Fingerprint: w.Fingerprint, FingerprintWords: w.FingerprintWords, EnrollAddr: w.EnrollAddr,

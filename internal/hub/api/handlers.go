@@ -85,6 +85,10 @@ type Registry struct {
 	catalog *ops.Registry
 	byName  map[string]entry
 	targets TargetResolver
+	// desktopGuard and desktopList know the saved RDP desktops
+	// (SetDesktops).
+	desktopGuard DesktopGuard
+	desktopList  DesktopLister
 }
 
 // NewRegistry returns an empty handler registry for the operations of

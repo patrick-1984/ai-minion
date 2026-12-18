@@ -40,7 +40,26 @@
   <button type="submit" class="btn btn-secondary" data-control="update-all">Update all outdated ({{.UpdatableWorkers}})</button>
   <span class="muted" data-restart-impact>Each installs the signed release and restarts; tmux sessions keep running, and an Android app installs when no client is attached and no agent is busy.</span>
 </form>
-{{end}}{{if .Workers}}{{template "worker_table" .}}{{else if not .TotalWorkers}}{{template "no_workers"}}{{else}}{{template "no_match" (.NoMatch "workers")}}{{end}}{{end}}
+{{end}}{{if .Workers}}{{template "worker_table" .}}{{else if not .TotalWorkers}}{{if not .Desktops}}{{template "no_workers"}}{{end}}{{else}}{{template "no_match" (.NoMatch "workers")}}{{end}}{{if .Desktops}}{{template "desktop_worker_table" .}}{{end}}{{end}}
+
+{{/* Saved RDP desktops (desktop Workers): listed to their owner, apart from the enrolled Workers. They host no sessions and
+take no Worker action; each opens its own view on RDP Desktops (sign in, access, disconnect, delete). */}}
+{{define "desktop_worker_table"}}<section class="desktop-workers" aria-labelledby="desktop-workers-h" data-desktop-workers>
+  <div class="section-head"><h2 id="desktop-workers-h">Desktop workers</h2><a href="/rdp" data-control="rdp-desktops">RDP Desktops</a></div>
+  <div class="table-wrap"><table class="rtable worker-table">
+    <thead><tr><th scope="col">Worker</th><th scope="col">Status</th><th scope="col">Desktop</th><th scope="col">Actions</th></tr></thead>
+    <tbody>
+    {{range .Desktops}}<tr data-desktop-worker="{{.ID}}">
+      <td data-label="Worker"><a href="{{.URL}}" class="cell-title">{{.Name}}</a></td>
+      <td data-label="Status"><span class="badge" data-tone="{{.Tone}}" data-desktop-state="{{.State}}">{{.StateText}}</span></td>
+      <td data-label="Desktop"><span class="cell-wrap">{{.Address}}</span></td>
+      <td data-label="Actions"><a class="btn btn-secondary" href="{{.URL}}" aria-label="Open desktop worker {{.Name}}">Open</a></td>
+    </tr>
+    {{end}}
+    </tbody>
+  </table></div>
+  <p class="muted" data-desktop-workers-note>A desktop worker is a remote desktop that the Hub keeps for you. Agents on the Workers you give access use it with rdp_list; it runs no sessions. Change it on RDP Desktops.</p>
+</section>{{end}}
 
 {{define "sessions_results"}}<p class="result-count" data-summary="{{.SessionsText}}">{{.SessionsText}}{{if .Filter.Active}} shown{{end}}.</p>
 {{if .Notice}}<p class="notice notice-info" role="status">{{.Notice}}</p>

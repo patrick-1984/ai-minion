@@ -50,6 +50,9 @@ func initRDP(_ context.Context, env *Env) error {
 	if err := s.register(handlers, calls, az); err != nil {
 		return err
 	}
+	// Saved desktops are desktop Workers: listed to their owner in
+	// workers_list and refused by every generic Worker operation.
+	handlers.SetDesktops(s, s.desktopWorkers)
 	env.OnStart(func(context.Context) error { s.start(); return nil })
 	env.OnStop(func(context.Context) error { s.stop(); return nil })
 	return nil
@@ -180,12 +183,18 @@ func (s *rdpBroker) perform(ctx context.Context, a rdpActor, name string, args a
 		target := x.DesktopID
 		if result.Desktop != nil {
 			target = result.Desktop.DesktopID
+		} else if x.DesktopWorkerID != "" {
+			target = x.DesktopWorkerID
 		}
 		outcome := "success"
 		if err != nil {
 			outcome = "failed"
 		}
-		s.record(ctx, a, "rdp."+x.Action, target, outcome)
+		// A successful save, pause, delete or grant committed its audit
+		// row with its change.
+		if err != nil || !rdpAuditedInStore(x.Action) {
+			s.record(ctx, a, "rdp."+x.Action, target, outcome)
+		}
 		return result, err
 	case *ops.RDPListArgs:
 		return s.list(ctx, a)
@@ -207,13 +216,35 @@ func (s *rdpBroker) perform(ctx context.Context, a rdpActor, name string, args a
 	return nil, rdpDenied()
 }
 
-func (s *rdpBroker) record(ctx context.Context, a rdpActor, action, target, result string) {
-	who := a.owner.user
-	if a.worker != "" {
-		who = "worker:" + a.worker
+func rdpAuditedInStore(action string) bool {
+	switch action {
+	case "save", "pause", "delete", "grant":
+		return true
 	}
-	if err := s.audit.Record(context.WithoutCancel(ctx), audit.Event{Actor: who, Action: action, Target: target, Outcome: result}); err != nil {
-		s.log.Warn("Could not record desktop audit event", "action", action)
+	return false
+}
+
+func (s *rdpBroker) record(ctx context.Context, a rdpActor, action, target, result string) {
+	s.recordEvent(ctx, a, audit.Event{Action: action, Target: target, Outcome: result})
+}
+
+// recordGrant records an effect on a live desktop with the saved desktop
+// Worker it belongs to and the exact grant that admitted it.
+func (s *rdpBroker) recordGrant(ctx context.Context, a rdpActor, action string, d *rdpLease, g rdpGrant, result string) {
+	ev := audit.Event{Action: action, Target: d.id, Outcome: result, GrantID: g.id}
+	if d.saved != nil {
+		ev.Detail = "desktop_worker=" + d.saved.id
+	}
+	s.recordEvent(ctx, a, ev)
+}
+
+func (s *rdpBroker) recordEvent(ctx context.Context, a rdpActor, ev audit.Event) {
+	ev.Actor = a.owner.user
+	if a.worker != "" {
+		ev.Actor = "worker:" + a.worker
+	}
+	if err := s.audit.Record(context.WithoutCancel(ctx), ev); err != nil {
+		s.log.Warn("Could not record desktop audit event", "action", ev.Action)
 	}
 }
 
@@ -226,6 +257,9 @@ func (s *rdpBroker) list(ctx context.Context, actor rdpActor) (ops.RDPListResult
 		}
 		for _, p := range pins {
 			res.Trusted = append(res.Trusted, ops.RDPPeer{Address: p.Address, Fingerprint: p.Fingerprint, Security: p.Security, Pinned: true})
+		}
+		if res.Saved, err = s.savedList(ctx, actor.owner); err != nil {
+			return res, rdpFailure(err)
 		}
 	}
 	for _, d := range s.entries() {
@@ -251,6 +285,7 @@ func newRDPBroker(st *store.Store, a *audit.Log, log *slog.Logger) *rdpBroker {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &rdpBroker{db: st, audit: a, log: log, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		handshakes: make(map[string]rdpHandshake), desktops: make(map[string]*rdpLease), challenges: make(map[string]rdpChallenge), opening: make(map[rdpOwner]int),
+		slots: make(map[string]context.CancelFunc), status: make(map[string]string),
 		inspections: make(chan struct{}, 4), now: time.Now, inspect: desktop.Inspect,
 		connect: func(ctx context.Context, id string, cfg rdpclient.Config) (rdpProcess, error) {
 			return desktop.Connect(ctx, id, cfg)

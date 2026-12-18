@@ -748,6 +748,7 @@ internal/hub/api/app_install_audit_test.go	test	hub-app-jobs
 internal/hub/api/auth.go	runtime	hub-operation-dispatch
 internal/hub/api/auth_test.go	test	hub-operation-dispatch
 internal/hub/api/client_rule_test.go	test	hub-operation-dispatch
+internal/hub/api/desktop_guard.go	runtime	hub-worker-routing
 internal/hub/api/dispatch.go	runtime	hub-operation-dispatch
 internal/hub/api/dispatch_debug_test.go	test	hub-operation-dispatch
 internal/hub/api/dispatch_outcome_test.go	test	hub-operation-dispatch
@@ -1116,8 +1117,11 @@ internal/hub/server/mod_workers_test.go	test	hub-worker-connection
 internal/hub/server/publicurl.go	runtime	hub-runtime
 internal/hub/server/rdp_access.go	runtime	rdp-desktops
 internal/hub/server/rdp_connect.go	runtime	rdp-desktops
+internal/hub/server/rdp_desktop_api_test.go	test	rdp-desktops
+internal/hub/server/rdp_desktop_test.go	test	rdp-desktops
 internal/hub/server/rdp_drag.go	runtime	rdp-desktops
 internal/hub/server/rdp_effects.go	runtime	rdp-desktops
+internal/hub/server/rdp_saved.go	runtime	rdp-desktops
 internal/hub/server/rdp_test.go	test	rdp-desktops
 internal/hub/server/server.go	runtime	hub-runtime
 internal/hub/server/server_test.go	test	hub-runtime
@@ -1276,6 +1280,7 @@ internal/hub/store/migrations/0068_usage_maintenance.sql	migration	subscription-
 internal/hub/store/migrations/0069_usage_private_prompt.sql	migration	subscription-monitors
 internal/hub/store/migrations/0070_usage_monitor_handoff.sql	migration	subscription-monitors
 internal/hub/store/migrations/0071_usage_native_checks.sql	migration	hub-usage
+internal/hub/store/migrations/0073_rdp_desktop_workers.sql	migration	rdp-desktops
 internal/hub/store/migrations/0072_usage_context_clear.sql	migration	subscription-monitors
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
@@ -1297,6 +1302,8 @@ internal/hub/store/private_unix.go	runtime	hub-storage
 internal/hub/store/private_windows.go	runtime	hub-storage
 internal/hub/store/private_windows_test.go	test	hub-storage
 internal/hub/store/rdp.go	runtime	rdp-desktops
+internal/hub/store/rdp_desktop_test.go	test	rdp-desktops
+internal/hub/store/rdp_desktops.go	runtime	rdp-desktops
 internal/hub/store/rdp_test.go	test	rdp-desktops
 internal/hub/store/registrations.go	runtime	hub-enrollment
 internal/hub/store/registrations_approve_test.go	test	hub-enrollment
@@ -1408,6 +1415,8 @@ internal/hub/web/body_deadline_test.go	test	hub-runtime
 internal/hub/web/build_notice.go	runtime	hub-interface-shell
 internal/hub/web/build_notice_test.go	test	hub-interface-shell
 internal/hub/web/css_cascade_test.go	test	hub-interface-shell
+internal/hub/web/desktop_workers.go	runtime	rdp-desktops
+internal/hub/web/desktop_workers_test.go	test	rdp-desktops
 internal/hub/web/doc.go	reference	hub-interface-shell
 internal/hub/web/fold.go	runtime	hub-interface-shell
 internal/hub/web/htmx_inherit_test.go	test	hub-interface-forms

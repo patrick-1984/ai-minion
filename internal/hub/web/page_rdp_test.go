@@ -29,7 +29,9 @@ func TestRDPPage(t *testing.T) {
 			mustHave(t, r.Body.String(), `<h1>RDP Desktops</h1>`, `href="/rdp" aria-current="page"`,
 				`content="csrf-administrator"`, `id="rdp-password" type="password" autocomplete="off"`,
 				`src="/static/rdp-screen.js"`, `src="/static/rdp.js"`, `href="/static/rdp.css"`,
-				`id="rdp-trust-previous"`, `id="rdp-clip-text"`, `id="rdp-screen"`, `Focus region`)
+				`id="rdp-trust-previous"`, `id="rdp-clip-text"`, `id="rdp-screen"`, `Focus region`,
+				`id="rdp-save-worker"`, `Save as Worker`, `never the password`, `id="rdp-save-live"`, `id="rdp-saved-list"`,
+				`id="rdp-signin-password" type="password" autocomplete="off"`, `id="rdp-access-level"`, `Clipboard access is off unless you choose it`)
 			mustNotHave(t, r.Body.String(), `name="password"`, `name="username"`, `name="clipboard"`)
 			mustHave(t, r.Header().Get("Content-Security-Policy"), "script-src 'self'", "img-src 'self' data:", "frame-ancestors 'none'")
 			if got := r.Header().Get("Cache-Control"); got != "no-store" {

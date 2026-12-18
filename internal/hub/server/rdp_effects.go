@@ -38,9 +38,11 @@ func (s *rdpBroker) observe(ctx context.Context, a rdpActor, args ops.RDPObserve
 	if !s.still(ctx, d, g) {
 		return empty, rdpDenied()
 	}
-	if frame.DesktopID != d.id || frame.Layout != d.process.Info().Layout {
+	if frame.DesktopID != d.procID || frame.Layout != d.process.Info().Layout {
 		return empty, rdpError("stale_layout")
 	}
+	// A saved live desktop has a public ID of its own.
+	frame.DesktopID = d.id
 	return frame, nil
 }
 
@@ -49,7 +51,7 @@ func (s *rdpBroker) clipboard(ctx context.Context, a rdpActor, id string) (strin
 	if err != nil {
 		return "", err
 	}
-	if !g.clipboard {
+	if !g.clipRead {
 		return "", rdpDenied()
 	}
 	text, err := d.process.ReadClipboard(ctx)
@@ -59,7 +61,7 @@ func (s *rdpBroker) clipboard(ctx context.Context, a rdpActor, id string) (strin
 	if !s.still(ctx, d, g) {
 		return "", rdpDenied()
 	}
-	s.record(ctx, a, ops.OpRDPClipboardGet, d.id, "success")
+	s.recordGrant(ctx, a, ops.OpRDPClipboardGet, d, g, "success")
 	return text, nil
 }
 
@@ -72,7 +74,8 @@ func (s *rdpBroker) write(ctx context.Context, a rdpActor, op, id, requestID str
 	if err != nil {
 		return ops.WriteResult{}, err
 	}
-	if !g.control || op != ops.OpRDPInput && !g.clipboard {
+	// A clipboard offer needs control and clipboard write on its desktop.
+	if !g.control || op != ops.OpRDPInput && !g.clipWrite {
 		return ops.WriteResult{}, rdpDenied()
 	}
 	// Serialize the clipboard and keyboard. A bounded wait avoids old
@@ -95,7 +98,7 @@ func (s *rdpBroker) write(ctx context.Context, a rdpActor, op, id, requestID str
 		return rdpRefused("input_invalid"), nil
 	}
 	digest := sha256.New()
-	for _, x := range []string{op, a.owner.user, a.owner.session, a.worker, g.revision} {
+	for _, x := range []string{op, a.owner.user, a.owner.session, a.worker, g.id, g.revision, g.lease} {
 		_, _ = digest.Write([]byte(x))
 		_, _ = digest.Write([]byte{0})
 	}
@@ -145,7 +148,7 @@ func (s *rdpBroker) write(ctx context.Context, a rdpActor, op, id, requestID str
 		set = v
 	case *ops.RDPClipboardCopyArgs:
 		source, sourceGrant, err = s.resolve(ctx, a, v.DesktopID)
-		if err != nil || !sourceGrant.clipboard {
+		if err != nil || !sourceGrant.clipRead {
 			return ops.WriteResult{}, rdpDenied()
 		}
 		text, err := source.process.ReadClipboard(ctx)
