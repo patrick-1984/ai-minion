@@ -1005,7 +1005,7 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 
 ### Requirement: Install a monitored Codex update with the vendor's updater
 
-The maintenance of a managed Codex monitor SHALL install a newer release with the vendor's updater (`codex update`) after the existing identity, policy, account and authority checks, instead of staging the package itself. An attached client, another process of the installation or a busy session MUST NOT delay the install; a withdrawal before the updater runs installs nothing.
+The maintenance of a managed Codex monitor SHALL ask for the vendor's updater (`codex update`) after the existing identity, policy, account and authority checks instead of staging the package itself. The updater runs in the background with its own bound and reports busy until done; a later pass restarts. Sessions never delay it; a pinned installation, a withdrawal or a switched-off Worker installs nothing.
 
 #### Scenario: Install beside the running process
 
@@ -1056,6 +1056,15 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 <!-- transition {"id":"subscription-monitors.codex-respawn","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"respawn-codex","outcome":"resumed","expect":{"samePane":true,"sameConversation":true,"respawnWithoutExit":false},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/term/tmux/monitor_linux.go","internal/ops/usage_maintenance.go","internal/hub/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go::TestUsageMaintenanceCodexRespawnsWrappedPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
 
+#### Scenario: Type nothing into an unverified, replaced or differently scoped Codex
+
+- **WHEN** the installed release fails its signature check, the Codex process is replaced between the checks and the keys, or the original launch set a profile the shell would not set again
+- **THEN** nothing is typed and the result is installed, with the manual-restart reason for the scoped launch
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-restart-guarded","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"restart-codex","outcome":"refused","stay":"The update stays installed for the next start or pass.","expect":{"quitTyped":0},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped","via":["test"],"logs":[],"noLog":"The fixture records every typed line; the test reads it."} -->
+
 #### Scenario: Accept only launch options that can be typed unchanged
 
 - **WHEN** the running Codex was started with a prompt, an argument after --, a value that needs quoting, shell syntax, an unaccepted or routing option, or by a non-interactive shell
@@ -1077,3 +1086,12 @@ Guarded monitor input (context clear, quota prompt, harness restart) SHALL treat
 [Source](../../../internal/worker/term/tmux/monitor_linux.go) · [TestUsageMonitorUnattendedFollowsClientInput](../../../internal/worker/term/tmux/monitor_unattended_tmux_test.go)
 
 <!-- transition {"id":"subscription-monitors.unattended-input","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"check-unattended","outcome":"guarded","stay":"Every guarded send repeats the rule in its own command queue.","expect":{"recentTypingRefused":true,"quietAttachedAccepted":true,"typingBeforeSendRefused":true},"source":["code:internal/worker/term/tmux/monitor_linux.go"],"paths":["internal/worker/agent/usage_monitor.go","internal/worker/term/host.go"],"test":"internal/worker/term/tmux/monitor_unattended_tmux_test.go::TestUsageMonitorUnattendedFollowsClientInput","via":["test"],"logs":[],"noLog":"The test reads the pane and the refusal."} -->
+
+#### Scenario: Keep the detached rule while a control-mode client is attached
+
+- **WHEN** a control-mode client is attached to the monitored session, however long it has been quiet
+- **THEN** the session does not count as unattended and the send is refused
+
+[Source](../../../internal/worker/term/tmux/monitor_linux.go) · [TestUsageMonitorUnattendedRefusesControlClients](../../../internal/worker/term/tmux/monitor_unattended_tmux_test.go)
+
+<!-- transition {"id":"subscription-monitors.unattended-control-client","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"check-unattended","outcome":"refused","stay":"The send waits for the client to detach.","expect":{"controlClientAccepted":false},"source":["code:internal/worker/term/tmux/monitor_linux.go"],"paths":["internal/worker/agent/usage_monitor.go"],"test":"internal/worker/term/tmux/monitor_unattended_tmux_test.go::TestUsageMonitorUnattendedRefusesControlClients","via":["test"],"logs":[],"noLog":"The test reads the pane and the refusal."} -->

@@ -37,6 +37,24 @@ A Linux Worker SHALL check the Claude Code and Codex installations of its own us
 
 <!-- transition {"id":"harness-updates.skip","from":"harness.scheduled","to":"harness.scheduled","actor":"worker","event":"scheduled-check","outcome":"skipped","requires":["updated","skipped","failed"],"stay":"The next check identifies the installation again.","expect":{"updaterRun":false,"reasonReported":true},"source":["code:internal/worker/agent/harness_updates_linux.go"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go","internal/worker/agent/usage_maintenance_install_linux.go"],"test":"internal/worker/agent/harness_updates_linux_test.go::TestHarnessUpdatesIdentifyOnlyVerifiedInstallations","via":["test"],"logs":[],"noLog":"The named test reads the identification result."} -->
 
+#### Scenario: Skip a pinned installation and stop a queued or interrupted check
+
+- **WHEN** a standalone Codex has no auto-update marker, a switch goes off while a check waits for the running updater, the Worker stops in the middle of a sweep, or the updater cannot be started
+- **THEN** no updater runs for the pinned or queued installation, the interrupted sweep records no completed check, and canceled, not started and failed runs are reported apart
+
+[Source](../../../internal/worker/agent/harness_updates.go) · [TestHarnessUpdatesPinnedQueuedInterruptedOutcomes](../../../internal/worker/agent/harness_updates_linux_test.go)
+
+<!-- transition {"id":"harness-updates.queued-off","from":"harness.scheduled","to":"harness.scheduled","actor":"worker","event":"scheduled-check","outcome":"stopped","stay":"The next check runs when the switches allow it.","expect":{"pinnedUpdaterRuns":0,"queuedUpdaterRuns":0,"interruptedRecorded":false},"source":["code:internal/worker/agent/harness_updates.go"],"paths":["internal/worker/agent/harness_updates_linux.go"],"test":"internal/worker/agent/harness_updates_linux_test.go::TestHarnessUpdatesPinnedQueuedInterruptedOutcomes","via":["test"],"logs":[],"noLog":"The named test counts updater runs and reads the record."} -->
+
+#### Scenario: Deliver the Hub switch to a preview-only Worker
+
+- **WHEN** the Hub sends its switch to a Worker that is preview-only
+- **THEN** the Worker accepts it, since the switch reaches no session, and the page shows a change as pending until the Worker confirms it
+
+[Source](../../../internal/worker/agent/opserver.go) · [TestHarnessUpdatesSwitchReachesPreviewOnlyWorker](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
+
+<!-- transition {"id":"harness-updates.preview-only","from":"harness.scheduled","to":"harness.off","actor":"hub","event":"sync-switch","outcome":"off-delivered","expect":{"refused":false,"hubEnabled":false},"source":["code:internal/worker/agent/opserver.go","scheduler:harness_updates"],"paths":["internal/worker/agent/mod_harness_updates.go","internal/hub/web/page_harnesses.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestHarnessUpdatesSwitchReachesPreviewOnlyWorker","via":["test"],"logs":[],"noLog":"The named test reads the switch after the call."} -->
+
 #### Scenario: Report a failed or hanging updater and retry at the next check
 
 - **WHEN** the vendor updater exits with an error or does not finish within the timeout
