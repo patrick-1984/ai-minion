@@ -5,6 +5,7 @@
 - [At reset](docs/guides/usage.md#estimate-at-reset) no longer stays blank when an allowance has a current balance and no reading six hours back. The Hub then uses the reading nearest to six hours, shorter or longer, and otherwise the average since the allowance started. Details and the API field `basis` name what was used. 
 - The Pace column shows **too slow** in solid green, apart from the light green of **on target**.
 - Subscriptions, Accounts and Sessions in Usage always show a checkbox on each row. Ticking rows shows the [token bucket](docs/guides/usage.md) move bar at once, with no Move to bucket button first. A row click still opens Details and keeps the ticks.
+- **Keep harness updated** no longer reports **Custom launch settings** for a standalone Codex whose profile holds ordinary state that Codex writes itself: context-window and service-tier settings, per-tool approval choices of an MCP server, model announcement counters and the trust record of `hooks.json`. Hooks or providers defined in the configuration are still refused.
 
 ## v0.35.28
 

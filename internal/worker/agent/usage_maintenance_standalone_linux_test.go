@@ -476,6 +476,50 @@ func TestCodexStandalonePreferencesRefuseExecutableConfig(t *testing.T) {
 	}
 }
 
+// Codex itself writes these tables and keys into an ordinary profile. They
+// choose no provider, endpoint or command, so they must not block an update.
+func TestCodexStandalonePreferencesAcceptOrdinaryProfileState(t *testing.T) {
+	cfg := strings.Join([]string{
+		`model_context_window = 828000`,
+		`model_auto_compact_token_limit = 700_000`,
+		`model = "example-model"`,
+		`service_tier = "fast"`,
+		`[mcp_servers.browser]`,
+		`command = "test-command"`,
+		`[mcp_servers.browser.tools.open_tab]`,
+		`approval_mode = "approve"`,
+		`[mcp_servers.browser.tools."click"]`,
+		`approval_mode = "prompt"`,
+		`[tui]`,
+		`screen_reader_detection_done = true`,
+		`[tui.model_availability_nux]`,
+		`"example-model" = 4`,
+		`[hooks.state]`,
+		`[hooks.state."/home/tester/.codex/hooks.json:stop:0:0"]`,
+		`trusted_hash = "sha256:0000"`,
+	}, "\n")
+	servers, ok := standaloneCodexPreferences([]byte(cfg))
+	if !ok || servers != "browser" {
+		t.Fatalf("ordinary profile state was refused: servers %q, accepted %t", servers, ok)
+	}
+	for _, bad := range []string{
+		"model_context_window = -1",
+		"model_context_window = \"large\"",
+		"[mcp_servers.browser.tools.open_tab]\ncommand = \"test-command\"",
+		"[mcp_servers.browser.tools.\"a.b\"]\napproval_mode = \"approve\"",
+		"[mcp_servers.browser.other.open_tab]\napproval_mode = \"approve\"",
+		"[tui.model_availability_nux]\n\"example-model\" = \"test-command\"",
+		"[tui.other]\nvalue = 1",
+		"[hooks.state.\"x\"]\ncommand = \"test-command\"",
+		"[hooks.stop]\ncommand = \"test-command\"",
+		"[hooks.other.\"x\"]\ntrusted_hash = \"sha256:0000\"",
+	} {
+		if _, ok := standaloneCodexPreferences([]byte(bad)); ok {
+			t.Fatalf("the standalone probe accepted %q", bad)
+		}
+	}
+}
+
 func TestCodexStandaloneLaunchOptionsRestrictOverrides(t *testing.T) {
 	if !standaloneOrdinaryLaunchOptions([]string{"codex", "-c", `sandbox_mode="danger-full-access"`}) {
 		t.Fatal("an ordinary wrapper sandbox setting blocked metadata-only maintenance")

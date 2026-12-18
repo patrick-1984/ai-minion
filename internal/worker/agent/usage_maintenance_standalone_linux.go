@@ -1051,6 +1051,9 @@ func standaloneCodexPreferences(config []byte) (string, bool) {
 			switch heading {
 			case "features", "sandbox_workspace_write", "tui":
 				section = heading
+			case "tui.model_availability_nux":
+				// Codex records here how often it announced a model.
+				section = "counters"
 			default:
 				kind, name, _ := strings.Cut(heading, ".")
 				switch kind {
@@ -1065,11 +1068,31 @@ func standaloneCodexPreferences(config []byte) (string, bool) {
 					if parsed, quoted := codexPreferenceString(server); quoted {
 						server = parsed
 					}
+					// Codex writes a table for each tool whose approval the person chose.
+					if tool, perTool := strings.CutPrefix(subtable, "tools."); perTool {
+						if parsed, quoted := codexPreferenceString(tool); quoted {
+							tool = parsed
+						}
+						if !codexPreferenceBareKey(server) || !codexPreferenceBareKey(tool) {
+							return "", false
+						}
+						servers[server] = true
+						section = "tool"
+						break
+					}
 					if !codexPreferenceBareKey(server) || subtable != "" && subtable != "env" && subtable != "http_headers" && subtable != "env_http_headers" {
 						return "", false
 					}
 					servers[server] = true
 					section = "extension"
+				case "hooks":
+					// Only the trust record Codex keeps for hooks.json entries.
+					// A hook defined in the configuration itself stays refused.
+					state, entry, nested := strings.Cut(name, ".")
+					if _, quoted := codexPreferenceString(entry); state != "state" || nested && !quoted {
+						return "", false
+					}
+					section = "hook-state"
 				case "marketplaces", "plugins":
 					if _, quoted := codexPreferenceString(name); !quoted && !codexPreferenceBareKey(name) {
 						return "", false
@@ -1151,6 +1174,10 @@ func standaloneCodexPreference(section, key, value string) bool {
 		var list []string
 		return strings.HasPrefix(value, "[") && json.Unmarshal([]byte(value), &list) == nil
 	}
+	positiveCount := func() bool {
+		n, err := strconv.ParseUint(strings.ReplaceAll(value, "_", ""), 10, 63)
+		return err == nil && n > 0 && !strings.HasPrefix(value, "_") && !strings.HasSuffix(value, "_")
+	}
 	switch section {
 	case "":
 		switch key {
@@ -1166,7 +1193,18 @@ func standaloneCodexPreference(section, key, value string) bool {
 			return value == "true"
 		case "suppress_unstable_features_warning", "hide_agent_reasoning", "show_raw_agent_reasoning":
 			return boolean
+		case "model_context_window", "model_auto_compact_token_limit":
+			return positiveCount()
+		case "service_tier":
+			return stringValue
 		}
+	case "tool":
+		return key == "approval_mode" && stringValue
+	case "hook-state":
+		return key == "trusted_hash" && stringValue || key == "enabled" && boolean
+	case "counters":
+		_, quotedKey := codexPreferenceString(key)
+		return (quotedKey || codexPreferenceBareKey(key)) && (positiveCount() || value == "0")
 	case "extension":
 		_, quotedKey := codexPreferenceString(key)
 		_, numberErr := strconv.ParseFloat(value, 64)
@@ -1193,7 +1231,7 @@ func standaloneCodexPreference(section, key, value string) bool {
 			return stringsOnly()
 		case "notifications":
 			return boolean || stringsOnly()
-		case "animations", "show_tooltips":
+		case "animations", "show_tooltips", "screen_reader_detection_done":
 			return boolean
 		case "theme", "notification_method":
 			return stringValue
