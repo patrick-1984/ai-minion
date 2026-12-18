@@ -642,6 +642,9 @@
                   "object"
                 ],
                 "properties": {
+                  "rechecked": {
+                    "type": "integer"
+                  },
                   "exhausted": {
                     "type": "integer"
                   },
@@ -1325,6 +1328,150 @@
                   "items": {
                     "type": "object",
                     "properties": {
+                      "native_check": {
+                        "type": [
+                          "null",
+                          "object"
+                        ],
+                        "properties": {
+                          "worker_id": {
+                            "type": "string"
+                          },
+                          "checked_at": {
+                            "type": "integer"
+                          },
+                          "expected_used_percent": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "budget_delta_points": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "pace_delta_percent": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "pace": {
+                            "type": "string"
+                          },
+                          "forecasts": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "hours": {
+                                  "type": "integer"
+                                },
+                                "used_percent": {
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
+                                },
+                                "risk": {
+                                  "type": "string"
+                                },
+                                "status": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "hours",
+                                "used_percent",
+                                "status"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "lookbacks": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "compared_at": {
+                                  "type": "integer"
+                                },
+                                "hours": {
+                                  "type": "integer"
+                                },
+                                "status": {
+                                  "type": "string"
+                                },
+                                "observation": {
+                                  "type": [
+                                    "null",
+                                    "object"
+                                  ],
+                                  "properties": {
+                                    "from": {
+                                      "type": "integer"
+                                    },
+                                    "to": {
+                                      "type": "integer"
+                                    },
+                                    "covered_ms": {
+                                      "type": "integer"
+                                    },
+                                    "used_points": {
+                                      "type": "number"
+                                    },
+                                    "expected_points": {
+                                      "type": "number"
+                                    },
+                                    "budget_delta_points": {
+                                      "type": "number"
+                                    },
+                                    "pace_delta_percent": {
+                                      "type": "number"
+                                    },
+                                    "pace": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "required": [
+                                    "from",
+                                    "to",
+                                    "covered_ms",
+                                    "used_points",
+                                    "expected_points",
+                                    "budget_delta_points",
+                                    "pace_delta_percent",
+                                    "pace"
+                                  ],
+                                  "additionalProperties": false
+                                }
+                              },
+                              "required": [
+                                "hours",
+                                "status"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "worker_id",
+                          "checked_at",
+                          "expected_used_percent",
+                          "budget_delta_points",
+                          "pace_delta_percent",
+                          "pace"
+                        ],
+                        "additionalProperties": false
+                      },
                       "reading": {
                         "type": "string"
                       },
@@ -1348,6 +1495,9 @@
                         "items": {
                           "type": "object",
                           "properties": {
+                            "compared_at": {
+                              "type": "integer"
+                            },
                             "hours": {
                               "type": "integer"
                             },

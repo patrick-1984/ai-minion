@@ -250,10 +250,19 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 	}
 	return s.Tx(ctx, func(tx *sql.Tx) error {
 		var failures int
-		err := tx.QueryRowContext(ctx, `SELECT failures FROM usage_collectors c JOIN workers w ON w.id=c.active_worker WHERE c.account_id=? AND lease_id=? AND w.id=? AND w.owner_id=? AND w.approval='approved'`, lease.AccountID, lease.ID, lease.WorkerID, lease.OwnerID).Scan(&failures)
+		var probeAt, leaseUntil int64
+		err := tx.QueryRowContext(ctx, `SELECT failures,last_probe,lease_until FROM usage_collectors c JOIN workers w ON w.id=c.active_worker
+			WHERE c.account_id=? AND lease_id=? AND w.id=? AND w.owner_id=? AND w.approval='approved'`,
+			lease.AccountID, lease.ID, lease.WorkerID, lease.OwnerID).Scan(&failures, &probeAt, &leaseUntil)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
+		if err != nil {
+			return err
+		}
+		// The receipt dates only what the provider returned in this check.
+		// Account saving may carry an omitted window or retain an old date.
+		nativeWindows, err := nativeWindowsFromPoll(ctx, tx, lease, a, status, probeAt, leaseUntil, now.UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -273,9 +282,16 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 					// Only the saved, possibly de-duplicated provider time is
 					// visible to the monitor. Never restamp a cached measurement.
 					var observed int64
-					if err := tx.QueryRowContext(ctx, `SELECT observed_at FROM usage_accounts
-						WHERE worker_id=? AND account_id=?`, lease.WorkerID, lease.AccountID).Scan(&observed); err != nil {
+					var body string
+					if err := tx.QueryRowContext(ctx, `SELECT observed_at,body FROM usage_accounts
+						WHERE worker_id=? AND account_id=?`, lease.WorkerID, lease.AccountID).Scan(&observed, &body); err != nil {
 						return err
+					}
+					if len(nativeWindows) > 0 {
+						nativeWindows, err = acceptedUsageNativeWindows(body, nativeWindows)
+						if err != nil {
+							return err
+						}
 					}
 					v := *a
 					v.ObservedAt = observed
@@ -299,6 +315,11 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 				}
 				failures = min(8, failures+1)
 				delay = min(6*time.Hour, delay*time.Duration(1<<failures))
+			}
+		}
+		if lease.Provider == "Anthropic" && lease.ID != "" {
+			if err := writeUsageNativeCheck(ctx, tx, lease, a, probeAt, nativeWindows); err != nil {
+				return err
 			}
 		}
 		delay = max(retryAfter, delay) + time.Duration(rand.IntN(15000))*time.Millisecond

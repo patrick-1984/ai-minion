@@ -24,6 +24,7 @@
     <h3>Reading an allowance</h3>
     <p>The red line marks now in that subscription’s week. The filled part shows quota used. Pace compares the rate so far with an even budget. Within 5% of that rate is on target.</p>
     <p>Points show the gap between the share used and the budget at the measurement. A positive gap means spending ahead of budget. For example, 57.5% used halfway through the week is 7.5 points ahead and 15% faster than the target. Past comparisons use actual readings near the start and end of each interval. Details shows the exact times.</p>
+    <p><strong>If unchanged</strong> means a recent Claude check returned the same balance as an older measurement. The estimate assumes that balance is still accurate. A cached reply can repeat a value. <strong>Same</strong> means the reported balances match, and actual spending over those hours is unknown.</p>
     <p>The 6h, 12h and 24h columns estimate the share used by then. Recent changes influence nearby estimates most. Green is within budget, amber is over budget and red means the quota would run out. Reset means a new allowance begins by then. A dash means there is no reliable estimate yet.</p>
     <p>To review enrollment on the Worker, run <code>minion worker config usage</code>.</p>
     {{if eq $p.Section "monitors"}}{{template "usage_monitor_help" $p}}{{end}}
@@ -114,6 +115,7 @@
       {{if .Ahead}}<span data-level="ahead"><b>{{.Ahead}}</b> too fast</span>{{end}}
       {{if .OnTarget}}<span data-level="target"><b>{{.OnTarget}}</b> on target</span>{{end}}
       {{if .Behind}}<span><b>{{.Behind}}</b> below pace</span>{{end}}
+      {{if .Rechecked}}<span data-level="rechecked"><b>{{.Rechecked}}</b> checked again</span>{{end}}
       {{if .Older}}<span data-level="older"><b>{{.Older}}</b> with older readings</span>{{end}}
       {{if .Waiting}}<span><b>{{.Waiting}}</b> awaiting pace</span>{{end}}
     </div>
@@ -233,7 +235,7 @@
     <span class="usage-limit-meta">
       <span class="usage-limit-free">{{if eq .RemainingPercent "Unknown"}}Remaining unknown{{else}}{{.RemainingPercent}}<span class="usage-unit"> remaining</span>{{end}}</span>
       <span class="usage-limit-reset" title="Resets {{.Reset}}">{{if .ResetIn}}<span class="sr-only">Resets {{.ResetBrief}} · </span>{{.ResetIn}}{{else if eq .ResetBrief "Unknown"}}Reset unknown{{else}}Resets {{.ResetBrief}}{{end}}</span>
-      <span class="usage-rate" data-pace="{{.RateState}}" title="{{if .ReadingNote}}{{.ReadingNote}}{{else if .Expected}}Budget at measurement · {{.Expected}}{{else}}{{.WeekText}}{{end}}">{{.Rate}}{{with .BudgetText}}<small class="usage-budget-gap">{{.}}</small>{{end}}{{if ne .Rate .Pace}}<span class="sr-only"> · {{.Pace}}</span>{{end}}{{with .WeekText}}<span class="sr-only"> · {{.}}</span>{{end}}</span>
+      <span class="usage-rate" data-pace="{{.RateState}}" title="{{if .ReadingNote}}{{.ReadingNote}}{{else if .Expected}}Budget at measurement · {{.Expected}}{{else}}{{.WeekText}}{{end}}">{{if .RecheckedAt}}<small class="usage-conditional">If unchanged</small>{{end}}{{.Rate}}{{with .BudgetText}}<small class="usage-budget-gap">{{.}}</small>{{end}}{{if ne .Rate .Pace}}<span class="sr-only"> · {{.Pace}}</span>{{end}}{{with .WeekText}}<span class="sr-only"> · {{.}}</span>{{end}}</span>
     </span>
     <span class="usage-lookbacks">
       {{range .Lookbacks}}<span data-pace="{{.Pace}}" title="{{.Info}}"><span class="usage-horizon">{{.Hours}}h </span>{{.Value}}</span>{{end}}
@@ -275,14 +277,15 @@
     {{if .Elapsed}}<div><dt>Elapsed</dt><dd>{{.Elapsed}}</dd></div>{{end}}
     {{if .Projected}}<div><dt>At current pace</dt><dd>{{.Projected}}</dd></div>{{end}}
     <div><dt>Resets</dt><dd>{{.Reset}}{{if .ResetIn}} · {{.ResetIn}}{{end}}</dd></div>
-    {{if .Expected}}<div><dt>Budget at measurement</dt><dd>{{.Expected}} · {{.BudgetText}}</dd></div>{{end}}
+    {{if .OriginalBudget}}<div><dt>Budget at measurement</dt><dd>{{.OriginalBudget}}</dd></div>{{end}}
+    {{if .Expected}}<div><dt>{{if .RecheckedAt}}Budget at recheck{{else}}Budget at measurement{{end}}</dt><dd>{{.Expected}} · {{.BudgetText}}</dd></div>{{end}}
     {{with .Measured}}<div><dt>Measured</dt><dd>{{.}}</dd></div>{{end}}
   </dl>
   {{if .Lookbacks}}
   <div class="usage-past">
-    <strong>Past usage vs budget</strong>
+    <strong>{{if .RecheckedAt}}Past checks vs budget{{else}}Past usage vs budget{{end}}</strong>
     {{if .HasHistory}}
-    <p class="help">Measured in percentage points. Positive values mean faster spending.</p>
+    <p class="help">{{if .RecheckedAt}}Comparison of returned balances in percentage points. A repeated balance can be cached.{{else}}Measured in percentage points. Positive values mean faster spending.{{end}}</p>
     {{range .Lookbacks}}<div class="usage-history-entry">
       <b>{{.Hours}}h</b><div>{{if .Text}}<span data-pace="{{.Pace}}">{{.Text}}</span> · {{.Spent}} used vs {{.Expected}} budgeted · {{.Rate}} rate<small class="usage-dim">{{.Interval}}</small>{{else}}{{.Info}}{{end}}</div>
     </div>{{end}}

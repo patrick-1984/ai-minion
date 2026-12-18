@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.23
+
+- [Usage](docs/guides/usage.md#read-your-budget-at-a-glance) now distinguishes an older Claude balance returned again from a limit omitted by the latest check. **If unchanged** shows a conditional pace and forecast while preserving the original measurement time.
+- The [Hub API](docs/guides/usage.md#read-the-same-figures-through-the-hub-api) keeps native check times and previous-hour comparisons separate from measured use. Identical replies never imply zero spend.
+- Only the Hub image changes. The Linux Worker remains at v0.35.22.
+
 ## v0.35.22
 
 - [Subscription monitors](docs/guides/usage.md#monitor-a-subscription-from-a-session) distinguish active and paused selections, let an owner resume verified sessions together, and show why an update is blocked. A verified restart can wait for the matching inventory without losing both preferences.

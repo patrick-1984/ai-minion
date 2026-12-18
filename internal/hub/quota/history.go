@@ -153,16 +153,19 @@ func Summary(rows []ops.UsageAccountRow, now int64) *ops.UsageBudgetSummary {
 		const (
 			waiting = iota
 			older
+			rechecked
 			behind
 			target
 			ahead
 			exhausted
 		)
 		severity := waiting
-		for _, w := range a.Windows {
+		for i, w := range a.Windows {
 			switch position(w, a.ObservedAt, now).Pace {
 			case "stale":
-				if w.ResetsAt == nil || *w.ResetsAt > now {
+				if i < len(a.WindowInsights) && a.WindowInsights[i].NativeCheck != nil {
+					severity = max(severity, rechecked)
+				} else if w.ResetsAt == nil || *w.ResetsAt > now {
 					severity = max(severity, older)
 				}
 			case "too_slow":
@@ -184,6 +187,8 @@ func Summary(rows []ops.UsageAccountRow, now int64) *ops.UsageBudgetSummary {
 			counts.OnTarget++
 		case behind:
 			counts.Behind++
+		case rechecked:
+			counts.Rechecked++
 		case older:
 			counts.Older++
 		default:

@@ -14,7 +14,7 @@ type usageAccountEvidence struct {
 
 // Account results are already scoped, merged and sorted here. Enriching them
 // before the final byte check keeps the cursor on the last row actually sent.
-func enrichUsagePage(out *ops.UsageListResult, page []usageAccountEvidence, workers []ops.WorkerInfo) error {
+func enrichUsagePage(out *ops.UsageListResult, page []usageAccountEvidence, workers []ops.WorkerInfo, native map[string]usageNativeCheckSource) error {
 	short := quota.WorkerIDs(workers)
 	size := 0
 	for i := range out.Accounts {
@@ -30,7 +30,9 @@ func enrichUsagePage(out *ops.UsageListResult, page []usageAccountEvidence, work
 						break
 					}
 				}
-				a.WindowInsights = append(a.WindowInsights, quota.Insight(w, a.ObservedAt, out.AsOf, tr))
+				in := quota.Insight(w, a.ObservedAt, out.AsOf, tr)
+				in.NativeCheck = native[a.ID].match(a.UsageAccount, w, out.AsOf)
+				a.WindowInsights = append(a.WindowInsights, in)
 			}
 		}
 		raw, err := json.Marshal(a)
@@ -45,4 +47,26 @@ func enrichUsagePage(out *ops.UsageListResult, page []usageAccountEvidence, work
 		size += len(raw) + 1
 	}
 	return nil
+}
+
+// The overview uses the authorized checks for its budget counts. Its means
+// and coverage still use the stored measurements.
+func attachUsageOverviewNativeChecks(accounts []ops.UsageAccountRow, native map[string]usageNativeCheckSource, now int64) {
+	for i := range accounts {
+		a := &accounts[i]
+		source, ok := native[a.ID]
+		if !ok {
+			continue
+		}
+		for j, w := range a.Windows {
+			check := source.match(a.UsageAccount, w, now)
+			if check == nil {
+				continue
+			}
+			if a.WindowInsights == nil {
+				a.WindowInsights = make([]ops.UsageWindowInsight, len(a.Windows))
+			}
+			a.WindowInsights[j].NativeCheck = check
+		}
+	}
 }

@@ -163,6 +163,11 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 		if err := mergeWorkerLimits(ctx, db, bind, all, now); err != nil {
 			return out, err
 		}
+		checks, err := readUsageNativeChecks(ctx, db, bind, all)
+		if err != nil {
+			return out, err
+		}
+		attachUsageOverviewNativeChecks(all, checks, out.AsOf)
 		summary := ops.SummarizeUsage(all, now)
 		summary.Budget = quota.Summary(all, now.UnixMilli())
 		summary.Tokens, err = usageTokenSummary(ctx, db, visible, bucketOwner, args)
@@ -404,13 +409,18 @@ page:
 	}
 	if args.Section == "accounts" {
 		_ = rows.Close()
-		if err = mergeWorkerLimits(ctx, db, []any{visible, args.WorkerID, args.WorkerID}, out.Accounts, now); err != nil {
+		bind := []any{visible, args.WorkerID, args.WorkerID}
+		if err = mergeWorkerLimits(ctx, db, bind, out.Accounts, now); err != nil {
 			return out, err
 		}
 		if err := addAccountTotals(ctx, db, visible, bucketOwner, args, out.Accounts); err != nil {
 			return out, err
 		}
-		err = enrichUsagePage(&out, accountPage, workers)
+		checks, readErr := readUsageNativeChecks(ctx, db, bind, out.Accounts)
+		if readErr != nil {
+			return out, readErr
+		}
+		err = enrichUsagePage(&out, accountPage, workers, checks)
 	}
 	return out, err
 }

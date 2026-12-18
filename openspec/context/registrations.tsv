@@ -459,6 +459,7 @@ migration:hub/0067_rdp_pins	internal/hub/store/migrations/0067_rdp_pins.sql
 migration:hub/0068_usage_maintenance	internal/hub/store/migrations/0068_usage_maintenance.sql
 migration:hub/0069_usage_private_prompt	internal/hub/store/migrations/0069_usage_private_prompt.sql
 migration:hub/0070_usage_monitor_handoff	internal/hub/store/migrations/0070_usage_monitor_handoff.sql
+migration:hub/0071_usage_native_checks	internal/hub/store/migrations/0071_usage_native_checks.sql
 migration:worker/0001_session_counter	internal/worker/store/migrations/0001_session_counter.sql
 migration:worker/0002_share_selection	internal/worker/store/migrations/0002_share_selection.sql
 migration:worker/0003_results_audit	internal/worker/store/migrations/0003_results_audit.sql
