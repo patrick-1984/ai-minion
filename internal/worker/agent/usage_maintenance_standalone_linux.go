@@ -17,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -47,9 +48,19 @@ var codexStandaloneDownloadClient = &http.Client{
 var verifyCodexStandaloneAsset = verifyCodexStandaloneReleaseAsset
 
 func standaloneCodexInstall(p monitorProcess, env []byte) (codexMaintenanceInstall, bool) {
+	return resolveStandaloneCodexInstall(p, env, false)
+}
+
+func ordinaryStandaloneCodexInstall(p monitorProcess, env []byte) (codexMaintenanceInstall, bool) {
+	return resolveStandaloneCodexInstall(p, env, true)
+}
+
+func resolveStandaloneCodexInstall(p monitorProcess, env []byte, allowShared bool) (codexMaintenanceInstall, bool) {
 	if procEnvValue(env, "HOME") != p.processHome || sessionUsageProfile("codex", filterProcessEnv(env)) != p.profile ||
 		!ownedMaintenanceDir(p.profile) || !ownedMaintenanceDir(p.processHome) || maintenancePolicyRestricted(env) || !usageCodexDedicatedEnv(env) ||
-		hasMonitorEnv(env, "CODEX_RELEASE", "CODEX_INSTALL_DAEMON_ONLY", "CODEX_INSTALL_DEFER_SELECTION", "CODEX_INSTALLER_USE_RELEASES_OPENAI_COM") {
+		hasMonitorEnv(env, "CODEX_RELEASE", "CODEX_INSTALL_DAEMON_ONLY", "CODEX_INSTALL_DEFER_SELECTION", "CODEX_INSTALLER_USE_RELEASES_OPENAI_COM",
+			"CODEX_REFRESH_TOKEN_URL_OVERRIDE", "CODEX_REVOKE_TOKEN_URL_OVERRIDE", "CODEX_APP_SERVER_LOGIN_ISSUER", "CODEX_APP_SERVER_LOGIN_CLIENT_ID",
+			"OPENAI_IDENTITY_TOKEN_FILE", "OPENAI_FEDERATION_RULE_ID", "OPENAI_WORKLOAD_IDENTITY_CONTEXT") {
 		return codexMaintenanceInstall{}, false
 	}
 	launcherDir := procEnvValue(env, "CODEX_INSTALL_DIR")
@@ -61,10 +72,8 @@ func standaloneCodexInstall(p monitorProcess, env []byte) (codexMaintenanceInsta
 	}
 	c := codexMaintenanceInstall{home: p.processHome, packageDir: filepath.Join(p.profile, "packages", "standalone"),
 		standaloneLauncher: filepath.Join(launcherDir, "codex")}
-	for _, path := range []string{"app-server-updater.pid", "daemon-updater.pid"} {
-		if _, err := os.Lstat(filepath.Join(p.profile, "app-server-daemon", path)); !errors.Is(err, os.ErrNotExist) {
-			return codexMaintenanceInstall{}, false
-		}
+	if !standaloneDaemonInactive(p.profile) {
+		return codexMaintenanceInstall{}, false
 	}
 	switch runtime.GOARCH {
 	case "amd64":
@@ -74,8 +83,38 @@ func standaloneCodexInstall(p monitorProcess, env []byte) (codexMaintenanceInsta
 	default:
 		return codexMaintenanceInstall{}, false
 	}
-	_, _, ok := c.standaloneSelection()
+	if _, _, ok := c.standaloneSelection(); ok {
+		return c, true
+	}
+	if !allowShared || launcherDir != filepath.Join(p.processHome, ".local", "bin") {
+		return codexMaintenanceInstall{}, false
+	}
+	commonLauncher, ok := ownedStandaloneLink(c.standaloneLauncher)
+	if !ok {
+		return codexMaintenanceInstall{}, false
+	}
+	commonHome := filepath.Dir(filepath.Dir(filepath.Dir(commonLauncher)))
+	commonProfile := filepath.Join(commonHome, ".codex")
+	if commonLauncher != filepath.Join(commonHome, ".local", "bin", "codex") ||
+		!pathBelow(p.processHome, commonHome) || !pathBelow(p.profile, commonHome) ||
+		p.profile == commonProfile || pathBelow(p.profile, commonProfile) || !standaloneDaemonInactive(commonProfile) {
+		return codexMaintenanceInstall{}, false
+	}
+	// Follow only the two known launcher links. Account checks still use
+	// this process's HOME and CODEX_HOME, never the common installation home.
+	c.commonLauncher, c.standaloneProfile = commonLauncher, p.profile
+	c.packageDir = filepath.Join(commonProfile, "packages", "standalone")
+	_, _, ok = c.standaloneSelection()
 	return c, ok
+}
+
+func standaloneDaemonInactive(profile string) bool {
+	for _, name := range []string{"app-server-updater.pid", "daemon-updater.pid"} {
+		if _, err := os.Lstat(filepath.Join(profile, "app-server-daemon", name)); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
+	return true
 }
 
 func pathBelow(path, root string) bool {
@@ -83,7 +122,7 @@ func pathBelow(path, root string) bool {
 }
 
 func (c codexMaintenanceInstall) standaloneLaunchMatches(arg0 string, env []byte) bool {
-	if arg0 == c.standaloneLauncher {
+	if arg0 == c.standaloneLauncher || c.commonLauncher != "" && arg0 == c.commonLauncher {
 		return true
 	}
 	if arg0 != "codex" {
@@ -95,7 +134,7 @@ func (c codexMaintenanceInstall) standaloneLaunchMatches(arg0 string, env []byte
 		}
 		candidate := filepath.Join(directory, "codex")
 		if info, err := os.Stat(candidate); err == nil && info.Mode().IsRegular() && info.Mode().Perm()&0o111 != 0 {
-			return candidate == c.standaloneLauncher
+			return candidate == c.standaloneLauncher || candidate == c.commonLauncher
 		}
 	}
 	return false
@@ -128,6 +167,12 @@ func (c codexMaintenanceInstall) standaloneSelection() (string, string, bool) {
 	}
 	selector := filepath.Join(c.packageDir, "current")
 	launcher, ok := ownedStandaloneLink(c.standaloneLauncher)
+	if c.commonLauncher != "" {
+		if !ok || launcher != c.commonLauncher || !ownedMaintenanceDir(filepath.Dir(c.commonLauncher)) {
+			return "", "", false
+		}
+		launcher, ok = ownedStandaloneLink(c.commonLauncher)
+	}
 	if !ok || launcher != filepath.Join(selector, "bin", "codex") && launcher != filepath.Join(selector, "codex") {
 		return "", "", false
 	}
@@ -541,7 +586,7 @@ func (c codexMaintenanceInstall) stageStandalone(ctx context.Context, desired st
 		return "", nil, false
 	}
 	defer func() { _ = file.Close() }()
-	if !downloadCodexArchive(ctx, "/releases/"+desired+"/"+asset, file, digest) ||
+	if !fetchMaintenanceAsset(ctx, codexStandaloneDownloadClient, codexStandaloneOrigin+"/releases/"+desired+"/"+asset, c.packageDir, file, codexArchiveLimit, digest) ||
 		!verifyCodexStandaloneAsset(ctx, desired, asset, digest, file) || os.Mkdir(candidate, 0o700) != nil {
 		cleanup()
 		return "", nil, false
@@ -563,26 +608,6 @@ func (c codexMaintenanceInstall) stageStandalone(ctx context.Context, desired st
 		return "", nil, false
 	}
 	return candidate, cleanup, true
-}
-
-func downloadCodexArchive(ctx context.Context, path string, out *os.File, digest [sha256.Size]byte) bool {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, codexStandaloneOrigin+path, nil)
-	if err != nil {
-		return false
-	}
-	res, err := codexStandaloneDownloadClient.Do(req)
-	if err != nil {
-		return false
-	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK || res.ContentLength > codexArchiveLimit {
-		return false
-	}
-	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(out, h), io.LimitReader(res.Body, codexArchiveLimit+1))
-	var got [sha256.Size]byte
-	copy(got[:], h.Sum(nil))
-	return err == nil && ctx.Err() == nil && n > 0 && n <= codexArchiveLimit && got == digest && out.Sync() == nil
 }
 
 func unpackCodexStandalone(ctx context.Context, dest string, archive io.Reader) error {
@@ -699,6 +724,9 @@ func (c codexMaintenanceInstall) exclusiveStandalone(ctx context.Context, pid in
 		exe := filepath.Join(dir, "exe")
 		if path, err := os.Readlink(exe); err == nil {
 			if pathBelow(strings.TrimSuffix(path, " (deleted)"), c.packageDir) {
+				if c.commonLauncher != "" && c.sharedStandalonePeer(ctx, other, path, running) {
+					continue
+				}
 				return false
 			}
 			if info, err := os.Stat(exe); err == nil && os.SameFile(info, running) {
@@ -713,6 +741,60 @@ func (c codexMaintenanceInstall) exclusiveStandalone(ctx context.Context, pid in
 		}
 	}
 	return true
+}
+
+func (c codexMaintenanceInstall) sharedStandalonePeer(ctx context.Context, pid int, image string, running os.FileInfo) bool {
+	birth := agentdetect.ProcessBirth(pid)
+	if birth == "" {
+		return false
+	}
+	proc := openOwnedProc(pid)
+	if proc == nil {
+		return false
+	}
+	defer func() { _ = proc.Close() }()
+	if !usageProcHasWorkerUID(proc) {
+		return false
+	}
+	peer, err := (agentdetect.ProcSource{Root: procRoot}).Ancestors(ctx, pid, pid)
+	if err != nil || len(peer) != 1 || !peer[0].Running() || !peer[0].Foreground() || peer[0].TTY == "" || !ordinaryCodexArguments(peer[0].Args) {
+		return false
+	}
+	raw, ok := readProcFile(proc, "environ", processEnvLimit)
+	if !ok {
+		return false
+	}
+	home := procEnvValue(raw, "HOME")
+	profile := sessionUsageProfile("codex", filterProcessEnv(raw))
+	if home == c.home || profile == c.standaloneProfile {
+		return false
+	}
+	peerInstall, ok := ordinaryStandaloneCodexInstall(monitorProcess{processHome: home, profile: profile}, raw)
+	if !ok || peerInstall.commonLauncher != c.commonLauncher || peerInstall.packageDir != c.packageDir ||
+		!peerInstall.standaloneLaunchMatches(peer[0].Args[0], raw) {
+		return false
+	}
+	if policy := standaloneOrdinaryPolicy(profile, proc, peer[0].Args); policy.identity == "" {
+		return false
+	}
+	if harnessProcessProtected(proc, raw, func() bool { return peer[0].Foreground() && peer[0].TTY != "" }) {
+		return false
+	}
+	releaseDir := filepath.Dir(filepath.Dir(image))
+	if filepath.Dir(releaseDir) != filepath.Join(c.packageDir, "releases") || image != filepath.Join(releaseDir, "bin", "codex") {
+		return false
+	}
+	file, version, ok := c.standaloneInstalledBinary(releaseDir)
+	if !ok {
+		return false
+	}
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	actual, actualErr := os.Stat(filepath.Join(proc.Name(), "exe"))
+	// An already verified running inode may have been used by both panes.
+	// A different retained release needs its own signature verification.
+	return err == nil && actualErr == nil && os.SameFile(info, actual) && filepath.Base(releaseDir) == version+"-"+c.triple &&
+		(os.SameFile(info, running) || c.verifyStandaloneExecutable(ctx, file, version)) && agentdetect.ProcessBirth(pid) == birth
 }
 
 func (m *usageMaintenanceRun) standaloneHold(c codexMaintenanceInstall) string {
@@ -846,32 +928,71 @@ func (m *usageMaintenanceRun) promoteStandaloneCodex(ctx context.Context, c code
 	return "installed"
 }
 
-// A fresh metadata process must not act on a different effective profile or
-// start extensions. Only the ordinary, install-only path accepts simple user
-// preferences. The long-lived dedicated reader keeps its independent gate.
-func standaloneOrdinaryPolicy(profile string, process *os.File, args []string) (string, bool) {
-	for _, arg := range args[1:] {
+type standaloneProbePolicy struct {
+	identity   string
+	mcpServers string
+	configured bool
+}
+
+// Attest the interactive configuration without forwarding its launch options
+// to the metadata-only process.
+func standaloneOrdinaryLaunchOptions(args []string) bool {
+	for i := 1; i < len(args); i++ {
+		arg := args[i]
 		if arg == "--" {
-			break
+			return true
 		}
-		if strings.HasPrefix(arg, "-C") || arg == "--cd" || strings.HasPrefix(arg, "--cd=") {
-			return "", false
+		if !strings.HasPrefix(arg, "-") || arg == "--no-alt-screen" {
+			continue
 		}
+		flag, value, inline := strings.Cut(arg, "=")
+		switch flag {
+		case "-c", "--config", "-s", "--sandbox", "-m", "--model", "-a", "--ask-for-approval":
+		default:
+			return false
+		}
+		if !inline {
+			i++
+			if i >= len(args) {
+				return false
+			}
+			value = args[i]
+		}
+		if value == "" || strings.HasPrefix(value, "-") {
+			return false
+		}
+		switch flag {
+		case "-c", "--config":
+			if !codexNonRoutingPreference(value) {
+				return false
+			}
+		case "-s", "--sandbox":
+			if !codexNonRoutingPreference("sandbox_mode=" + value) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func standaloneOrdinaryPolicy(profile string, process *os.File, args []string) standaloneProbePolicy {
+	if !standaloneOrdinaryLaunchOptions(args) {
+		return standaloneProbePolicy{}
 	}
 	var work [4096]byte
 	n, err := unix.Readlinkat(int(process.Fd()), "cwd", work[:])
 	if err != nil || n >= len(work) {
-		return "", false
+		return standaloneProbePolicy{}
 	}
 	cwd := string(work[:n])
 	if !filepath.IsAbs(cwd) || filepath.Clean(cwd) != cwd || strings.HasSuffix(cwd, " (deleted)") {
-		return "", false
+		return standaloneProbePolicy{}
 	}
 	for candidate := cwd; ; candidate = filepath.Dir(candidate) {
 		path := filepath.Join(candidate, ".codex", "config.toml")
 		if path != filepath.Join(profile, "config.toml") {
 			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-				return "", false
+				return standaloneProbePolicy{}
 			}
 		}
 		if marker, err := os.Lstat(filepath.Join(candidate, ".git")); err == nil && (marker.IsDir() || marker.Mode().IsRegular()) {
@@ -883,61 +1004,127 @@ func standaloneOrdinaryPolicy(profile string, process *os.File, args []string) (
 	}
 	for _, path := range []string{filepath.Join(profile, "requirements.toml"), "/etc/codex", "/etc/.codex", "/.codex/config.toml"} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			return "", false
+			return standaloneProbePolicy{}
 		}
 	}
 	var config []byte
+	var servers string
 	path := filepath.Join(profile, "config.toml")
 	if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 		var ok bool
 		config, ok = readPrivateCodexMetadata(path)
-		if !ok || !standaloneCodexPreferences(config) {
-			return "", false
+		if !ok {
+			return standaloneProbePolicy{}
+		}
+		servers, ok = standaloneCodexPreferences(config)
+		if !ok {
+			return standaloneProbePolicy{}
 		}
 	}
 	hooks := ""
 	if info, err := os.Lstat(filepath.Join(profile, "hooks.json")); !errors.Is(err, os.ErrNotExist) {
 		if err != nil || !privateCodexMetadata(info) {
-			return "", false
+			return standaloneProbePolicy{}
 		}
 		st := info.Sys().(*syscall.Stat_t)
 		hooks = fmt.Sprintf("%d %d %d %d", st.Dev, st.Ino, st.Ctim.Sec, st.Ctim.Nsec)
 	}
-	return ops.UsageID("standalone-codex-preferences", cwd, string(config), hooks), config != nil || hooks != ""
+	return standaloneProbePolicy{identity: ops.UsageID("standalone-codex-preferences", cwd, string(config), hooks),
+		mcpServers: servers, configured: config != nil || hooks != ""}
 }
 
-// Accept a deliberate scalar subset of Codex preferences. Unknown TOML forms,
-// execution settings and configuration sections are ineligible.
-func standaloneCodexPreferences(config []byte) bool {
+// Accept only recognized preference tables and bounded, single-line
+// extension declarations. MCP identities must be safe dotted-override keys.
+func standaloneCodexPreferences(config []byte) (string, bool) {
 	section := ""
+	servers := map[string]bool{}
 	for line := range strings.SplitSeq(string(config), "\n") {
-		line, _, _ = strings.Cut(line, "#")
-		line = strings.TrimSpace(line)
+		line = strings.TrimSpace(codexPreferenceWithoutComment(line))
 		if line == "" {
 			continue
 		}
 		if heading, ok := strings.CutPrefix(line, "["); ok {
 			heading, ok = strings.CutSuffix(heading, "]")
 			if !ok {
-				return false
+				return "", false
 			}
 			switch heading {
 			case "features", "sandbox_workspace_write", "tui":
 				section = heading
 			default:
-				project, ok := strings.CutPrefix(heading, "projects.")
-				path, valid := codexPreferenceString(project)
-				if !ok || !valid || !filepath.IsAbs(path) {
-					return false
+				kind, name, _ := strings.Cut(heading, ".")
+				switch kind {
+				case "projects":
+					path, valid := codexPreferenceString(name)
+					if !valid || !filepath.IsAbs(path) {
+						return "", false
+					}
+					section = "project"
+				case "mcp_servers":
+					server, subtable, _ := strings.Cut(name, ".")
+					if parsed, quoted := codexPreferenceString(server); quoted {
+						server = parsed
+					}
+					if !codexPreferenceBareKey(server) || subtable != "" && subtable != "env" && subtable != "http_headers" && subtable != "env_http_headers" {
+						return "", false
+					}
+					servers[server] = true
+					section = "extension"
+				case "marketplaces", "plugins":
+					if _, quoted := codexPreferenceString(name); !quoted && !codexPreferenceBareKey(name) {
+						return "", false
+					}
+					section = "extension"
+				default:
+					return "", false
 				}
-				section = "project"
 			}
 			continue
 		}
 		key, value, ok := strings.Cut(line, "=")
 		if !ok || !standaloneCodexPreference(section, strings.TrimSpace(key), strings.TrimSpace(value)) {
-			return false
+			return "", false
 		}
+	}
+	if len(servers) > 32 {
+		return "", false
+	}
+	names := make([]string, 0, len(servers))
+	for name := range servers {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return strings.Join(names, " "), true
+}
+
+func codexPreferenceWithoutComment(line string) string {
+	var quote byte
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		if quote != 0 {
+			if quote == '"' && c == '\\' {
+				i++
+			} else if c == quote {
+				quote = 0
+			}
+		} else if c == '#' {
+			return line[:i]
+		} else if c == '"' || c == '\'' {
+			quote = c
+		}
+	}
+	return line
+}
+
+func codexPreferenceBareKey(key string) bool {
+	if len(key) == 0 || len(key) > 64 {
+		return false
+	}
+	for _, c := range key {
+		if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_' {
+			continue
+		}
+		return false
 	}
 	return true
 }
@@ -973,11 +1160,17 @@ func standaloneCodexPreference(section, key, value string) bool {
 			return stringValue && (text == "workspace-write" || text == "read-only" || text == "danger-full-access")
 		case "cli_auth_credentials_store":
 			return stringValue && (text == "file" || text == "keyring" || text == "auto")
+		case "model_provider":
+			return stringValue && text == "openai"
 		case "check_for_update_on_startup":
 			return value == "true"
 		case "suppress_unstable_features_warning", "hide_agent_reasoning", "show_raw_agent_reasoning":
 			return boolean
 		}
+	case "extension":
+		_, quotedKey := codexPreferenceString(key)
+		_, numberErr := strconv.ParseFloat(value, 64)
+		return (quotedKey || codexPreferenceBareKey(key)) && (stringValue || boolean || numberErr == nil || stringsOnly())
 	case "project":
 		return key == "trust_level" && stringValue && (text == "trusted" || text == "untrusted")
 	case "features":
@@ -985,7 +1178,7 @@ func standaloneCodexPreference(section, key, value string) bool {
 		case "hooks", "codex_hooks", "unified_exec", "shell_tool":
 			return boolean
 		case "apps", "plugins":
-			return value == "false"
+			return boolean
 		}
 	case "sandbox_workspace_write":
 		switch key {

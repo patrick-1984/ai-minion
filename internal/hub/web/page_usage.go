@@ -1293,6 +1293,19 @@ func (p usagePage) ShortTime(ms int64) string {
 	return time.UnixMilli(ms).In(usageZone).Format("2 Jan 15:04 MST")
 }
 
+// Only the authorized account read supplies these opaque series keys.
+// Keep the full label values copyable without repeating them in list rows.
+func (a usageAccountCard) AccountMetric() FoldBlock {
+	return foldBlock("metric-account-"+a.Account.ID, "Copy OpenTelemetry account key", a.Account.MetricAccount)
+}
+
+func (a usageAccountCard) WindowMetric(index int) FoldBlock {
+	if index < 0 || index >= len(a.Account.WindowInsights) || index >= len(a.Windows) {
+		return FoldBlock{}
+	}
+	return foldBlock(fmt.Sprintf("metric-window-%s-%d", a.Account.ID, index), "Copy OpenTelemetry key for "+a.Windows[index].Brief, a.Account.WindowInsights[index].MetricWindow)
+}
+
 func (a usageAccountCard) LastNativeReply() int64 {
 	var at int64
 	for _, in := range a.Account.WindowInsights {

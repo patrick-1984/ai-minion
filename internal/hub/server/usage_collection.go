@@ -75,6 +75,7 @@ func (u *usageCollector) serve(ctx context.Context, w workers.Online, sess worke
 	}()
 	delay := time.Duration(0)
 	inventory := true
+	recheck := w.HasFeature(proto.FeatureUsageMaintenanceV1) && w.HasFeature(proto.FeatureUsageMonitorV1) && w.Announces(ops.OpUsageMaintenance)
 	var inventoryDue time.Time
 	for ctx.Err() == nil {
 		timer := time.NewTimer(delay)
@@ -100,6 +101,9 @@ func (u *usageCollector) serve(ctx context.Context, w workers.Online, sess worke
 				inventoryDue = time.Now().Add(inventoryRefresh(report.Inventory))
 			}
 			inventory = !time.Now().Before(inventoryDue)
+			if recheck && report.Complete {
+				recheck = u.db.RecheckUsageMaintenance(ctx, w.WorkerID, w.OwnerID, time.Now()) != nil
+			}
 			u.pollAccount(ctx, w)
 			delay = 5 * time.Second
 			continue

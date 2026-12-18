@@ -11,6 +11,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
+	otelsink "github.com/patrick-1984/ai-minion/internal/obs/otel"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 )
@@ -96,6 +97,8 @@ func initUsage(ctx context.Context, env *Env) error {
 	if err != nil {
 		return err
 	}
+	telemetry, _ := Require[*ObsService](env)
+	metricKey := st.Box().Derive(otelsink.UsageMetricsKeyPurpose)
 
 	if err := registerUsageCollection(ctx, env, st, r, rt); err != nil {
 		return err
@@ -110,13 +113,34 @@ func initUsage(ctx context.Context, env *Env) error {
 			return ops.UsageListResult{}, err
 		}
 		privateBrowser := owner != "" && c.Principal.Kind == authz.KindBrowserSession && c.Principal.ActorID == ""
-		read := st.ReadUsage
-		if privateBrowser && a.Section == "workers" {
-			read = st.ReadUsageWorkerProfiles
+		metricKeys := a.Section == "accounts" && telemetry != nil && telemetry.Metrics.UsageEnabled() &&
+			c.Principal.ActorID == "" && c.Principal.WorkerID == "" && usageDomainAuthority(ctx, az, c.Principal).Domain
+		now := time.Now()
+		var out ops.UsageListResult
+		switch {
+		case privateBrowser && a.Section == "workers":
+			out, err = st.ReadUsageWorkerProfiles(ctx, allowed, owner, a, now)
+		case metricKeys:
+			out, err = st.ReadUsageWithMetricKeys(ctx, allowed, owner, a, now, func(row *ops.UsageAccountRow) {
+				row.MetricAccount = otelsink.UsageMetricAccountKey(metricKey, row.ID)
+				for i := range row.WindowInsights {
+					row.WindowInsights[i].MetricWindow = otelsink.UsageMetricWindowKey(metricKey, row.ID, row.Windows[i])
+				}
+			})
+		default:
+			out, err = st.ReadUsage(ctx, allowed, owner, a, now)
 		}
-		out, err := read(ctx, allowed, owner, a, time.Now())
 		if err != nil {
 			return ops.UsageListResult{}, err
+		}
+		if metricKeys && !telemetry.Metrics.UsageEnabled() {
+			for i := range out.Accounts {
+				row := &out.Accounts[i]
+				row.MetricAccount = ""
+				for j := range row.WindowInsights {
+					row.WindowInsights[j].MetricWindow = ""
+				}
+			}
 		}
 		own := make(map[string]bool)
 		if privateBrowser {

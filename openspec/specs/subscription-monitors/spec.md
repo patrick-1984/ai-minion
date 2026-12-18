@@ -868,3 +868,16 @@ The Hub SHALL handle native no-turn success, a skipped model and possible delive
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorDeliveryEvidence](../../../internal/hub/server/usage_monitor_test.go)
 
 <!-- transition {"id":"subscription-monitors.model-receipt","actor":"hub","event":"settle-isolated-check","outcome":"classified","expect":{"unconfirmedHeld":true},"source":["code:internal/hub/store/usage_monitor_prompt.go","feature:usage.monitor.model.v1","op:send_text"],"paths":["internal/hub/server/usage_monitor.go","internal/hub/store/usage_collector.go"],"test":"internal/hub/server/usage_monitor_test.go::TestUsageMonitorDeliveryEvidence","via":["test"],"logs":[],"noLog":"This check reads the scoped result or exercises a local refusal. It adds no separate log record.","requires":["eligible","classified"],"from":"monitor.waiting","to":"monitor.waiting","stay":"Allow only the next action under the current selection and authority."} -->
+
+### Requirement: Recheck a previously unsupported installation on reconnect
+
+The Hub SHALL give an already selected, update-enabled session an earlier opportunity after a capable Worker reconnects and supplies a complete report. No reconnect can change owner settings, override a hold or replay an interrupted installation.
+
+#### Scenario: Reconsider blocked installation
+
+- **WHEN** a capable Worker returns after an earlier installation or host-layout refusal
+- **THEN** the next check can run after a bounded five-minute minimum interval. The normal owner, binding and maintenance lease checks still apply. Current, deliberately managed, stopped and uncertain sessions keep their own schedules
+
+[Source](../../../internal/hub/store/usage_maintenance.go) · [TestUsageMaintenanceRechecksBlockedInstallAfterReconnect](../../../internal/hub/store/usage_maintenance_test.go)
+
+<!-- transition {"id":"subscription-monitors.reconsider-blocked-installation","actor":"hub","event":"reconsider-blocked-installation","outcome":"checked","requires":["checked"],"stay":"Preserve the verified account, owner scope and the original evidence.","expect":{"retryFloorSeconds":300},"source":["code:internal/hub/store/usage_maintenance.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_maintenance_test.go::TestUsageMaintenanceRechecksBlockedInstallAfterReconnect","via":["test"],"logs":[],"noLog":"The scoped result, observed output or durable selection provides the evidence. No additional content is logged.","from":"maintenance.selected","to":"maintenance.selected"} -->

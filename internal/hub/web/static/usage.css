@@ -564,3 +564,6 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 @container usage (min-width: 1541px) and (max-width: 1760px) {
   #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3.6rem, 1fr) 3.25rem 3.75rem 5.3rem 12.75rem repeat(3, 3.85rem); }
 }
+.usage-series .copy-field { margin: 4px 0 10px; }
+.usage-series .copy-value { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
+.usage-series > code { font-size: 12px; }

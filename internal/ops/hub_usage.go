@@ -125,6 +125,7 @@ type UsageNativeCheck struct {
 // UsageWindowInsight belongs to one window of an authorized account row,
 // at the same index. It is never accepted from a Worker as a measurement.
 type UsageWindowInsight struct {
+	MetricWindow        string            `json:"metric_window,omitempty"` // opaque OpenTelemetry allowance key
 	NativeCheck         *UsageNativeCheck `json:"native_check,omitempty"`
 	Reading             string            `json:"reading"` // current, older, reset, unknown
 	ExpectedUsedPercent *float64          `json:"expected_used_percent"`
@@ -141,6 +142,7 @@ type UsageWindowInsight struct {
 }
 
 type UsageAccountRow struct {
+	MetricAccount  string               `json:"metric_account,omitempty"` // opaque OpenTelemetry account key
 	WorkerShortID  string               `json:"worker_short_id,omitempty"`
 	WorkerName     string               `json:"worker_name,omitempty"`
 	WindowInsights []UsageWindowInsight `json:"window_insights,omitempty"`

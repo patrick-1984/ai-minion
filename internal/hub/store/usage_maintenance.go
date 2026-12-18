@@ -219,3 +219,17 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 		return err
 	})
 }
+
+// RecheckUsageMaintenance shortens an old installation refusal after a
+// capable Worker reconnects and reports its sessions. It cannot grant an
+// update, replay an uncertain effect or bypass the ordinary claim checks.
+func (s *Store) RecheckUsageMaintenance(ctx context.Context, workerID, owner string, now time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE usage_monitors AS m
+ SET next_update=min(next_update,max(?3,last_update_check+300000))
+ WHERE m.worker_id=?1 AND m.owner_id=?2 AND m.auto_update=1 AND m.next_check>0
+ AND m.update_attempt='' AND m.handoff_previous_binding='' AND m.next_update>?3
+ AND m.update_status IN ('unsupported','installer_layout','protected','launch_config','worker_update','offline')
+ AND EXISTS(SELECT 1 FROM workers w WHERE w.id=?1 AND w.owner_id=?2 AND w.approval='approved')
+ AND `+monitorOwnerEligible, workerID, owner, now.UnixMilli())
+	return err
+}

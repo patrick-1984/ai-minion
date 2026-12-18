@@ -5890,6 +5890,9 @@
           "label": {
             "type": "string"
           },
+          "metric_account": {
+            "type": "string"
+          },
           "native_label": {
             "type": "string"
           },
@@ -7808,6 +7811,9 @@
           },
           "measured_at": {
             "type": "integer"
+          },
+          "metric_window": {
+            "type": "string"
           },
           "native_check": {
             "$ref": "#/components/schemas/UsageNativeCheck"

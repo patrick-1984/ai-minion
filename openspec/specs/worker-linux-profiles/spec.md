@@ -168,7 +168,7 @@ A Linux Worker SHALL preserve the selected process home and provider identity wh
 
 ### Requirement: Resolve native Claude maintenance paths from the selected profile
 
-The Linux Worker SHALL obtain HOME and `CLAUDE_CONFIG_DIR` from the verified process. It MAY pass one trusted absolute `XDG_DATA_HOME` under that owned HOME or profile into the account probe and installer. Restart proof SHALL retain that override. Maintenance SHALL require the owned launcher symlink at `${HOME}/.local/bin/claude` for the same native versions directory. The Worker SHALL preserve any custom launcher at that path.
+The Linux Worker SHALL obtain HOME and `CLAUDE_CONFIG_DIR` from the verified process. It MAY pass one trusted absolute `XDG_DATA_HOME` under that owned HOME or profile into the account probe and installer. Restart proof SHALL retain that override. Maintenance SHALL require the owned launcher symlink at `${HOME}/.local/bin/claude` for the same native versions directory, either directly or through a verified user-owned common launcher. The Worker SHALL preserve any custom launcher at that path.
 
 #### Scenario: Preserve the isolated Claude profile through maintenance
 
@@ -208,7 +208,7 @@ The Linux Worker SHALL obtain HOME and `CLAUDE_CONFIG_DIR` from the verified pro
 
 ### Requirement: Associate standalone Codex maintenance with the exact selected profile
 
-The Linux Worker SHALL resolve the standalone Codex package from the selected process's `CODEX_HOME` and the launcher from its supported local installation directory. The launcher and native package MUST resolve to one eligible installation for that profile. Custom provider routes and a locally pinned installation SHALL continue to block automatic updates.
+The Linux Worker SHALL resolve the standalone Codex package from the selected process's `CODEX_HOME` or a separately verified same-user common installation. Its account lookup MUST remain bound to the selected profile. The launcher and native package MUST resolve to one eligible installation for that profile. Custom provider routes and a locally pinned installation SHALL continue to block automatic updates.
 
 #### Scenario: Resolve an independently located standalone Codex launcher
 
@@ -240,3 +240,52 @@ The maintenance result MAY carry an optional detail when its status is `unsuppor
 [Source](../../../internal/ops/usage_maintenance.go) · [TestUsageMaintenanceDetailIsClosed](../../../internal/ops/usage_maintenance_test.go)
 
 <!-- transition {"id":"worker-linux-profiles.maintenance-detail-vocabulary","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"validate-maintenance-profile-detail","outcome":"closed-vocabulary","expect":{"absentDetailAccepted":true,"allowedDetailsAccepted":true,"arbitraryDetailAccepted":false,"otherStatusDetailAccepted":false},"source":["code:internal/ops/usage_maintenance.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/agent/usage_maintenance_codex_linux.go"],"test":"internal/ops/usage_maintenance_test.go::TestUsageMaintenanceDetailIsClosed","via":["test"],"logs":[],"noLog":"The fixture verifies the typed result directly with synthetic diagnostic strings.","stay":"The Hub can present an accepted refusal without receiving local profile data."} -->
+
+### Requirement: Identify a supported user-owned workspace installation
+
+The Worker SHALL distinguish a normal interactive job that inherits a workspace marker from the service that hosts it. It MUST prove the selected pane, process lifetime, foreground job, ownership, account and trusted native installation. It SHALL preserve local routing and update restrictions.
+
+#### Scenario: Verify workspace foreground
+
+- **WHEN** a workspace marker appears on an ordinary Claude or Codex session
+- **THEN** a verified same-user foreground job remains eligible. A service, nested agent, unsupported shell ancestry, root or unverified group does not inherit eligibility
+
+[Source](../../../internal/worker/agent/usage_maintenance_install_linux.go) · [TestUsageMaintenanceClaudeNativeTmux](../../../internal/worker/agent/usage_maintenance_linux_test.go)
+
+<!-- transition {"id":"worker-linux-profiles.verify-workspace-foreground","actor":"worker","event":"verify-workspace-foreground","outcome":"checked","requires":["checked"],"stay":"Preserve the verified account, owner scope and the original evidence.","expect":{"inheritedOnly":false},"source":["code:internal/worker/agent/usage_maintenance_install_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/agent/usage_maintenance_codex_linux.go"],"test":"internal/worker/agent/usage_maintenance_linux_test.go::TestUsageMaintenanceClaudeNativeTmux","via":["test"],"logs":[],"noLog":"The scoped result, observed output or durable selection provides the evidence. No additional content is logged.","from":"maintenance.claimed","to":"maintenance.claimed"} -->
+
+#### Scenario: Check claude startup policy
+
+- **WHEN** a native Claude invocation includes additional startup settings
+- **THEN** the Worker permits only the recognized policy-preserving launch forms. Unknown, redirected and untrusted settings remain unsupported
+
+[Source](../../../internal/worker/agent/usage_maintenance_install_linux.go) · [TestUsageMaintenanceClaudeStartupSettings](../../../internal/worker/agent/usage_maintenance_linux_test.go)
+
+<!-- transition {"id":"worker-linux-profiles.check-claude-startup-policy","actor":"worker","event":"check-claude-startup-policy","outcome":"checked","requires":["checked"],"stay":"Preserve the verified account, owner scope and the original evidence.","expect":{"arbitrarySettings":false},"source":["code:internal/worker/agent/usage_maintenance_install_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_linux.go"],"test":"internal/worker/agent/usage_maintenance_linux_test.go::TestUsageMaintenanceClaudeStartupSettings","via":["test"],"logs":[],"noLog":"The scoped result, observed output or durable selection provides the evidence. No additional content is logged.","from":"maintenance.claimed","to":"maintenance.claimed"} -->
+
+#### Scenario: Respect explicit update policy
+
+- **WHEN** the selected profile has a positive, negative or malformed update setting
+- **THEN** the Worker honors actual restrictions and treats only the documented explicit negative forms as false
+
+[Source](../../../internal/worker/agent/usage_maintenance_install_linux.go) · [TestUsageMaintenanceClaudeDisablePolicy](../../../internal/worker/agent/usage_maintenance_linux_test.go)
+
+<!-- transition {"id":"worker-linux-profiles.respect-explicit-update-policy","actor":"worker","event":"respect-explicit-update-policy","outcome":"checked","requires":["checked"],"stay":"Preserve the verified account, owner scope and the original evidence.","expect":{"policyEnforced":true},"source":["code:internal/worker/agent/usage_maintenance_install_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_linux.go"],"test":"internal/worker/agent/usage_maintenance_linux_test.go::TestUsageMaintenanceClaudeDisablePolicy","via":["test"],"logs":[],"noLog":"The scoped result, observed output or durable selection provides the evidence. No additional content is logged.","from":"maintenance.claimed","to":"maintenance.claimed"} -->
+
+#### Scenario: Check default codex route
+
+- **WHEN** a selected Codex launch sets ordinary model, reasoning or sandbox preferences with the default provider
+- **THEN** the Worker can verify the exact native subscription without invoking an extension or inheriting a different provider route. Custom or ambiguous routing still prevents maintenance
+
+[Source](../../../internal/worker/agent/usage_maintenance_standalone_linux.go) · [TestCodexMonitorAllowsSandboxAndMCPConfig](../../../internal/worker/agent/usage_profiles_linux_test.go)
+
+<!-- transition {"id":"worker-linux-profiles.check-default-codex-route","actor":"worker","event":"check-default-codex-route","outcome":"checked","requires":["checked"],"stay":"Preserve the verified account, owner scope and the original evidence.","expect":{"changedIdentity":false},"source":["code:internal/worker/agent/usage_maintenance_standalone_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_access_unix.go","internal/worker/agent/usage_monitor_linux.go","internal/worker/agent/usage_maintenance_codex_linux.go"],"test":"internal/worker/agent/usage_profiles_linux_test.go::TestCodexMonitorAllowsSandboxAndMCPConfig","via":["test"],"logs":[],"noLog":"The scoped result, observed output or durable selection provides the evidence. No additional content is logged.","from":"maintenance.claimed","to":"maintenance.claimed"} -->
+
+#### Scenario: Verify common codex launcher
+
+- **WHEN** an isolated profile uses a common Codex selector
+- **THEN** the exact owned launcher and release chain is eligible. A custom redirect, pin or mismatched profile cannot nominate a different package
+
+[Source](../../../internal/worker/agent/usage_maintenance_standalone_linux.go) · [TestCodexSharedStandaloneSelectionRequiresExactLaunchers](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
+
+<!-- transition {"id":"worker-linux-profiles.verify-common-codex-launcher","actor":"worker","event":"verify-common-codex-launcher","outcome":"checked","requires":["checked"],"stay":"Preserve the verified account, owner scope and the original evidence.","expect":{"permitsRedirect":false},"source":["code:internal/worker/agent/usage_maintenance_standalone_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go"],"test":"internal/worker/agent/usage_maintenance_standalone_linux_test.go::TestCodexSharedStandaloneSelectionRequiresExactLaunchers","via":["test"],"logs":[],"noLog":"The scoped result, observed output or durable selection provides the evidence. No additional content is logged.","from":"maintenance.claimed","to":"maintenance.claimed"} -->

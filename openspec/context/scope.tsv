@@ -1099,6 +1099,7 @@ internal/hub/server/mod_traffic.go	runtime	observability
 internal/hub/server/mod_traffic_test.go	test	observability
 internal/hub/server/mod_updates.go	runtime	hub-updates
 internal/hub/server/mod_usage.go	runtime	hub-usage
+internal/hub/server/mod_usage_metrics_test.go	test	observability
 internal/hub/server/mod_web.go	runtime	hub-interface-shell
 internal/hub/server/mod_web_dashboard_test.go	test	hub-interface-shell
 internal/hub/server/mod_web_onboarding_test.go	test	hub-interface-shell
@@ -1925,6 +1926,7 @@ internal/obs/otel/metrics_test.go	test	observability
 internal/obs/otel/race_off_test.go	fixture	observability
 internal/obs/otel/race_on_test.go	fixture	observability
 internal/obs/otel/resource.go	runtime	observability
+internal/obs/otel/usage.go	runtime	observability
 internal/obs/otlptest/otlptest.go	runtime	observability
 internal/obs/syslog/format.go	runtime	observability
 internal/obs/syslog/format_test.go	test	observability
@@ -2557,6 +2559,8 @@ internal/worker/agent/usage_credential_boundary_test.go	test	worker-usage
 internal/worker/agent/usage_enrollment_verification_test.go	test	worker-usage
 internal/worker/agent/usage_maintenance.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_download_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_download_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_install_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_linux_test.go	test	worker-session-operations

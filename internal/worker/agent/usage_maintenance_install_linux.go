@@ -84,7 +84,9 @@ func claudeReleaseChannel(ctx context.Context, channel string) string {
 	return ""
 }
 
-func claudeReleaseHashes(ctx context.Context, release string) []string {
+type claudeReleaseAsset struct{ platform, hash string }
+
+func claudeReleaseAssets(ctx context.Context, release string) []claudeReleaseAsset {
 	if _, ok := stableHarnessVersion(release); !ok {
 		return nil
 	}
@@ -107,13 +109,21 @@ func claudeReleaseHashes(ctx context.Context, release string) []string {
 	if json.Unmarshal(raw, &manifest) != nil || manifest.Version != release {
 		return nil
 	}
-	var hashes []string
+	var assets []claudeReleaseAsset
 	for _, key := range []string{platform, platform + "-musl"} {
 		h := manifest.Platforms[key].Checksum
 		b, err := hex.DecodeString(h)
 		if err == nil && len(b) == sha256.Size && strings.ToLower(h) == h {
-			hashes = append(hashes, h)
+			assets = append(assets, claudeReleaseAsset{platform: key, hash: h})
 		}
+	}
+	return assets
+}
+
+func claudeReleaseHashes(ctx context.Context, release string) []string {
+	var hashes []string
+	for _, asset := range claudeReleaseAssets(ctx, release) {
+		hashes = append(hashes, asset.hash)
 	}
 	return hashes
 }
@@ -121,8 +131,10 @@ func claudeReleaseHashes(ctx context.Context, release string) []string {
 type claudeMaintenanceProcess struct {
 	home, profile, cwd, channel, policy string
 	dataHome                            string
+	startupSettings                     string
 	explicitProfile                     bool
 	bin, versions, running              string
+	profileLauncher, workbenchLauncher  string
 	binary                              os.FileInfo
 	launch                              claudeMaintenanceArgs
 }
@@ -131,6 +143,10 @@ type claudeMaintenanceProcess struct {
 // monitored process has an explicit update or network policy. A proxy,
 // CA or managed registry can be required by the operator.
 func maintenancePolicyRestricted(raw []byte) bool {
+	return maintenanceEnvironmentBlocked(raw, false)
+}
+
+func maintenanceEnvironmentBlocked(raw []byte, claude bool) bool {
 	for entry := range bytes.SplitSeq(raw, []byte{0}) {
 		key, value, ok := bytes.Cut(entry, []byte{'='})
 		if !ok || len(value) == 0 {
@@ -138,8 +154,11 @@ func maintenancePolicyRestricted(raw []byte) bool {
 		}
 		name := strings.ToUpper(string(key))
 		switch name {
-		case "DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "DISABLE_NONESSENTIAL_TRAFFIC",
-			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_SKIP_UPDATE_CHECK", "CLAUDE_CODE_DISABLE_AUTOUPDATES",
+		case "DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "DISABLE_NONESSENTIAL_TRAFFIC":
+			if !claude || string(key) != name || !maintenanceExplicitFalse(string(value)) {
+				return true
+			}
+		case "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "CLAUDE_CODE_SKIP_UPDATE_CHECK", "CLAUDE_CODE_DISABLE_AUTOUPDATES",
 			"HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS",
 			"NPM_CONFIG_PROXY", "NPM_CONFIG_HTTPS_PROXY", "NPM_CONFIG_CAFILE", "NPM_CONFIG_CA", "NPM_CONFIG_REGISTRY",
 			"NPM_CONFIG_USERCONFIG", "NPM_CONFIG_GLOBALCONFIG", "NPM_CONFIG_OFFLINE":
@@ -149,6 +168,8 @@ func maintenancePolicyRestricted(raw []byte) bool {
 	return false
 }
 
+func maintenanceExplicitFalse(s string) bool { return s == "0" || strings.EqualFold(s, "false") }
+
 // Read ownership, runtime policy and native layout from the same foreground
 // process. A waiting shell is supported only when tmux itself can still
 // distinguish its foreground Claude job from the shell in the key queue.
@@ -157,7 +178,7 @@ func readClaudeMaintenance(ctx context.Context, current monitorSession) (claudeM
 	if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() {
 		return claudeMaintenanceProcess{}, maintenanceProtected
 	}
-	if !claudeMaintenanceForeground(ctx, current) || agentdetect.ProcessBirth(p.pid) != p.birth {
+	if p.birth == "" || agentdetect.ProcessBirth(p.pid) != p.birth {
 		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
 	}
 	dir := openOwnedProc(p.pid)
@@ -168,32 +189,22 @@ func readClaudeMaintenance(ctx context.Context, current monitorSession) (claudeM
 	raw, ok := readProcFile(dir, "environ", processEnvLimit)
 	src, sourceOK := procClaudeSrc(dir)
 	launch, argsOK := parseClaudeMaintenanceArgs(procCommandArgs(dir))
-	if !ok || !sourceOK || src.Cwd == "" || src.Settings != "" || !argsOK {
+	if !ok || !sourceOK || src.Cwd == "" || !argsOK {
 		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
 	}
-	if !usageProcHasWorkerUID(dir) || protectedHarnessProcess(dir, raw) {
+	if !usageProcHasWorkerUID(dir) || protectedOrdinaryHarnessProcess(ctx, current, dir, raw) {
 		return claudeMaintenanceProcess{}, maintenanceProtected
 	}
-	if maintenancePolicyRestricted(raw) {
+	if maintenanceEnvironmentBlocked(raw, true) {
 		return claudeMaintenanceProcess{}, maintenanceManaged
 	}
-	home := procEnvValue(raw, "HOME")
-	if home != p.processHome || p.home != "" && home != p.home ||
-		!ownedMaintenanceDir(home) || !ownedMaintenanceDir(p.profile) ||
-		hasMonitorEnv(raw, "XDG_CONFIG_HOME", "XDG_BIN_HOME", "LD_PRELOAD", "LD_LIBRARY_PATH") {
-		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
-	}
-	dataHome, ok := claudeMaintenanceDataHome(raw, home, p.profile)
+	m, ok := claudeMaintenanceProfile(p, raw, src, launch)
 	if !ok {
 		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
 	}
-	m := claudeMaintenanceProcess{home: home, profile: p.profile, cwd: src.Cwd, channel: "latest",
-		dataHome: dataHome, explicitProfile: p.home == "", launch: launch}
-	m.bin = filepath.Join(home, ".local", "bin", "claude")
-	if dataHome == "" {
-		dataHome = filepath.Join(home, ".local", "share")
+	if !m.maintenanceForeground(ctx, current) {
+		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
 	}
-	m.versions = filepath.Join(dataHome, "claude", "versions")
 	if !ownedMaintenanceDir(filepath.Dir(m.bin)) || !ownedMaintenanceDir(m.versions) {
 		return claudeMaintenanceProcess{}, maintenanceInstallerLayout
 	}
@@ -206,10 +217,51 @@ func readClaudeMaintenance(ctx context.Context, current monitorSession) (claudeM
 	}
 	_ = file.Close()
 	m.binary, m.running = info, release
-	if agentdetect.ProcessBirth(p.pid) != p.birth || !claudeMaintenanceForeground(ctx, current) {
+	if !m.maintenanceForeground(ctx, current) {
 		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
 	}
 	return m, ""
+}
+
+func claudeMaintenanceProfile(p monitorProcess, raw []byte, src usageProcessSettings, launch claudeMaintenanceArgs) (claudeMaintenanceProcess, bool) {
+	home := procEnvValue(raw, "HOME")
+	if home != p.processHome || p.home != "" && home != p.home ||
+		!ownedMaintenanceDir(home) || !ownedMaintenanceDir(p.profile) ||
+		hasMonitorEnv(raw, "XDG_CONFIG_HOME", "XDG_BIN_HOME", "LD_PRELOAD", "LD_LIBRARY_PATH") ||
+		launch.settings != src.Settings {
+		return claudeMaintenanceProcess{}, false
+	}
+	dataHome, ok := claudeMaintenanceDataHome(raw, home, p.profile)
+	if !ok {
+		return claudeMaintenanceProcess{}, false
+	}
+	settings, ok := claudeStartupSettings(launch.settings)
+	if !ok {
+		return claudeMaintenanceProcess{}, false
+	}
+	m := claudeMaintenanceProcess{home: home, profile: p.profile, cwd: src.Cwd, channel: "latest",
+		dataHome: dataHome, explicitProfile: p.home == "", launch: launch, startupSettings: settings}
+	m.bin = filepath.Join(home, ".local", "bin", "claude")
+	if dataHome == "" {
+		dataHome = filepath.Join(home, ".local", "share")
+	}
+	m.versions = filepath.Join(dataHome, "claude", "versions")
+	m.useSharedInstall()
+	return m, true
+}
+
+func (m *claudeMaintenanceProcess) useSharedInstall() {
+	common, err := os.UserHomeDir()
+	if err != nil || filepath.Dir(m.home) != filepath.Join(common, ".local", "share", "homes") || !ownedMaintenanceDir(common) {
+		return
+	}
+	bin := filepath.Join(common, ".local", "bin", "claude")
+	versions := filepath.Join(common, ".local", "share", "claude", "versions")
+	if target, ok := ownedMaintenanceLink(m.bin); !ok || target != bin || !ownedMaintenanceDir(versions) {
+		return
+	}
+	m.profileLauncher, m.bin, m.versions = m.bin, bin, versions
+	m.workbenchLauncher = filepath.Join(common, ".local", "share", "ai-workbench", "bin", "claude")
 }
 
 // Keep only a single explicit data directory contained by the attested home
@@ -233,26 +285,56 @@ func claudeMaintenanceDataHome(raw []byte, home, profile string) (string, bool) 
 }
 
 func claudeMaintenanceForeground(ctx context.Context, current monitorSession) bool {
-	if ctx.Err() != nil {
+	return claudeForegroundCommand(maintenanceForegroundLineage(ctx, current), current)
+}
+
+func claudeForegroundCommand(lineage []agentdetect.Proc, current monitorSession) bool {
+	if len(lineage) == 0 || len(lineage) > 4 {
 		return false
 	}
-	pid, pane := current.process.pid, current.pane
-	if pid == pane.PID {
+	if len(lineage) == 1 {
 		return true
 	}
-	if agentdetect.ProcessHarness([]string{pane.Command}) != "claude" {
+	if lineage[0].PGRP != current.process.pid || agentdetect.ProcessHarness([]string{current.pane.Command}) != "claude" {
 		return false
 	}
-	tree, err := (agentdetect.ProcSource{Root: procRoot}).Ancestors(ctx, pid, pane.PID)
-	if err != nil || len(tree) != 2 || tree[1].PID != pane.PID {
+	for _, shell := range lineage[1:] {
+		if shell.Foreground() || !maintenanceSystemShell(shell.PID) {
+			return false
+		}
+	}
+	return true
+}
+
+func (m claudeMaintenanceProcess) maintenanceForeground(ctx context.Context, current monitorSession) bool {
+	lineage := maintenanceForegroundLineage(ctx, current)
+	if claudeForegroundCommand(lineage, current) {
+		return true
+	}
+	if m.profileLauncher == "" || len(lineage) < 2 || len(lineage) > 4 {
 		return false
 	}
-	child, shell := tree[0], tree[1]
-	if !child.Running() || !shell.Running() || child.PGRP != pid || !child.Foreground() || shell.Foreground() ||
-		child.TTY == "" || child.TTY != shell.TTY || child.TPGID != shell.TPGID {
+	wrapper := lineage[1]
+	// The public workbench launcher waits for the native child in its
+	// own foreground group so it can restore terminal settings on exit.
+	if !wrapper.Foreground() || wrapper.PID != wrapper.PGRP || !maintenanceSystemShell(wrapper.PID) ||
+		len(wrapper.Args) < 2 || wrapper.Args[1] != m.workbenchLauncher || !ownedMaintenanceDir(filepath.Dir(m.workbenchLauncher)) {
 		return false
 	}
-	parent := openOwnedProc(shell.PID)
+	info, err := os.Lstat(m.workbenchLauncher)
+	if err != nil || !ownedNativeBinary(info) {
+		return false
+	}
+	for _, shell := range lineage[2:] {
+		if shell.Foreground() || !maintenanceSystemShell(shell.PID) {
+			return false
+		}
+	}
+	return true
+}
+
+func maintenanceSystemShell(pid int) bool {
+	parent := openOwnedProc(pid)
 	if parent == nil {
 		return false
 	}
@@ -270,19 +352,67 @@ func claudeMaintenanceForeground(ctx context.Context, current monitorSession) bo
 	}
 }
 
+// Match the selected live process to the exact active pane, including all
+// intervening processes on that pane's controlling terminal.
+func maintenanceForegroundLineage(ctx context.Context, current monitorSession) []agentdetect.Proc {
+	p, pane := current.process, current.pane
+	active, ok := current.session.ActivePane()
+	if ctx.Err() != nil || !ok || !active.Ref.Same(pane) || pane.ID == "" || pane.PID <= 1 ||
+		current.session.HostID == "" || current.session.Instance == "" ||
+		p.birth == "" || agentdetect.ProcessBirth(p.pid) != p.birth {
+		return nil
+	}
+	lineage, err := (agentdetect.ProcSource{Root: procRoot}).Ancestors(ctx, p.pid, pane.PID)
+	if err != nil || len(lineage) == 0 || lineage[len(lineage)-1].PID != pane.PID {
+		return nil
+	}
+	selected := lineage[0]
+	if !selected.Foreground() || selected.TTY == "" {
+		return nil
+	}
+	for _, proc := range lineage {
+		if !proc.Running() || proc.TTY != selected.TTY || proc.TPGID != selected.TPGID {
+			return nil
+		}
+		dir := openOwnedProc(proc.PID)
+		if dir == nil {
+			return nil
+		}
+		owned := usageProcHasWorkerUID(dir)
+		_ = dir.Close()
+		if !owned {
+			return nil
+		}
+	}
+	if ctx.Err() != nil || agentdetect.ProcessBirth(p.pid) != p.birth {
+		return nil
+	}
+	return lineage
+}
+
 type claudeMaintenanceArgs struct {
-	model, effort, resume string
+	model, effort, resume, settings string
+	continueRecent                  bool
 }
 
 var claudeMaintenanceModel = regexp.MustCompile(`^(?:default|opus|sonnet|haiku|fable|opusplan|claude-(?:opus|sonnet|haiku|fable)-[0-9]+(?:[.-][0-9]+){0,3})(?:\[1m\])?$`)
 
 func parseClaudeMaintenanceArgs(args []string) (claudeMaintenanceArgs, bool) {
 	var launch claudeMaintenanceArgs
-	if len(args) > 7 || agentdetect.ProcessHarness(args) != "claude" {
+	if len(args) > 9 || agentdetect.ProcessHarness(args) != "claude" {
 		return launch, false
 	}
 	for i := 1; i < len(args); i++ {
 		flag, value, inline := strings.Cut(args[i], "=")
+		if flag == "--continue" || flag == "-c" {
+			// This selects the initial conversation. Any maintenance restart
+			// still has to resume the observed conversation by its exact ID.
+			if inline || launch.continueRecent || launch.resume != "" {
+				return launch, false
+			}
+			launch.continueRecent = true
+			continue
+		}
 		if !inline && i+1 < len(args) {
 			i++
 			value = args[i]
@@ -294,20 +424,96 @@ func parseClaudeMaintenanceArgs(args []string) (claudeMaintenanceArgs, bool) {
 			}
 			launch.model = value
 		case "--effort":
-			if launch.effort != "" || !slices.Contains([]string{"auto", "low", "medium", "high", "xhigh", "max"}, value) {
+			if launch.effort != "" || !slices.Contains([]string{"auto", "low", "medium", "high", "xhigh", "max", "ultracode"}, value) {
 				return launch, false
 			}
 			launch.effort = value
 		case "--resume", "-r":
-			if launch.resume != "" || !nativeConversationID(value) {
+			if launch.resume != "" || launch.continueRecent || !nativeConversationID(value) {
 				return launch, false
 			}
 			launch.resume = value
+		case "--settings":
+			if launch.settings != "" || value == "" {
+				return launch, false
+			}
+			launch.settings = value
 		default:
 			return launch, false
 		}
 	}
 	return launch, true
+}
+
+func claudeStartupSettings(value string) (string, bool) {
+	if value == "" {
+		return "", true
+	}
+	if strings.HasPrefix(strings.TrimSpace(value), "{") {
+		return value, claudeStartupSettingsAllowed([]byte(value), false)
+	}
+	// Packaged hook settings may be read from a trusted system directory.
+	// Keep user-controlled settings files and all symlink hops out of this path.
+	if filepath.Clean(value) != value || !pathBelow(value, "/opt") || filepath.Base(value) != "claude-settings.json" {
+		return "", false
+	}
+	for dir := filepath.Dir(value); dir != "/"; dir = filepath.Dir(dir) {
+		info, err := os.Lstat(dir)
+		if err != nil || !info.IsDir() || !rootOwnedReadOnly(info) {
+			return "", false
+		}
+	}
+	fd, err := unix.Open(value, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return "", false
+	}
+	f := os.NewFile(uintptr(fd), value)
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	const limit = 1 << 20
+	if err != nil || !info.Mode().IsRegular() || !rootOwnedReadOnly(info) || info.Size() > limit {
+		return "", false
+	}
+	raw, err := io.ReadAll(io.LimitReader(f, limit+1))
+	return string(raw), err == nil && len(raw) <= limit && claudeStartupSettingsAllowed(raw, true)
+}
+
+func rootOwnedReadOnly(info os.FileInfo) bool {
+	st, ok := info.Sys().(*syscall.Stat_t)
+	return ok && st.Uid == 0 && info.Mode().Perm()&0o022 == 0
+}
+
+func claudeStartupSettingsAllowed(raw []byte, packaged bool) bool {
+	if !json.Valid(raw) {
+		return false
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if first, _ := dec.Token(); first != json.Delim('{') {
+		return false
+	}
+	var ultracode, hooks bool
+	for dec.More() {
+		name, _ := dec.Token()
+		var value json.RawMessage
+		if dec.Decode(&value) != nil {
+			return false
+		}
+		switch name {
+		case "ultracode":
+			if ultracode || !bytes.Equal(value, []byte("true")) {
+				return false
+			}
+			ultracode = true
+		case "hooks":
+			if hooks || !packaged || len(value) == 0 || value[0] != '{' {
+				return false
+			}
+			hooks = true
+		default:
+			return false
+		}
+	}
+	return ultracode || hooks
 }
 
 func nativeConversationID(id string) bool {
@@ -365,12 +571,41 @@ func sameWorkerService(target, worker string) bool {
 }
 
 func protectedHarnessProcess(dir *os.File, env []byte) bool {
+	return harnessProcessProtected(dir, env, nil)
+}
+
+func protectedOrdinaryHarnessProcess(ctx context.Context, current monitorSession, dir *os.File, env []byte) bool {
+	return harnessProcessProtected(dir, env, func() bool {
+		if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() || !usageProcHasWorkerUID(dir) {
+			return false
+		}
+		lineage := maintenanceForegroundLineage(ctx, current)
+		if len(lineage) == 0 {
+			return false
+		}
+		for i, ancestor := range lineage[1:] {
+			harness := agentdetect.ProcessHarness(ancestor.Args)
+			if harness == "" {
+				continue
+			}
+			// The detector already verifies the foreground npm launcher and
+			// its native Codex child as one harness during pane selection.
+			if i != 0 || harness != "codex" || !ancestor.Foreground() || agentdetect.ProcessHarness(lineage[0].Args) != "codex" {
+				return false
+			}
+		}
+		return true
+	})
+}
+
+func harnessProcessProtected(dir *os.File, env []byte, ordinaryPane func() bool) bool {
+	workspace := false
 	for entry := range bytes.SplitSeq(env, []byte{0}) {
 		k, _, _ := bytes.Cut(entry, []byte{'='})
-		if bytes.HasPrefix(k, []byte("CODER_")) || bytes.HasPrefix(k, []byte("CODE_SERVER_")) ||
+		workspace = workspace || bytes.HasPrefix(k, []byte("CODER_")) || bytes.Equal(k, []byte("AI_WORKBENCH_SESSION"))
+		if bytes.HasPrefix(k, []byte("CODE_SERVER_")) ||
 			bytes.HasPrefix(k, []byte("CLAUDE_CODE_ENTRYPOINT")) && !bytes.Equal(entry, []byte("CLAUDE_CODE_ENTRYPOINT=cli")) ||
-			bytes.Equal(k, []byte("WSL_DISTRO_NAME")) || bytes.Equal(k, []byte("CODEX_THREAD_ID")) ||
-			bytes.Equal(k, []byte("AI_WORKBENCH_SESSION")) {
+			bytes.Equal(k, []byte("WSL_DISTRO_NAME")) || bytes.Equal(k, []byte("CODEX_THREAD_ID")) {
 			return true
 		}
 	}
@@ -379,7 +614,15 @@ func protectedHarnessProcess(dir *os.File, env []byte) bool {
 		return true
 	}
 	name := strings.ToLower(cgroup)
-	for _, protect := range []string{"coder", "inference", "litellm", "ollama", "vllm", "llama-server", "claude-app", "code-server", "workbench"} {
+	switch name {
+	case "0::/coder", "0::/workbench":
+		workspace = true
+	default:
+		if strings.Contains(name, "coder") || strings.Contains(name, "workbench") {
+			return true
+		}
+	}
+	for _, protect := range []string{"inference", "litellm", "ollama", "vllm", "llama-server", "claude-app", "code-server"} {
 		if strings.Contains(name, protect) {
 			return true
 		}
@@ -402,7 +645,7 @@ func protectedHarnessProcess(dir *os.File, env []byte) bool {
 	if err != nil || strings.Contains(strings.ToLower(string(osRelease)), "microsoft") {
 		return true
 	}
-	return false
+	return workspace && (ordinaryPane == nil || !ordinaryPane())
 }
 
 func ownedMaintenanceDir(p string) bool {
@@ -443,26 +686,36 @@ func ownedNativeBinary(info os.FileInfo) bool {
 		info.Size() > 0 && info.Size() <= claudeBinaryLimit
 }
 
-func (m claudeMaintenanceProcess) installedBinary() (*os.File, os.FileInfo, string, bool) {
-	if !ownedMaintenanceDir(filepath.Dir(m.bin)) {
-		return nil, nil, "", false
+func ownedMaintenanceLink(path string) (string, bool) {
+	if !ownedMaintenanceDir(filepath.Dir(path)) {
+		return "", false
 	}
-	launcher, err := os.Lstat(m.bin)
+	launcher, err := os.Lstat(path)
 	if err != nil || launcher.Mode()&os.ModeSymlink == 0 {
-		return nil, nil, "", false
+		return "", false
 	}
 	st, ok := launcher.Sys().(*syscall.Stat_t)
 	if !ok || int(st.Uid) != os.Geteuid() {
-		return nil, nil, "", false
+		return "", false
 	}
-	target, err := os.Readlink(m.bin)
+	target, err := os.Readlink(path)
 	if err != nil || filepath.Clean(target) != target {
-		return nil, nil, "", false
+		return "", false
 	}
 	if !filepath.IsAbs(target) {
-		target = filepath.Join(filepath.Dir(m.bin), target)
+		target = filepath.Join(filepath.Dir(path), target)
 	}
-	if filepath.Dir(target) != m.versions || !ownedMaintenanceDir(m.versions) {
+	return target, true
+}
+
+func (m claudeMaintenanceProcess) installedBinary() (*os.File, os.FileInfo, string, bool) {
+	if m.profileLauncher != "" {
+		if target, ok := ownedMaintenanceLink(m.profileLauncher); !ok || target != m.bin {
+			return nil, nil, "", false
+		}
+	}
+	target, ok := ownedMaintenanceLink(m.bin)
+	if !ok || filepath.Dir(target) != m.versions || !ownedMaintenanceDir(m.versions) {
 		return nil, nil, "", false
 	}
 	fd, err := unix.Open(target, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
@@ -500,12 +753,23 @@ func nativeVersionFile(f *os.File, release string) (*os.File, os.FileInfo, strin
 }
 
 func matchMaintenanceBinary(ctx context.Context, f *os.File, hashes []string) bool {
-	if len(hashes) == 0 || ctx.Err() != nil {
+	if len(hashes) == 0 {
 		return false
 	}
+	hash := maintenanceBinaryHash(ctx, f)
+	return hash != "" && slices.Contains(hashes, hash)
+}
+
+func maintenanceBinaryHash(ctx context.Context, r io.Reader) string {
+	if ctx.Err() != nil {
+		return ""
+	}
 	h := sha256.New()
-	n, err := io.Copy(h, io.LimitReader(f, claudeBinaryLimit+1))
-	return err == nil && ctx.Err() == nil && n <= claudeBinaryLimit && slices.Contains(hashes, hex.EncodeToString(h.Sum(nil)))
+	n, err := io.Copy(h, io.LimitReader(r, claudeBinaryLimit+1))
+	if err != nil || ctx.Err() != nil || n <= 0 || n > claudeBinaryLimit {
+		return ""
+	}
+	return hex.EncodeToString(h.Sum(nil))
 }
 
 func (m claudeMaintenanceProcess) lock() (func(), bool) {
@@ -515,7 +779,7 @@ func (m claudeMaintenanceProcess) lock() (func(), bool) {
 }
 
 func (m claudeMaintenanceProcess) installID() string {
-	if m.dataHome == "" {
+	if m.dataHome == "" && m.profileLauncher == "" {
 		return ops.UsageID("maintenance-install", m.bin)
 	}
 	return ops.UsageID("maintenance-install", m.bin, m.versions)
@@ -580,6 +844,9 @@ func (m *claudeMaintenanceProcess) readPolicy(raw []byte) bool {
 	if m.launch.model != "" || m.launch.effort != "" {
 		policy = append(policy, "model="+m.launch.model, "effort="+m.launch.effort)
 	}
+	if m.launch.settings != "" {
+		policy = append(policy, m.launch.settings, m.startupSettings)
+	}
 	m.policy = ops.UsageID("maintenance-claude-policy", policy...)
 	return true
 }
@@ -598,8 +865,14 @@ func (m *claudeMaintenanceProcess) checkSettings(data []byte, channelAllowed boo
 		settings.DisableAutoUpdater || settings.DisableAutoUpdates || settings.MinimumVersion != "" || settings.AllowManagedOverrides != nil {
 		return false
 	}
-	for k := range settings.Env {
+	for k, value := range settings.Env {
 		name := strings.ToUpper(k)
+		switch k {
+		case "DISABLE_UPDATES", "DISABLE_AUTOUPDATER", "DISABLE_NONESSENTIAL_TRAFFIC":
+			if maintenanceExplicitFalse(value) {
+				continue
+			}
+		}
 		if strings.Contains(name, "UPDATE") || strings.HasSuffix(name, "_PROXY") || name == "DISABLE_NONESSENTIAL_TRAFFIC" ||
 			name == "HOME" || name == "PATH" || strings.HasPrefix(name, "XDG_") || strings.HasPrefix(name, "LD_") ||
 			strings.HasPrefix(name, "NODE_") || strings.HasPrefix(name, "SSL_") {
@@ -675,10 +948,148 @@ func (m claudeMaintenanceProcess) install(ctx context.Context, f *os.File, targe
 	return err == nil
 }
 
+// Store only the matching release asset beside the current image. Claude's
+// installer can prune a shared installation, including another pane's image.
+func (m claudeMaintenanceProcess) stageSharedVersion(ctx context.Context, running *os.File, desired string) string {
+	currentHash := maintenanceBinaryHash(ctx, io.NewSectionReader(running, 0, claudeBinaryLimit+1))
+	var platform string
+	for _, asset := range claudeReleaseAssets(ctx, m.running) {
+		if asset.hash == currentHash {
+			if platform != "" {
+				return ""
+			}
+			platform = asset.platform
+		}
+	}
+	for _, asset := range claudeReleaseAssets(ctx, desired) {
+		if asset.platform == platform && m.storeSharedVersion(ctx, desired, asset) {
+			return asset.hash
+		}
+	}
+	return ""
+}
+
+func (m claudeMaintenanceProcess) storeSharedVersion(ctx context.Context, desired string, asset claudeReleaseAsset) bool {
+	if !ownedMaintenanceDir(m.versions) {
+		return false
+	}
+	target := filepath.Join(m.versions, desired)
+	if _, err := os.Lstat(target); !errors.Is(err, os.ErrNotExist) {
+		return m.sharedVersionVerified(ctx, desired, target, asset.hash)
+	}
+	f, err := os.CreateTemp(m.versions, ".minion-claude-")
+	if err != nil {
+		return false
+	}
+	defer func() {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+	}()
+	b, err := hex.DecodeString(asset.hash)
+	if err != nil || len(b) != sha256.Size {
+		return false
+	}
+	client := *maintenanceReleaseClient
+	client.Timeout = 30 * time.Second
+	if !fetchMaintenanceAsset(ctx, &client, claudeReleaseOrigin+desired+"/"+asset.platform+"/claude", m.versions, f, claudeBinaryLimit, [sha256.Size]byte(b)) ||
+		f.Chmod(0o700) != nil || f.Sync() != nil || f.Close() != nil || ctx.Err() != nil {
+		return false
+	}
+	err = unix.Renameat2(unix.AT_FDCWD, f.Name(), unix.AT_FDCWD, target, unix.RENAME_NOREPLACE)
+	return (err == nil || errors.Is(err, os.ErrExist)) && syncMaintenanceDir(m.versions) &&
+		m.sharedVersionVerified(ctx, desired, target, asset.hash)
+}
+
+func (m claudeMaintenanceProcess) sharedVersionVerified(ctx context.Context, release, target, hash string) bool {
+	fd, err := unix.Open(target, unix.O_RDONLY|unix.O_NONBLOCK|unix.O_CLOEXEC|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return false
+	}
+	f, _, _, ok := nativeVersionFile(os.NewFile(uintptr(fd), target), release)
+	if !ok {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	return matchMaintenanceBinary(ctx, f, []string{hash})
+}
+
+func (m claudeMaintenanceProcess) activateSharedVersion(ctx context.Context, desired, hash string, guard func() bool) bool {
+	binDir := filepath.Dir(m.bin)
+	if !ownedMaintenanceDir(binDir) {
+		return false
+	}
+	tmp, err := os.MkdirTemp(binDir, ".minion-claude-")
+	if err != nil {
+		return false
+	}
+	defer func() { _ = os.Remove(tmp) }()
+	link := filepath.Join(tmp, "claude")
+	target := filepath.Join(m.versions, desired)
+	if os.Symlink(target, link) != nil {
+		return false
+	}
+	defer func() { _ = os.Remove(link) }()
+	return m.sharedVersionVerified(ctx, desired, target, hash) && guard() && os.Rename(link, m.bin) == nil && syncMaintenanceDir(binDir)
+}
+
+func syncMaintenanceDir(path string) bool {
+	dir, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	return dir.Sync() == nil
+}
+
 // No running sibling may be using this installation. Compare the executable
 // path even if a process changes argv or has lost its installation link.
 func (m claudeMaintenanceProcess) exclusive(ctx context.Context, pid int) bool {
 	return exclusiveMaintenanceUse(ctx, pid, func(path string) bool { return filepath.Dir(path) == m.versions })
+}
+
+// Every readable live consumer of the common release directory can constrain
+// its launcher. The selected session's channel alone cannot move that link.
+func (m claudeMaintenanceProcess) sharedPeersAllow(ctx context.Context, selected int) bool {
+	entries, err := os.ReadDir(procRoot)
+	if err != nil || len(entries) > 32768 {
+		return false
+	}
+	for _, entry := range entries {
+		if ctx.Err() != nil {
+			return false
+		}
+		pid, err := strconv.Atoi(entry.Name())
+		if err != nil || pid <= 1 || pid == selected {
+			continue
+		}
+		exe, err := os.Readlink(filepath.Join(procRoot, entry.Name(), "exe"))
+		if err == nil && filepath.Dir(strings.TrimSuffix(exe, " (deleted)")) == m.versions && !m.sharedPeerAllows(pid) {
+			return false
+		}
+	}
+	return ctx.Err() == nil
+}
+
+func (m claudeMaintenanceProcess) sharedPeerAllows(pid int) bool {
+	p, reason := readMonitorProcess("claude", pid)
+	if reason != "" {
+		return false
+	}
+	dir := openOwnedProc(pid)
+	if dir == nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	raw, ok := readProcFile(dir, "environ", processEnvLimit)
+	src, sourceOK := procClaudeSrc(dir)
+	launch, argsOK := parseClaudeMaintenanceArgs(procCommandArgs(dir))
+	if !ok || !sourceOK || src.Cwd == "" || !argsOK || maintenanceEnvironmentBlocked(raw, true) ||
+		harnessProcessProtected(dir, raw, func() bool { return true }) {
+		return false
+	}
+	peer, ok := claudeMaintenanceProfile(p, raw, src, launch)
+	return ok && peer.bin == m.bin && peer.versions == m.versions && peer.readPolicy(raw) &&
+		peer.channel == m.channel && agentdetect.ProcessBirth(pid) == p.birth
 }
 
 func exclusiveMaintenanceUse(ctx context.Context, pid int, uses func(string) bool) bool {

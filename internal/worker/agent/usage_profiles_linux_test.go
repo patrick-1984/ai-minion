@@ -310,6 +310,7 @@ func TestCodexInvocationOverrideCannotBorrowTheDefaultProfileAccount(t *testing.
 		{"-c", `sandbox_mode="danger-full-access"`},
 		{`--config=sandbox_mode="workspace-write"`},
 		{`-c=sandbox_mode="read-only"`, "--", "-prompt"},
+		{"-c", `model="gpt-6.2-sol"`, "-c", `model_reasoning_effort="high"`, "-c", `model_verbosity="low"`, "-c", `approval_policy="on-request"`},
 	} {
 		setArgs(append([]string{"codex"}, args...)...)
 		if a, dir, selectedHome, _ := detectSessionAccessProfile("codex", 270); a.Mode != "subscription" ||
@@ -321,6 +322,16 @@ func TestCodexInvocationOverrideCannotBorrowTheDefaultProfileAccount(t *testing.
 
 func TestCodexMonitorAllowsSandboxAndMCPConfig(t *testing.T) {
 	profile := t.TempDir()
+	workspace := t.TempDir()
+	procDir := t.TempDir()
+	if err := os.Symlink(workspace, filepath.Join(procDir, "cwd")); err != nil {
+		t.Fatal(err)
+	}
+	process, err := os.Open(procDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = process.Close() })
 	path := filepath.Join(profile, "config.toml")
 	args := []string{"codex", "-c", `sandbox_mode="danger-full-access"`}
 	const mcp = "[mcp_servers.example]\nurl = \"https://example.invalid/mcp\"\n"
@@ -329,7 +340,9 @@ func TestCodexMonitorAllowsSandboxAndMCPConfig(t *testing.T) {
 		override bool
 	}{
 		{mcp, false},
+		{"model_provider = \"openai\"\n" + mcp, false},
 		{"model_provider = \"custom\"\n" + mcp, true},
+		{"model_provider = \"openai\"\nmodel_providers.openai.base_url = \"https://example.invalid\"\n" + mcp, true},
 		{"chatgpt_base_url = \"https://example.invalid\"\n" + mcp, true},
 		{"openai_base_url = \"https://example.invalid\"\n" + mcp, true},
 		{"forced_chatgpt_workspace_id = \"tenant\"\n" + mcp, true},
@@ -337,8 +350,20 @@ func TestCodexMonitorAllowsSandboxAndMCPConfig(t *testing.T) {
 		if err := os.WriteFile(path, []byte(tc.config), 0600); err != nil {
 			t.Fatal(err)
 		}
-		if got := codexMonitorOverride(profile, args); got != tc.override {
+		if got := codexMonitorOverride(profile, args, process); got != tc.override {
 			t.Fatalf("config route classification %t, want %t", got, tc.override)
 		}
+	}
+	if err := os.WriteFile(path, []byte("model_provider = \"openai\"\n"+mcp), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(workspace, ".codex"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(workspace, ".codex", "config.toml"), []byte(`chatgpt_base_url = "https://example.invalid"`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !codexMonitorOverride(profile, args, process) {
+		t.Fatal("an explicit default provider overrode a project configuration boundary")
 	}
 }

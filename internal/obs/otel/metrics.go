@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"errors"
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -25,6 +26,7 @@ import (
 // Levels of otel_metrics (design §4.2).
 const (
 	MetricsOff      = "off"
+	MetricsAuto     = "auto"
 	MetricsBasic    = "basic"
 	MetricsDetailed = "detailed"
 )
@@ -60,11 +62,12 @@ const (
 	DirTransmit = "transmit"
 )
 
-// Metrics records the Worker traffic metrics of the Hub. Every recording
-// method is cheap, safe for concurrent use and does nothing while the level
-// is off; Configure switches level and destination live.
+// Metrics exports the Hub's subscription usage and Worker traffic metrics.
+// Traffic recording methods are cheap and safe for concurrent use.
+// Configure switches level and destination live.
 type Metrics struct {
 	online atomic.Pointer[func() int64]
+	usage  atomic.Pointer[usageMetricSource]
 
 	mu       sync.Mutex // serialises Configure
 	closed   atomic.Bool
@@ -74,7 +77,9 @@ type Metrics struct {
 }
 
 type meterSet struct {
+	traffic  bool
 	detailed bool
+	usage    bool
 	mp       *sdkmetric.MeterProvider
 	reg      metric.Registration
 
@@ -95,9 +100,18 @@ func NewMetrics() *Metrics { return &Metrics{} }
 // SetOnline sets the source of the minion.worker.online gauge.
 func (m *Metrics) SetOnline(f func() int64) { m.online.Store(&f) }
 
+// UsageEnabled reports whether the active metrics pipeline collects usage.
+func (m *Metrics) UsageEnabled() bool {
+	if m == nil {
+		return false
+	}
+	s := m.cur.Load()
+	return s != nil && s.usage
+}
+
 // MetricsConfig is what Configure applies.
 type MetricsConfig struct {
-	// Level is off, basic or detailed.
+	// Level is off, auto, basic or detailed.
 	Level string
 	// OTLP is the OpenTelemetry sink configuration whose MetricsURL,
 	// headers and trust the exporter uses.
@@ -106,8 +120,8 @@ type MetricsConfig struct {
 
 // Configure applies c. A change of destination or credential builds a new
 // pipeline and drops the old one at once (its unexported data is not sent
-// with the new credential); a change between basic and detailed keeps the
-// pipeline. Off shuts the pipeline down without a final export.
+// with the new credential). A change of level starts a fresh aggregation.
+// Off shuts the pipeline down without a final export.
 func (m *Metrics) Configure(ctx context.Context, c MetricsConfig, res *resource.Resource) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -244,8 +258,18 @@ func (m *Metrics) build(ctx context.Context, c MetricsConfig, res *resource.Reso
 		opts = append(opts, sdkmetric.WithResource(res))
 	}
 	mp := sdkmetric.NewMeterProvider(opts...)
+	s := &meterSet{traffic: c.Level != MetricsAuto, detailed: c.Level == MetricsDetailed, mp: mp, workers: map[string]bool{}}
+	if m.usage.Load() != nil {
+		if err := m.registerUsageMetrics(mp.Meter(scopeUsageMetrics)); err != nil {
+			retire(s)
+			return nil, err
+		}
+		s.usage = true
+	}
+	if !s.traffic {
+		return s, nil
+	}
 	meter := mp.Meter(ScopeMetrics)
-	s := &meterSet{detailed: c.Level == MetricsDetailed, mp: mp, workers: map[string]bool{}}
 	counter := func(name, unit, desc string) metric.Int64Counter {
 		ctr, _ := meter.Int64Counter(name, metric.WithUnit(unit), metric.WithDescription(desc))
 		return ctr
@@ -277,10 +301,19 @@ func (m *Metrics) build(ctx context.Context, c MetricsConfig, res *resource.Reso
 // metricsInterval is OTEL_METRIC_EXPORT_INTERVAL (milliseconds) when it is a
 // positive number, else DefaultMetricsInterval.
 func metricsInterval() time.Duration {
-	if v, err := strconv.Atoi(strings.TrimSpace(os.Getenv("OTEL_METRIC_EXPORT_INTERVAL"))); err == nil && v > 0 {
+	v, err := strconv.ParseInt(strings.TrimSpace(os.Getenv("OTEL_METRIC_EXPORT_INTERVAL")), 10, 64)
+	if err == nil && v > 0 && v <= math.MaxInt64/int64(time.Millisecond) {
 		return time.Duration(v) * time.Millisecond
 	}
 	return DefaultMetricsInterval
+}
+
+func (m *Metrics) trafficMeter() *meterSet {
+	s := m.cur.Load()
+	if s == nil || !s.traffic {
+		return nil
+	}
+	return s
 }
 
 // workerAttr is the Worker attribute of the detailed level: the id for the
@@ -330,7 +363,7 @@ func add(ctr metric.Int64Counter, n int64, kv ...attribute.KeyValue) {
 
 // ConnOpened counts an accepted Worker WebSocket.
 func (m *Metrics) ConnOpened() {
-	if s := m.cur.Load(); s != nil {
+	if s := m.trafficMeter(); s != nil {
 		add(s.connOpened, 1)
 	}
 }
@@ -339,7 +372,7 @@ func (m *Metrics) ConnOpened() {
 // handshake did not complete. d is its lifetime (detailed level, for an
 // authenticated connection).
 func (m *Metrics) ConnClosed(workerID string, handshakeOK bool, d time.Duration) {
-	s := m.cur.Load()
+	s := m.trafficMeter()
 	if s == nil {
 		return
 	}
@@ -356,7 +389,7 @@ func (m *Metrics) ConnClosed(workerID string, handshakeOK bool, d time.Duration)
 // WSBytes counts n WebSocket payload bytes (L1). Bytes before the handshake
 // identified the Worker are unattributed (authenticated=false).
 func (m *Metrics) WSBytes(workerID string, sent bool, n int) {
-	s := m.cur.Load()
+	s := m.trafficMeter()
 	if s == nil || n <= 0 {
 		return
 	}
@@ -369,7 +402,7 @@ func (m *Metrics) WSBytes(workerID string, sent bool, n int) {
 
 // Frame counts one application frame of size bytes (L3).
 func (m *Metrics) Frame(workerID, kind string, sent bool, size int) {
-	s := m.cur.Load()
+	s := m.trafficMeter()
 	if s == nil {
 		return
 	}
@@ -383,7 +416,7 @@ func (m *Metrics) Frame(workerID, kind string, sent bool, size int) {
 
 // Op counts an op the Hub sent to a Worker.
 func (m *Metrics) Op(workerID, op, outcome string, d time.Duration) {
-	s := m.cur.Load()
+	s := m.trafficMeter()
 	if s == nil {
 		return
 	}
@@ -423,14 +456,14 @@ func outcomeClass(o string) string {
 
 // Call counts a Worker->Hub call stream request.
 func (m *Metrics) Call(op, outcome string) {
-	if s := m.cur.Load(); s != nil {
+	if s := m.trafficMeter(); s != nil {
 		add(s.callCount, 1, attribute.String("minion.op", boundOp(op)), attribute.String("minion.outcome", boundOutcome(outcome)))
 	}
 }
 
 // Admission counts a stream admitted to or refused from lane (call, event).
 func (m *Metrics) Admission(lane string, admitted bool) {
-	if s := m.cur.Load(); s != nil {
+	if s := m.trafficMeter(); s != nil {
 		r := "refused"
 		if admitted {
 			r = "admitted"
@@ -441,7 +474,7 @@ func (m *Metrics) Admission(lane string, admitted bool) {
 
 // TurnIngest counts a pipe turn: accepted, busy or rejected.
 func (m *Metrics) TurnIngest(result string) {
-	if s := m.cur.Load(); s != nil {
+	if s := m.trafficMeter(); s != nil {
 		add(s.turnIngest, 1, attribute.String("minion.outcome", boundOutcome(result)))
 	}
 }

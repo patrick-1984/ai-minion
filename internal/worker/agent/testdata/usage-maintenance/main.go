@@ -34,22 +34,38 @@ func main() {
 	}
 	v := executableVersion()
 	args := os.Args[1:]
-	configuredProbe := len(args) == 10 && args[0] == "--disable" && args[1] == "hooks" &&
-		args[2] == "--disable" && args[3] == "plugins" && args[4] == "--disable" && args[5] == "apps" && args[9] == "--strict-config"
+	configuredProbe := len(args) >= 10 && args[0] == "--disable" && args[1] == "hooks" &&
+		args[2] == "--disable" && args[3] == "plugins" && args[4] == "--disable" && args[5] == "apps" && args[len(args)-1] == "--strict-config"
+	fixtureMCPDisabled := false
 	if configuredProbe {
-		args = args[6:9]
+		for i := 6; i+1 < len(args)-4; i += 2 {
+			if args[i] != "-c" || !strings.HasPrefix(args[i+1], "mcp_servers.") || !strings.HasSuffix(args[i+1], ".enabled=false") {
+				os.Exit(5)
+			}
+			fixtureMCPDisabled = fixtureMCPDisabled || args[i+1] == "mcp_servers.fixture.enabled=false"
+		}
+		args = args[len(args)-4 : len(args)-1]
 		record(home, "configured-probe", v)
 	}
 	switch {
 	case len(args) == 1 && args[0] == "--version":
 		fmt.Println("codex-cli", v)
 	case len(args) == 2 && args[0] == "auth" && args[1] == "status":
-		fmt.Println(`{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","accountId":"fixture-claude","email":"fixture-claude@example.invalid","subscriptionType":"max"}`)
+		id := "fixture-claude"
+		if account, err := os.ReadFile(filepath.Join(home, "claude-account.fixture")); err == nil {
+			id = strings.TrimSpace(string(account))
+		}
+		fmt.Printf(`{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","accountId":%q,"email":%q,"subscriptionType":"max"}`+"\n", id, id+"@example.invalid")
 	case len(args) == 2 && args[0] == "install":
 		installClaude(home, args[1])
 	case len(args) == 1 && args[0] == "app-server":
 		accountServer(home, v, false, false, false)
 	case len(args) == 3 && args[0] == "app-server" && args[1] == "--listen" && args[2] == "stdio://":
+		if config, err := os.ReadFile(filepath.Join(profile, "config.toml")); err == nil &&
+			strings.Contains(string(config), "[mcp_servers.fixture]") && !fixtureMCPDisabled {
+			record(home, "unexpected-extension", v)
+			os.Exit(5)
+		}
 		if _, err := os.Stat(filepath.Join(profile, "hooks.json")); err == nil && !configuredProbe {
 			record(home, "unexpected-hook", v)
 			os.Exit(5)
@@ -220,7 +236,11 @@ func claudeConsole(home, version string) {
 		}
 		args := []string{launcher, "--resume", id}
 		if _, err := os.Stat(filepath.Join(home, "lost-model.fixture")); os.IsNotExist(err) {
-			args = append(args, os.Args[1:]...)
+			for _, arg := range os.Args[1:] {
+				if arg != "--continue" && arg != "-c" {
+					args = append(args, arg)
+				}
+			}
 		}
 		if syscall.Exec(launcher, args, os.Environ()) != nil {
 			os.Exit(6)

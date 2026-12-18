@@ -1,4 +1,4 @@
-# OpenTelemetry Collector (contrib distribution) configuration for Minion's log
+# OpenTelemetry Collector (contrib distribution) configuration for Minion's log and metric
 # export: see docs/guides/observability.md.
 #
 #   docker run --rm -p 4318:4318 -p 6514:6514 \
@@ -67,4 +67,9 @@ service:
     logs:
       receivers: [otlp, syslog]
       processors: [transform/mask, redaction/mask, batch]
+      exporters: [debug]
+
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
       exporters: [debug]

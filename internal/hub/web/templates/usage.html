@@ -265,6 +265,22 @@
   {{template "usage_pace_help" .Windows}}
   {{template "usage_windows" .Windows}}
 {{else}}<p class="muted">No subscription limits reported.</p>{{end}}
+{{if .Account.MetricAccount}}
+<details class="usage-window usage-series">
+  <summary>OpenTelemetry series</summary>
+  <p class="help">Filter your metrics by the account and allowance keys. The Hub keeps account names out of these labels.</p>
+  <strong>Account</strong> · <code>minion.usage.account</code>
+  {{template "fold" .AccountMetric}}
+  {{$card := .}}
+  {{range $i, $window := .Windows}}
+    {{$metric := $card.WindowMetric $i}}
+    {{if $metric.Text}}
+      <strong>{{$window.Brief}}</strong> · <code>minion.usage.window</code>
+      {{template "fold" $metric}}
+    {{end}}
+  {{end}}
+</details>
+{{end}}
 {{end}}
 
 {{define "usage_pace_help"}}

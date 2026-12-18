@@ -1,4 +1,4 @@
-// Package otlptest is an in-process OTLP/HTTP logs receiver for tests.
+// Package otlptest reads OTLP/HTTP payloads for tests.
 package otlptest
 
 import (
@@ -6,14 +6,64 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	collogs "go.opentelemetry.io/proto/otlp/collector/logs/v1"
+	colmetrics "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
 	"google.golang.org/protobuf/proto"
 )
+
+// MetricPoint is a gauge reading decoded from OTLP.
+type MetricPoint struct {
+	Name, Unit string
+	Attrs      map[string]string
+	Value      float64
+}
+
+// MetricBatch holds gauges and a textual rendering for wire assertions.
+type MetricBatch struct {
+	Gauges []MetricPoint
+	Text   string
+}
+
+// ReadMetrics decodes an uncompressed OTLP/HTTP metrics request.
+func ReadMetrics(body io.Reader) (MetricBatch, error) {
+	data, err := io.ReadAll(body)
+	if err != nil {
+		return MetricBatch{}, err
+	}
+	var msg colmetrics.ExportMetricsServiceRequest
+	if err := proto.Unmarshal(data, &msg); err != nil {
+		return MetricBatch{}, err
+	}
+	batch := MetricBatch{Text: msg.String()}
+	for _, rm := range msg.ResourceMetrics {
+		for _, sm := range rm.ScopeMetrics {
+			for _, m := range sm.Metrics {
+				for _, p := range m.GetGauge().GetDataPoints() {
+					attrs := make(map[string]string, len(p.Attributes))
+					for _, attr := range p.Attributes {
+						switch value := attr.Value.Value.(type) {
+						case *commonpb.AnyValue_StringValue:
+							attrs[attr.Key] = value.StringValue
+						case *commonpb.AnyValue_IntValue:
+							attrs[attr.Key] = strconv.FormatInt(value.IntValue, 10)
+						default:
+							attrs[attr.Key] = attr.Value.String()
+						}
+					}
+					batch.Gauges = append(batch.Gauges, MetricPoint{Name: m.Name, Unit: m.Unit, Attrs: attrs, Value: float64(p.GetAsInt()) + p.GetAsDouble()})
+				}
+			}
+		}
+	}
+	return batch, nil
+}
 
 // Event is one received log record.
 type Event struct {

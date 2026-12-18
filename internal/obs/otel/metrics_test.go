@@ -3,11 +3,13 @@ package otel
 import (
 	"compress/gzip"
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -95,7 +97,7 @@ func (r *metricsReceiver) points() []point {
 				}
 				if g := m.GetGauge(); g != nil {
 					for _, dp := range g.DataPoints {
-						out = append(out, point{m.Name, attrMap(dp.Attributes), float64(dp.GetAsInt())})
+						out = append(out, point{m.Name, attrMap(dp.Attributes), float64(dp.GetAsInt()) + dp.GetAsDouble()})
 					}
 				}
 				if h := m.GetHistogram(); h != nil {
@@ -107,6 +109,95 @@ func (r *metricsReceiver) points() []point {
 		}
 	}
 	return out
+}
+
+func TestUsageMetricsRolloverAndSnapshotFailure(t *testing.T) {
+	t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "60000")
+	receiver := newMetricsReceiver(t)
+	m := NewMetrics()
+	m.SetOnline(func() int64 { return 7 })
+	var phase atomic.Int32
+	m.SetUsage(func(_ context.Context, now time.Time) ([]ops.UsageAccountRow, error) {
+		window := ops.UsageWindow{Scope: "general", Period: "rolling", UsedPercent: new(98.0),
+			DurationMS: new((7 * 24 * time.Hour).Milliseconds()), ResetsAt: new(now.Add(48 * time.Hour).UnixMilli())}
+		insight := ops.UsageWindowInsight{Reading: "current", MeasuredAt: now.UnixMilli(),
+			Forecasts: []ops.UsageForecast{{Status: "estimated", Hours: 6, UsedPercent: new(100.0), Risk: "red"}}}
+		insight.NativeCheck = &ops.UsageNativeCheck{CheckedAt: now.UnixMilli(), ExpectedUsedPercent: new(70.0),
+			BudgetDeltaPoints: new(28.0), PaceDeltaPercent: new(40.0),
+			Forecasts: []ops.UsageForecast{{Status: "if_unchanged", Hours: 6, UsedPercent: new(100.0), Risk: "red"}}}
+		var err error
+		switch phase.Load() {
+		case 1:
+			window.ResetsAt, insight.Reading = new(now.Add(-time.Hour).UnixMilli()), "reset"
+			insight.Forecasts = nil
+		case 2:
+			window.ResetsAt, window.UsedPercent = new(now.Add(100*time.Hour).UnixMilli()), new(0.0)
+			insight.Forecasts = []ops.UsageForecast{{Status: "estimated", Hours: 6, UsedPercent: new(0.0), Risk: "green"}}
+		case 3:
+			err = errors.New("synthetic usage snapshot failure")
+		}
+		return []ops.UsageAccountRow{{UsageAccount: ops.UsageAccount{ID: "synthetic-account", Provider: "Anthropic", AuthMode: "subscription",
+			Windows: []ops.UsageWindow{window}}, WindowInsights: []ops.UsageWindowInsight{insight}}}, err
+	}, []byte("synthetic Hub key for usage metric unit test"))
+	if err := m.Configure(t.Context(), metricsConfig(t, receiver.srv.URL, MetricsBasic), nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Configure(context.Background(), MetricsConfig{Level: MetricsOff}, nil) })
+
+	var windowKey string
+	for i, tc := range []struct {
+		present bool
+		used    float64
+		risk    float64
+	}{{true, 98, 3}, {false, 0, 0}, {true, 0, 1}, {false, 0, 0}} {
+		phase.Store(int32(i))
+		if err := m.cur.Load().mp.ForceFlush(t.Context()); err != nil {
+			t.Fatalf("phase %d failed to export: %v", i, err)
+		}
+		var seenUsed, seenRisk, seenTraffic bool
+		for _, p := range receiver.points() {
+			switch p.name {
+			case "minion.worker.online":
+				seenTraffic = p.value == 7
+			case "minion.usage.consumed":
+				seenUsed = true
+				if p.value != tc.used {
+					t.Errorf("phase %d exported %v used, want %v", i, p.value, tc.used)
+				}
+				key := p.attrs["minion.usage.window"]
+				if i == 0 {
+					windowKey = key
+				}
+				if key == "" || key != windowKey {
+					t.Errorf("phase %d changed the allowance key at reset", i)
+				}
+			case "minion.usage.forecast_risk":
+				seenRisk = true
+				if p.value != tc.risk {
+					t.Errorf("phase %d exported risk %v, want %v", i, p.value, tc.risk)
+				}
+			}
+			if p.attrs["minion.usage.evidence"] == "if_unchanged" {
+				t.Errorf("phase %d exported a conditional result at the actual measurement time", i)
+			}
+		}
+		if seenUsed != tc.present || seenRisk != tc.present || !seenTraffic {
+			t.Errorf("phase %d exported consumed=%t risk=%t traffic=%t", i, seenUsed, seenRisk, seenTraffic)
+		}
+	}
+}
+
+func TestMetricsIntervalRejectsOverflow(t *testing.T) {
+	for _, value := range []string{"9223372036855", "9223372036854775807", "-1", "0"} {
+		t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", value)
+		if got := metricsInterval(); got != DefaultMetricsInterval {
+			t.Errorf("interval %q = %s, want default %s", value, got, DefaultMetricsInterval)
+		}
+	}
+	t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "1500")
+	if got := metricsInterval(); got != 1500*time.Millisecond {
+		t.Errorf("configured interval = %s", got)
+	}
 }
 
 func metricsConfig(t *testing.T, url, level string) MetricsConfig {

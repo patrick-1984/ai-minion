@@ -19,6 +19,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/hub/web"
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
+	"github.com/patrick-1984/ai-minion/internal/logx"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
@@ -30,6 +31,11 @@ func startUsageHTTPHub(t *testing.T) (*dashHub, *fakeKeys) {
 // startUsageHTTPHubAt keeps the data directory, whose TLS certificate real
 // client backends (the MCP tools) pin.
 func startUsageHTTPHubAt(t *testing.T, dataDir string) (*dashHub, *fakeKeys) {
+	t.Helper()
+	return startUsageHTTPHubWithLogging(t, dataDir, nil)
+}
+
+func startUsageHTTPHubWithLogging(t *testing.T, dataDir string, live *logx.Live) (*dashHub, *fakeKeys) {
 	t.Helper()
 	t.Setenv("MINION_ADMIN_USERNAME", "root")
 	t.Setenv("MINION_ADMIN_PASSWORD", "usage-integration-pw-1")
@@ -55,6 +61,27 @@ func startUsageHTTPHubAt(t *testing.T, dataDir string) (*dashHub, *fakeKeys) {
 	registerRouteModule(r)
 	registerEventsModule(r)
 	registerWeb(r, web.DefaultRegistry)
+	if live != nil {
+		for _, err := range []error{
+			r.Register("obs", obsModuleOrder, initObs, DeclaresService[*ObsService]()),
+			r.Register("logging", loggingModuleOrder, initLogging),
+			r.Register("usage-fixture-settings", adminOpsModuleOrder, func(_ context.Context, e *Env) error {
+				handlers, err := Require[*api.Registry](e)
+				if err != nil {
+					return err
+				}
+				settings, err := Require[*SettingsService](e)
+				if err != nil {
+					return err
+				}
+				return registerSettingsOps(handlers, settings)
+			}),
+		} {
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	keys := &fakeKeys{known: map[string]api.KeyIdentity{}}
 	d := &dashHub{t: t}
 	if err := r.Register("usage-fixtures", 90, func(_ context.Context, env *Env) error {
@@ -76,7 +103,7 @@ func startUsageHTTPHubAt(t *testing.T, dataDir string) (*dashHub, *fakeKeys) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	d.h = startHub(t, &Config{DataDir: dataDir}, r)
+	d.h = startHub(t, &Config{DataDir: dataDir, LogLive: live}, r)
 	d.hc = newHubClient(t, d.h, "https")
 	return d, keys
 }

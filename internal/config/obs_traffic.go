@@ -109,13 +109,17 @@ func ParseTrafficWorkers(v string) ([]string, error) {
 	return out, nil
 }
 
-// ResolveMetricsLevel resolves otel_metrics (Hub): off, basic or detailed. A
-// level other than off needs the OpenTelemetry sink on, whose endpoint,
-// headers and trust the metrics use.
+// ResolveMetricsLevel resolves otel_metrics. Auto exports subscription usage
+// when the OpenTelemetry sink has a metrics endpoint. Basic and detailed also
+// export traffic and require an enabled metrics destination. All levels use
+// the sink's endpoint, headers and trust.
 func ResolveMetricsLevel(res *Resolver, sinks Sinks) (string, error) {
 	r, err := res.Resolve(KeyOTelMetrics)
 	if err != nil {
 		return "", err
+	}
+	if r.Value == "auto" && (!sinks.OTLP.Enabled || sinks.OTLP.MetricsURL == "") {
+		return "off", nil
 	}
 	if r.Value != "off" && !sinks.OTLP.Enabled {
 		return "", fmt.Errorf("setting %q needs %q on: the metrics use its endpoint, headers and trust", KeyOTelMetrics, KeyOTel)
