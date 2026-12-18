@@ -129,10 +129,14 @@ func addUsageWindowInsights(a *ops.UsageAccountRow, source storedUsageAccount, n
 	}
 	for _, w := range a.Windows {
 		var tr quota.Trend
+		own := false
 		for j, before := range source.Windows {
-			if j < len(source.Trends) && quota.SameReading(w, before, a.ObservedAt, source.ObservedAt) {
-				tr = source.Trends[j]
-				break
+			if quota.SameReading(w, before, a.ObservedAt, source.ObservedAt) {
+				own = true
+				if j < len(source.Trends) {
+					tr = source.Trends[j]
+					break
+				}
 			}
 		}
 		in := quota.Insight(w, a.ObservedAt, asOf, tr)
@@ -142,6 +146,12 @@ func addUsageWindowInsights(a *ops.UsageAccountRow, source storedUsageAccount, n
 			in.NativeCheck.WorkerID = native.workerID
 		}
 		in.ResetForecast = quota.ResolveResetForecast(w, a.ObservedAt, asOf, tr, matched)
+		// A balance merged in from another source is dated by the merge and its
+		// own history stays with that source. Its measured cycle average would
+		// present a possibly older balance as current, so it stays withheld.
+		if f := in.ResetForecast; !own && f.Basis == quota.ResetBasisCycleAverage && f.Evidence == "measured" {
+			in.ResetForecast = &ops.UsageResetForecast{Status: "insufficient_history", LookbackHours: f.LookbackHours}
+		}
 		a.WindowInsights = append(a.WindowInsights, in)
 	}
 }

@@ -962,7 +962,7 @@ The Hub SHALL calculate a separate end-of-period estimate for each authorized su
 #### Scenario: Substitute the nearest interval or the cycle average when six hours are missing
 
 - **WHEN** a current balance has no checkpoint within ten minutes of six hours back, because the allowance is short, the source is new or reporting paused
-- **THEN** the estimate uses the retained earlier reading of the same cycle whose distance from the endpoint is closest to six hours as a ratio, shorter or longer, at least one hour or 5% of the cycle apart. The longer interval wins an equal ratio. Without any such reading it uses the current balance divided by the time since the cycle started. The result is marked as not six hours, names its basis as nearest interval or cycle average, and reports the actual start, end and coverage. An allowance that shows fixed-horizon forecasts therefore also shows a value at reset
+- **THEN** the estimate uses the retained earlier reading of the same cycle whose distance from the endpoint is closest to six hours as a ratio, shorter or longer, at least one hour or 5% of the cycle apart. The longer interval wins an equal ratio. Without any such reading it uses the current balance divided by the time since the cycle started. The result is marked as not six hours, names its basis as nearest interval or cycle average, and reports the actual start, end and coverage. An allowance that shows fixed-horizon forecasts from its own reading therefore also shows a value at reset. A balance that the merge took from another source keeps its history there, so the merged row withholds a measured cycle average for it
 
 [Source](../../../internal/hub/quota/history.go) · [TestResetForecastNearestInterval](../../../internal/hub/quota/insights_test.go)
 
