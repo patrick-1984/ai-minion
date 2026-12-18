@@ -236,7 +236,7 @@ func ResolveResetForecast(w ops.UsageWindow, observed, now int64, tr Trend, nati
 	// A closer basis wins. Direct measurements win ties, except that between
 	// two other intervals the one nearer to six hours provides the input.
 	m, c := resetBasisRank(measured), resetBasisRank(checked)
-	if c > m || c == m && c == resetBasisRankInterval && resetSpanOffset(checked.CoveredMS) < resetSpanOffset(measured.CoveredMS) {
+	if c > m || c == m && c == resetBasisRankInterval && resetSpanCloser(checked.CoveredMS, measured.CoveredMS) {
 		return checked
 	}
 	return measured

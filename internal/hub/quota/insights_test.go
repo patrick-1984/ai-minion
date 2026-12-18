@@ -191,6 +191,7 @@ func TestResetForecastNearestInterval(t *testing.T) {
 		{"shorter beats a much longer one", []int64{20, 5}, 5},
 		{"equal ratio prefers the longer", []int64{12, 3}, 12},
 		{"six hours beats every other interval", []int64{12, 6, 3}, 6},
+		{"equal ratio is exact for uneven spans", []int64{18, 2}, 18},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := weekly(40, 48)
@@ -210,6 +211,18 @@ func TestResetForecastNearestInterval(t *testing.T) {
 				t.Fatalf("reset forecast = %+v, want the %d-hour interval", got, tc.want)
 			}
 		})
+	}
+}
+
+// A reading just outside the tolerance is nearer to six hours as a ratio than
+// one at its inner edge. The reading inside the tolerance still gives full coverage.
+func TestResetForecastToleranceBeatsRatio(t *testing.T) {
+	w := weekly(40, 48)
+	inside := Point{At: instant - 6*hourMS + spacing, Used: 30}
+	outside := Point{At: instant - 6*hourMS - spacing - 1, Used: 20}
+	got := ResolveResetForecast(w, instant, instant, Trend{Points: []Point{outside, inside, {At: instant, Used: 40}}}, NativeMatch{})
+	if got.Basis != ResetBasisSixHours || got.Partial || got.From != inside.At {
+		t.Fatalf("reset forecast = %+v, want the reading inside the six-hour tolerance", got)
 	}
 }
 

@@ -186,44 +186,51 @@ const (
 	ResetBasisSixHours      = "six_hours"        // a checkpoint within ten minutes of six hours back
 	ResetBasisNearest       = "nearest_interval" // the retained interval closest to six hours, shorter or longer
 	ResetBasisCycleAverage  = "cycle_average"    // the current balance over the time since the cycle started
-	resetLookbackMS         = resetLookbackHours * hourMS
+	resetLookbackMS         = int64(resetLookbackHours) * hourMS
 	resetBasisRankInterval  = 2
 	resetBasisRankSixHours  = 3
 	resetBasisRankAverage   = 1
 	resetBasisRankNoHistory = 0
 )
 
-// resetSpanOffset measures how far an observed interval is from six hours as
-// a ratio, so three and twelve hours are equally distant.
-func resetSpanOffset(covered int64) float64 {
-	return math.Abs(math.Log(float64(covered) / float64(resetLookbackMS)))
+// resetSpanCloser reports whether interval a is nearer to six hours than b as
+// a ratio, so three and twelve hours are equally distant. Whole milliseconds
+// keep an equal ratio exactly equal.
+func resetSpanCloser(a, b int64) bool {
+	return max(a, resetLookbackMS)*min(b, resetLookbackMS) < max(b, resetLookbackMS)*min(a, resetLookbackMS)
 }
 
-// resetForecastStart picks the genuine earlier reading whose distance from
-// the endpoint is closest to six hours. Retained checkpoints reach back 24
-// hours, so a gap in reporting can still use a longer interval. On an equal
-// ratio the longer interval wins since it averages over more usage.
+// resetForecastStart picks the genuine earlier reading for the rate. A
+// checkpoint within ten minutes of six hours back gives full coverage, the
+// closest one first. Otherwise the reading whose interval is nearest to six
+// hours as a ratio is used: retained checkpoints reach back 24 hours, so a
+// gap in reporting can still use a longer interval. On an equal ratio the
+// longer interval wins since it averages over more usage.
 func resetForecastStart(w ops.UsageWindow, end Point, points []Point) (Point, string) {
 	start := *w.ResetsAt - *w.DurationMS
 	minimum := max(1, min(hourMS, *w.DurationMS/20))
 	target := end.At - resetLookbackMS
-	var best Point
-	offset := math.Inf(1)
+	var full, other Point
+	distance := spacing + 1
 	for _, p := range points {
 		if p.At < start || p.At > end.At-minimum || !(p.Used >= 0 && p.Used <= end.Used) {
 			continue
 		}
-		if o := resetSpanOffset(end.At - p.At); o < offset || o == offset && p.At < best.At {
-			best, offset = p, o
+		if d := max(p.At, target) - min(p.At, target); d < distance {
+			full, distance = p, d
+		}
+		if span := end.At - p.At; other.At == 0 || resetSpanCloser(span, end.At-other.At) ||
+			!resetSpanCloser(end.At-other.At, span) && p.At < other.At {
+			other = p
 		}
 	}
-	switch d := max(best.At, target) - min(best.At, target); {
-	case best.At == 0:
-		return best, ""
-	case d <= spacing:
-		return best, ResetBasisSixHours
+	switch {
+	case full.At != 0:
+		return full, ResetBasisSixHours
+	case other.At != 0:
+		return other, ResetBasisNearest
 	default:
-		return best, ResetBasisNearest
+		return other, ""
 	}
 }
 
