@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -191,6 +192,50 @@ func (s *Server) AttachControlClient(name string) {
 		_ = in.Close()
 		_ = cmd.Wait()
 	})
+}
+
+// AttachTerminalClient attaches an interactive client to the session through
+// a pseudo-terminal (script(1)) until the test ends and returns a function
+// that types text into that client's terminal: key input of a client, which
+// tmux records as session activity. The test is skipped without script(1).
+func (s *Server) AttachTerminalClient(name string) func(string) {
+	s.t.Helper()
+	script, err := exec.LookPath("script")
+	if err != nil {
+		s.t.Skipf("tmuxtest: script(1) is needed for a terminal client")
+		return nil
+	}
+	quote := func(v string) string { return "'" + strings.ReplaceAll(v, "'", `'\''`) + "'" }
+	parts := []string{quote(s.bin)}
+	for _, a := range append(s.baseArgs(), "attach-session", "-t", "="+name) {
+		parts = append(parts, quote(a))
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cmd := exec.CommandContext(ctx, script, "-qfec", strings.Join(parts, " "), "/dev/null")
+	cmd.Env = append(append([]string(nil), s.env...), "TERM=xterm-256color")
+	cmd.WaitDelay = time.Second
+	in, err := cmd.StdinPipe()
+	if err != nil {
+		cancel()
+		s.t.Fatalf("tmuxtest: terminal client input: %v", err)
+		return nil
+	}
+	if err := cmd.Start(); err != nil {
+		cancel()
+		_ = in.Close()
+		s.t.Fatalf("tmuxtest: start terminal client: %v", err)
+		return nil
+	}
+	s.t.Cleanup(func() {
+		cancel()
+		_ = in.Close()
+		_ = cmd.Wait()
+	})
+	return func(text string) {
+		if _, err := io.WriteString(in, text); err != nil {
+			s.t.Logf("tmuxtest: type into the terminal client: %v", err)
+		}
+	}
 }
 
 // transientCommands returns the pane_current_command values that only exist

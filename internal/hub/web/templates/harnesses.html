@@ -4,7 +4,7 @@
 {{$p := .Data}}
 <div class="usage-page">
   <div class="page-head">
-    <div><h1>Harnesses</h1><p>Tick the coding harnesses you want on your Workers, then check which Workers have them. The scan only reads which harnesses are installed; it does not change any session.</p></div>
+    <div><h1>Harnesses</h1><p>Tick the coding harnesses you want on your Workers, then check which Workers have them. The scan only reads which harnesses are installed; it does not change any session.</p><p class="help">Linux Workers keep Claude Code and Codex current with the vendors' own updaters every 6 hours; change it per Worker below.</p></div>
     <div class="page-actions"><a class="btn btn-secondary" href="{{$p.UsageURL}}">Usage by Worker</a></div>
   </div>
   {{if $p.CanFilter}}<nav aria-label="Whose Workers" class="scope" id="scope-switch">
@@ -52,8 +52,16 @@
         {{range $p.Rows}}
           <tr>
             <th scope="row" data-label="Worker">{{.Name}}{{if $p.ShowOwner}} <small class="muted">({{.Owner}})</small>{{end}} <span class="badge" data-online="{{if .Online}}true{{else}}false{{end}}">{{if .Online}}Online{{else}}Offline{{end}}</span></th>
-            {{range $i, $c := .Cells}}<td data-label="{{index $p.Columns $i}}"><span class="badge" data-tone="{{$c.Tone}}">{{$c.Text}}</span></td>{{end}}
+            {{range $i, $c := .Cells}}<td data-label="{{index $p.Columns $i}}"><span class="badge" data-tone="{{$c.Tone}}">{{$c.Text}}</span>{{if $c.Update}}<br><small class="muted">{{$c.Update}}</small>{{end}}</td>{{end}}
             <td data-label="Last checked">{{.Scanned}}</td>
+          </tr>
+          <tr class="harness-updates-row">
+            <td colspan="{{$p.Span}}" data-label="Updates"><small class="muted">{{.Updates}}</small>
+            {{if and .CanSwitch $p.Private}}<form class="inline-form" method="post" action="{{$p.UpdatesURL}}" hx-post="{{$p.UpdatesURL}}" hx-target="#harness-result" hx-disabled-elt="find button">
+              <input type="hidden" name="for_user" value="{{$p.ForUser}}"><input type="hidden" name="worker" value="{{.ID}}">
+              <input type="hidden" name="enabled" value="{{if .UpdatesOn}}off{{else}}on{{end}}">
+              <button type="submit" class="btn btn-link">{{if .UpdatesOn}}Turn off{{else}}Turn on{{end}}</button>
+            </form>{{end}}</td>
           </tr>
         {{end}}
         </tbody>

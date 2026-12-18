@@ -327,6 +327,8 @@ var callerInventory = []OpCallers{
 		MaxArgs: proto.StreamFrameLimit, Enforcement: EnforceFileEnd},
 	{Op: OpFileReceipt, Classes: []CallerClass{CallerUser, CallerAPIKey, CallerWorkerSelf},
 		Resource: CallResourceSession, Target: TargetFromTransfer, HubAnswers: true, MaxArgs: proto.StreamFrameLimit, Enforcement: EnforceHub},
+	{Op: OpHarnessUpdates, Classes: []CallerClass{CallerUser},
+		Resource: CallResourceWorker, Target: TargetFromWorkerID, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: proto.OpLocalAuditV1, Classes: []CallerClass{CallerWorkerSelf},
 		Resource: CallResourceCaller, Target: TargetFromCaller, HubAnswers: true, MaxArgs: smallArgs, Enforcement: EnforceHub},
 	{Op: proto.OpMasterCallV1, Classes: []CallerClass{CallerMasterLease},

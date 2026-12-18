@@ -748,7 +748,7 @@
         </form>
         {{end}}
         {{if or $m.CanMaintain $m.AutoUpdate}}
-        <p class="help">{{if eq $m.Harness "codex"}}Only dedicated readers restart automatically. For a dedicated reader, run <code>minion worker codex-monitor</code> in its own eligible tmux pane. An ordinary Codex conversation keeps running until you restart it.{{else}}The Worker can restart an idle Claude Code session and resume the same conversation after verifying the installation and session.{{end}}</p>
+        <p class="help">{{if eq $m.Harness "codex"}}On an updated Linux Worker, an idle Codex started from an interactive shell restarts on the new version and resumes the same conversation; otherwise it keeps running until you restart it. A dedicated reader (<code>minion worker codex-monitor</code> in its own eligible tmux pane) restarts automatically.{{else}}The Worker can restart an idle Claude Code session and resume the same conversation after verifying the installation and session.{{end}}</p>
         {{else}}<p class="muted">{{$m.UpdateHint}}. Automatic updates require an eligible subscription session and a Worker that supports harness maintenance.</p>{{end}}
       </section>
       <section class="usage-window" aria-labelledby="context-{{$id}}">

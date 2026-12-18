@@ -82,7 +82,7 @@ func (s *usageMonitorScheduler) runMaintenanceAttempt(parent context.Context, j 
 	args := ops.UsageMaintenanceArgs{
 		Target:   ops.Target{WorkerID: j.WorkerID, SessionName: j.Name},
 		Monitor:  ops.UsageMonitorTarget{SessionID: j.SessionID, Name: j.Name, AccountID: j.AccountID, Provider: j.Provider, Harness: j.Harness, AuthMode: j.AuthMode, Binding: j.Binding, ExpiresAt: until.UnixMilli()},
-		Revision: j.Revision, AttemptID: j.AttemptID,
+		Revision: j.Revision, AttemptID: j.AttemptID, InstalledDetail: true,
 	}
 	if args.Validate() != nil {
 		return result("changed")

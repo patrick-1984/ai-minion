@@ -523,7 +523,7 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 			ctx: linkCtx, owner: l.Welcome.OwnerID, worker: l.Welcome.WorkerID, paused: s.cfg.WorkPaused,
 		})
 	}
-	maintenance := rq.Op == ops.OpUsageMaintenance || rq.Op == ops.OpUsageContextClear
+	maintenance := rq.Op == ops.OpUsageMaintenance || rq.Op == ops.OpUsageContextClear || rq.Op == ops.OpHarnessUpdates
 	if maintenance {
 		if l == nil || l.Welcome.Pending || l.Welcome.WorkerID != s.cfg.Policy.WorkerID() || l.Welcome.OwnerID != rq.Origin.UserID {
 			out.fail(proto.NewError(proto.CodeForbidden, "harness maintenance requires the current authenticated Worker enrollment"))
@@ -824,7 +824,7 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 	if perr != nil {
 		return Request{}, nil, nil, perr
 	}
-	if (f.Op == ops.OpUsageMaintenance || f.Op == ops.OpUsageContextClear) && (hasProof(f) || origin.Kind != proto.OriginUser || origin.ActorID != "" ||
+	if (f.Op == ops.OpUsageMaintenance || f.Op == ops.OpUsageContextClear || f.Op == ops.OpHarnessUpdates) && (hasProof(f) || origin.Kind != proto.OriginUser || origin.ActorID != "" ||
 		origin.UserID != s.cfg.Policy.OwnerID()) {
 		return Request{}, nil, nil, proto.NewError(proto.CodeForbidden, "only the current Worker owner's usage scheduler can request maintenance")
 	}
@@ -1150,7 +1150,11 @@ func (s *OpServer) refuseOrigin(f OpRequestFrame, reason string, origin *proto.O
 // previewExempt reports whether an op stays open on a preview-only Worker
 // although it needs operate: worker_debug and worker_logs switch the Worker's
 // own log and read it, and reach no session (allow_debug_remote guards them).
-func previewExempt(op string) bool { return op == ops.OpWorkerDebug || op == ops.OpWorkerLogs }
+// harness_updates carries the Hub's switch of the scheduled harness updates
+// and reaches no session either, so a preview-only Worker still gets Off.
+func previewExempt(op string) bool {
+	return op == ops.OpWorkerDebug || op == ops.OpWorkerLogs || op == ops.OpHarnessUpdates
+}
 
 // IntersectActions intersects the actions a caller holds with the local
 // policy (AD-12: the local policy wins whatever the Hub sends). Unknown

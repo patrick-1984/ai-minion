@@ -229,7 +229,7 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 				// The same process and profile now report another login.
 				maintenanceTestWrite(t, filepath.Join(home, "claude-account.fixture"), []byte("another-fixture-claude"), 0o600)
 			}
-			a := ops.UsageContextClearArgs(m)
+			a := ops.UsageContextClearArgs{Target: m.Target, Monitor: m.Monitor, Revision: m.Revision, AttemptID: m.AttemptID}
 			var otherHome string
 			if strings.HasPrefix(tc.name, "other_") {
 				otherHome, _ = start("other")

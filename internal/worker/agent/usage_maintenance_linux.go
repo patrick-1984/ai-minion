@@ -200,6 +200,12 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 	if available == "" {
 		return result
 	}
+	if compareHarnessVersions(installedVersion, install.running) > 0 && compareHarnessVersions(installedVersion, available) < 0 &&
+		len(claudeReleaseHashes(ctx, installedVersion)) > 0 {
+		// A newer release is already installed (the scheduled claude
+		// update): restart into it rather than installing another one.
+		available = installedVersion
+	}
 	result.AvailableVersion = available
 	if compareHarnessVersions(available, install.running) <= 0 {
 		result.Status = "current"
@@ -340,6 +346,12 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < 6*time.Second {
 		return result
 	}
+	// A pane whose own start command resumes this conversation can be
+	// started again by tmux if Claude leaves instead of restarting in place.
+	wrapped, isWrapped := claudeWrappedPane(ctx, original)
+	if deadline, _ := ctx.Deadline(); isWrapped && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirm+5*time.Second {
+		return result
+	}
 	unlock, err := m.executor.locks.Lock(ctx, PaneKey(original.pane.ID), 0)
 	if err != nil {
 		return result
@@ -366,6 +378,12 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	}
 	evidence, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), time.Now())
 	if err != nil || !found || evidence.NativeID == "" || evidence.ProcessBirth != current.process.birth {
+		return result
+	}
+	if isWrapped && evidence.NativeID != ops.UsageID("claude-state-session", m.grant, wrapped.id) {
+		// The process holds another conversation than its start command
+		// names (after /clear). Only its exact id could be resumed, and the
+		// Worker knows it only as a digest: it updates at its next start.
 		return result
 	}
 	composer, view, ok := m.claudeComposer(ctx, current)
@@ -406,12 +424,21 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if launcherVersion != result.AvailableVersion || !os.SameFile(launcherInfo, installedInfo) || m.check(ctx) != "" {
 		return m.claudeRestartRefused(ctx, result)
 	}
+	if isWrapped {
+		// The plan is fixed before the keys: Claude may leave at once.
+		if again, ok := claudeWrappedPane(ctx, checked); !ok || again != wrapped {
+			return m.claudeRestartRefused(ctx, result)
+		}
+	}
 	if err := m.host.RestartUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row, offerRow, offer); err != nil {
 		if errors.Is(err, term.ErrPaneChanged) || errors.Is(err, term.ErrNotFound) {
 			return m.claudeRestartRefused(ctx, result)
 		}
 		result.Status = "uncertain"
 		return result
+	}
+	if isWrapped {
+		return m.finishWrappedClaude(ctx, current, wrapped)
 	}
 	return m.confirmClaudeResume(ctx)
 }
@@ -475,9 +502,13 @@ func claudePermissionMode(screen ops.Screen, composerRow int) string {
 }
 
 func (m *usageMaintenanceRun) confirmClaudeResume(ctx context.Context) ops.UsageMaintenanceResult {
+	return m.confirmClaudeResumeWithin(ctx, 10*time.Second)
+}
+
+func (m *usageMaintenanceRun) confirmClaudeResumeWithin(ctx context.Context, within time.Duration) ops.UsageMaintenanceResult {
 	receipt := m.receipt
 	result := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: receipt.Running, AvailableVersion: receipt.Available}
-	observe, stop := context.WithTimeout(ctx, 10*time.Second)
+	observe, stop := context.WithTimeout(ctx, within)
 	defer stop()
 	hashes := claudeReleaseHashes(observe, receipt.Available)
 	if len(hashes) == 0 {
@@ -505,7 +536,7 @@ func (m *usageMaintenanceRun) confirmClaudeResume(ctx context.Context) ops.Usage
 func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes []string) string {
 	current, status := m.locate(ctx, false)
 	r := m.receipt
-	if status != "" || maintenancePane(current) != r.Pane || current.session.Attached {
+	if status != "" || maintenancePane(current) != r.Pane || !m.executor.monitorUnattended(ctx, current) {
 		return ""
 	}
 	install, detail := readClaudeMaintenance(ctx, current)

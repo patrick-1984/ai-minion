@@ -24,6 +24,7 @@ var strictOps = map[string]struct{}{
 	OpUsageMonitorSet:   {},
 	OpUsageMaintenance:  {},
 	OpUsageContextClear: {},
+	OpHarnessUpdates:    {},
 	OpGrantList:         {},
 	OpGrantSet:          {},
 	OpGrantRevoke:       {},

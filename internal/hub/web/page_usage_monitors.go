@@ -511,12 +511,14 @@ func (m usageMonitorView) MaintenanceLabel() string {
 	case "current":
 		return "Running the latest supported version"
 	case "busy":
-		return "Waiting for a safe time to update and restart"
+		return "Updating, or waiting until the session is idle to restart"
 	case "installed":
 		if m.Harness == "codex" {
-			return "Update installed. A live Codex conversation keeps its current version until you restart it."
+			return "Update installed; restarts when the session is idle. Until then Codex keeps its current version until you restart it."
 		}
-		return "Update installed. Waiting for a verified restart."
+		return "Update installed; restarts when the session is idle."
+	case "installed_manual":
+		return "Update installed. Started by a command Minion cannot repeat; it updates at its next start."
 	case "resumed":
 		if m.Harness == "codex" {
 			return "Codex reader restart verified"

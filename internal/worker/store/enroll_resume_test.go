@@ -199,7 +199,7 @@ func TestWorkerEnrollCodeMigrationKeepsTheEnrollment(t *testing.T) {
 			t.Fatalf("the migration lost the row of %s", table)
 		}
 	}
-	const expectedTriggers = "harness_reset,harness_titles_reset,usage_baseline_revoked,usage_binding_changed,usage_intent_reset,usage_maintenance_reset,usage_maintenance_revoke,usage_native_reset"
+	const expectedTriggers = "harness_reset,harness_titles_reset,harness_updates_hub_change,harness_updates_hub_reset,usage_baseline_revoked,usage_binding_changed,usage_intent_reset,usage_maintenance_reset,usage_maintenance_revoke,usage_native_reset"
 	var triggers string
 	if err := s.db.QueryRowContext(ctx, `SELECT group_concat(name, ',') FROM (
  SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name='hub_enrollment' ORDER BY name

@@ -844,17 +844,6 @@ func (m *usageMaintenanceRun) standaloneTracking(ctx context.Context, c codexMai
 	return m.save(ctx, r)
 }
 
-func (m *usageMaintenanceRun) standaloneCanAdvance(c codexMaintenanceInstall, installed, runningVersion, executable string) bool {
-	r := m.receipt
-	if !m.sameSelection() || r.Install != c.installID() || r.Phase != "installed" ||
-		r.Available != installed || r.Running != runningVersion || r.Executable != executable {
-		return false
-	}
-	selected, _, ok := c.standaloneSelection()
-	info, err := os.Lstat(selected)
-	return ok && err == nil && r.Policy == standaloneReleaseIdentity(info)
-}
-
 func (c codexMaintenanceInstall) standaloneHistoryOwned() bool {
 	info, err := os.Lstat(filepath.Join(c.packageDir, "selection-history"))
 	return errors.Is(err, os.ErrNotExist) || err == nil && privateCodexMetadata(info)

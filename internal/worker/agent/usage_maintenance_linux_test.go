@@ -208,7 +208,7 @@ func maintenanceTestTarget(t *testing.T, ex *Executor, workerID, harness, provid
 		return ops.UsageMaintenanceArgs{Target: ops.Target{WorkerID: workerID, SessionName: s.Name}, Revision: ops.NewUUIDv7(), AttemptID: ops.NewUUIDv7(),
 			Monitor: ops.UsageMonitorTarget{Name: s.Name, SessionID: ops.UsageID("hub-session", workerID, usageHostSessionID(s)),
 				Binding: p.binding(s, pane.Ref, harness), Harness: harness, AccountID: acct.ID, Provider: provider,
-				AuthMode: "subscription", ExpiresAt: time.Now().Add(45 * time.Second).UnixMilli()}}, monitorSession{s, pane.Ref, p}
+				AuthMode: "subscription", ExpiresAt: time.Now().Add(45 * time.Second).UnixMilli()}}, monitorSession{session: s, pane: pane.Ref, process: p}
 	}
 	t.Fatal("private tmux session missing")
 	return ops.UsageMaintenanceArgs{}, monitorSession{}
@@ -239,6 +239,23 @@ func maintenanceTestCall(t *testing.T, ex *Executor, owner string, a ops.UsageMa
 		t.Fatal("invalid maintenance result")
 	}
 	return result
+}
+
+// maintenanceAfterInstall repeats a maintenance call while the vendor
+// updater it asked for runs in the background (busy), as the Hub's next
+// passes would.
+func maintenanceAfterInstall(t *testing.T, ex *Executor, owner string, a ops.UsageMaintenanceArgs) ops.UsageMaintenanceResult {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		got := maintenanceTestCall(t, ex, owner, a)
+		if got.Status != "busy" || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(100 * time.Millisecond)
+		a.AttemptID = ops.NewUUIDv7()
+		a.Monitor.ExpiresAt = time.Now().Add(45 * time.Second).UnixMilli()
+	}
 }
 
 func maintenanceTestRequest(t *testing.T, owner string, a ops.UsageMaintenanceArgs) Request {
@@ -1084,30 +1101,35 @@ func TestUsageMaintenanceCodexPackagesStayOnTheirRunningThread(t *testing.T) {
 	selected := srv.NewSession("codex-maintenance", "env", "-i", "HOME="+home, "PATH=/usr/bin:/bin", "TERM=xterm-256color", "/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "maintenance-fixture", c.binaryPaths(c.packageDir)[0])
 	srv.WaitFor(selected, "Codex fixture "+maintenanceCodexOld, 5*time.Second)
 	a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-maintenance")
-	var npmCalls int
+	// The install is the vendor's own updater (codex update), never the
+	// Worker's staging: the staging seam must stay unused.
 	original := runCodexNPM
-	runCodexNPM = func(_ context.Context, exactHome, stage, target string) bool {
-		npmCalls++
-		if exactHome != home || target != maintenanceCodexNew || stage == prefix || !strings.HasPrefix(stage, filepath.Dir(c.packageDir)+"/.minion-codex-") {
-			t.Fatal("installer escaped the private staging scope")
-		}
-		writePackage(codexNPMPackage(stage), target, newer)
-		return true
+	runCodexNPM = func(context.Context, string, string, string) bool {
+		t.Error("the Worker staged a package itself instead of running the vendor updater")
+		return false
 	}
 	t.Cleanup(func() { runCodexNPM = original })
+	_ = newer
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(maintenanceCodexNew), 0o600)
 	for range 2 {
-		got := maintenanceTestCall(t, ex, owner, a)
+		got := maintenanceAfterInstall(t, ex, owner, a)
 		if want := (ops.UsageMaintenanceResult{Status: "installed", RunningVersion: maintenanceCodexOld, AvailableVersion: maintenanceCodexNew}); got != want {
 			t.Fatalf("Codex maintenance result %+v, want %+v", got, want)
 		}
 		a.AttemptID = ops.NewUUIDv7()
 	}
 	_, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-maintenance")
-	if before.process != after.process || !before.pane.Same(after.pane) || npmCalls != 1 {
-		t.Fatalf("Codex running thread or install count changed: installer calls %d", npmCalls)
+	updates, err := os.ReadFile(filepath.Join(home, "update.fixture"))
+	if err != nil || before.process != after.process || !before.pane.Same(after.pane) || string(updates) != maintenanceCodexNew+"\n" {
+		t.Fatalf("Codex running thread changed or the vendor updater ran %q", updates)
 	}
+	if env, err := os.ReadFile(filepath.Join(home, "update-env.fixture")); err != nil ||
+		string(env) != "HOME,LANG,NO_COLOR,NO_UPDATE_NOTIFIER,NPM_CONFIG_PREFIX,PATH,TERM\n" {
+		t.Fatalf("the vendor updater got the environment %q, %v", env, err)
+	}
+	// The vendor updater is atomic itself: no Worker staging receipt.
 	r, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
-	if err != nil || r.Phase != "installed" || r.NewBinding != "" || r.Executable == "" {
-		t.Fatalf("expected a retained installed receipt, got phase %q, error %v", r.Phase, err)
+	if err != nil || r.Phase != "" || r.NewBinding != "" {
+		t.Fatalf("expected no staging receipt, got phase %q, error %v", r.Phase, err)
 	}
 }

@@ -63,6 +63,12 @@ type Pane struct {
 	Active bool // the active pane of the active window
 }
 
+// MonitorUnattendedAfter is how long a session with an attached client must
+// have had no client key input before guarded monitor input treats it as
+// unattended, like a session without a client. A web terminal that stays
+// attached for hours without typing therefore does not block it.
+const MonitorUnattendedAfter = 10 * time.Minute
+
 // Session describes one session as the host reports it. Kind and state of the
 // panes come from agentdetect and are added by the executor, not by the host.
 type Session struct {

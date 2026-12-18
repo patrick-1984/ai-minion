@@ -285,7 +285,29 @@ func claudeMaintenanceDataHome(raw []byte, home, profile string) (string, bool) 
 }
 
 func claudeMaintenanceForeground(ctx context.Context, current monitorSession) bool {
-	return claudeForegroundCommand(maintenanceForegroundLineage(ctx, current), current)
+	if claudeForegroundCommand(maintenanceForegroundLineage(ctx, current), current) {
+		return true
+	}
+	_, wrapped := claudeWrappedPane(ctx, current)
+	return wrapped
+}
+
+// claudeWrappedPane accepts a Claude Code started by its pane's own start
+// command (a system shell -c script) that resumes exactly this
+// conversation once, in the terminal's foreground group, below the pane
+// process through system shells only: tmux can start it again.
+func claudeWrappedPane(ctx context.Context, current monitorSession) (paneRespawn, bool) {
+	dir := openOwnedProc(current.process.pid)
+	if dir == nil {
+		return paneRespawn{}, false
+	}
+	args := procCommandArgs(dir)
+	_ = dir.Close()
+	launch, ok := parseClaudeMaintenanceArgs(args)
+	if !ok || launch.resume == "" {
+		return paneRespawn{}, false
+	}
+	return wrappedPane(ctx, current, "claude", launch.resume, claudeResumeOf)
 }
 
 func claudeForegroundCommand(lineage []agentdetect.Proc, current monitorSession) bool {
@@ -307,6 +329,14 @@ func claudeForegroundCommand(lineage []agentdetect.Proc, current monitorSession)
 }
 
 func (m claudeMaintenanceProcess) maintenanceForeground(ctx context.Context, current monitorSession) bool {
+	if m.maintenanceForegroundJob(ctx, current) {
+		return true
+	}
+	_, wrapped := claudeWrappedPane(ctx, current)
+	return wrapped
+}
+
+func (m claudeMaintenanceProcess) maintenanceForegroundJob(ctx context.Context, current monitorSession) bool {
 	lineage := maintenanceForegroundLineage(ctx, current)
 	if claudeForegroundCommand(lineage, current) {
 		return true

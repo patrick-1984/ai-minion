@@ -8,11 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const conversation = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
@@ -83,6 +86,10 @@ func main() {
 			record(home, "app-start", v)
 		}
 		accountServer(home, v, dedicated, scratch, true)
+	case len(args) == 1 && args[0] == "update":
+		vendorUpdate(home)
+	case filepath.Base(os.Args[0]) == "codex" && fileExists(filepath.Join(home, "codex-tui.fixture")):
+		codexConsole(home, profile, v)
 	case filepath.Base(os.Args[0]) == "codex":
 		fmt.Println("Codex fixture", v)
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -203,6 +210,22 @@ func accountServer(home, version string, dedicated, signedOut, stdio bool) {
 }
 
 func claudeConsole(home, version string) {
+	// A process whose arguments differ from its pane's start command: it
+	// replaces itself with a resume of another conversation.
+	if other, err := os.ReadFile(filepath.Join(home, "claude-swap.fixture")); err == nil && os.Getenv("FIXTURE_SWAPPED") == "" {
+		self, _ := os.Readlink("/proc/self/exe")
+		args := []string{os.Args[0]}
+		for i := 1; i < len(os.Args); i++ {
+			if os.Args[i] == "--resume" || os.Args[i] == "-r" {
+				i++
+				continue
+			}
+			args = append(args, os.Args[i])
+		}
+		_ = syscall.Exec(self, append(args, "--resume", strings.TrimSpace(string(other))), append(os.Environ(), "FIXTURE_SWAPPED=1"))
+		os.Exit(6)
+	}
+	record(home, "claude-start", strings.Join(os.Args[1:], " ")+" @"+version)
 	cmd := exec.Command("/usr/bin/stty", "raw", "-echo")
 	cmd.Stdin = os.Stdin
 	if cmd.Run() != nil {
@@ -241,6 +264,19 @@ func claudeConsole(home, version string) {
 		if string(draft) != "/restart" {
 			return
 		}
+		if _, err := os.Stat(filepath.Join(home, "restart-ignored.fixture")); err == nil {
+			// The restart neither happens in place nor leaves.
+			draft = nil
+			paint()
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(home, "restart-exits.fixture")); err == nil {
+			// The restart leaves Claude; its launcher would start it again.
+			restore := exec.Command("/usr/bin/stty", "sane")
+			restore.Stdin = os.Stdin
+			_ = restore.Run()
+			return
+		}
 		launcher := filepath.Join(home, ".local", "bin", "claude")
 		id := conversation
 		if _, err := os.Stat(filepath.Join(home, "wrong-resume.fixture")); err == nil {
@@ -248,14 +284,210 @@ func claudeConsole(home, version string) {
 		}
 		args := []string{launcher, "--resume", id}
 		if _, err := os.Stat(filepath.Join(home, "lost-model.fixture")); os.IsNotExist(err) {
-			for _, arg := range os.Args[1:] {
-				if arg != "--continue" && arg != "-c" {
-					args = append(args, arg)
+			for i := 1; i < len(os.Args); i++ {
+				switch os.Args[i] {
+				case "--continue", "-c":
+				case "--resume", "-r":
+					i++
+				default:
+					args = append(args, os.Args[i])
 				}
 			}
 		}
 		if syscall.Exec(launcher, args, os.Environ()) != nil {
 			os.Exit(6)
 		}
+	}
+}
+
+// vendorUpdate stands in for "codex update" and "claude update": it installs
+// the version named in <launcher>-update.fixture beside the running release
+// (a new standalone release with its selector switched, a replaced npm
+// package or a new native Claude version) the way the vendors' updaters do.
+// It records its environment keys and refuses an open input.
+func vendorUpdate(home string) {
+	var keys []string
+	for _, e := range os.Environ() {
+		k, _, _ := strings.Cut(e, "=")
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	record(home, "update-env", strings.Join(keys, ","))
+	if in, _ := io.ReadAll(os.Stdin); len(in) != 0 {
+		os.Exit(9)
+	}
+	exists := func(name string) bool { _, err := os.Stat(filepath.Join(home, name)); return err == nil }
+	if exists("update-hang.fixture") {
+		time.Sleep(time.Hour)
+	}
+	if exists("update-fail.fixture") {
+		record(home, "update", "failed")
+		os.Exit(7)
+	}
+	name := filepath.Base(os.Args[0])
+	if name == "codex.js" {
+		name = "codex"
+	}
+	target, err := os.ReadFile(filepath.Join(home, name+"-update.fixture"))
+	if err != nil {
+		record(home, "update", "current")
+		return
+	}
+	version := strings.TrimSpace(string(target))
+	self, err := os.ReadFile("/proc/self/exe")
+	exe, linkErr := os.Readlink("/proc/self/exe")
+	if err != nil || linkErr != nil {
+		os.Exit(3)
+	}
+	marker := "\nfixture-" + "release="
+	cut := strings.LastIndex(string(self), marker)
+	if cut < 0 {
+		os.Exit(3)
+	}
+	data := []byte(string(self[:cut]) + marker + version + "\n")
+	replace := func(path string, content []byte, perm os.FileMode) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			os.Exit(3)
+		}
+		temp := path + ".update"
+		if os.WriteFile(temp, content, perm) != nil || os.Rename(temp, path) != nil {
+			os.Exit(3)
+		}
+	}
+	switch {
+	case name == "claude":
+		dataHome := os.Getenv("XDG_DATA_HOME")
+		if dataHome == "" {
+			dataHome = filepath.Join(home, ".local", "share")
+		}
+		path := filepath.Join(dataHome, "claude", "versions", version)
+		replace(path, data, 0o700)
+		launcher := filepath.Join(home, ".local", "bin", "claude")
+		_ = os.Remove(launcher + ".pending")
+		if os.Symlink(path, launcher+".pending") != nil || os.Rename(launcher+".pending", launcher) != nil {
+			os.Exit(3)
+		}
+	case strings.Contains(exe, "/node_modules/@openai/codex/"):
+		pkg, _, _ := strings.Cut(exe, "/node_modules/@openai/codex/")
+		pkg += "/node_modules/@openai/codex"
+		_ = filepath.WalkDir(pkg, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() && (d.Name() == "codex" || d.Name() == "codex.js") {
+				replace(path, data, 0o700)
+			}
+			return nil
+		})
+		replace(filepath.Join(pkg, "package.json"), []byte(fmt.Sprintf(`{"name":"@openai/codex","version":%q,"bin":{"codex":"bin/codex.js"}}`, version)), 0o600)
+	default:
+		release := filepath.Dir(filepath.Dir(exe))
+		root := filepath.Dir(filepath.Dir(release))
+		_, triple, _ := strings.Cut(filepath.Base(release), "-")
+		dir := filepath.Join(root, "releases", version+"-"+triple)
+		replace(filepath.Join(dir, "bin", "codex"), data, 0o700)
+		replace(filepath.Join(dir, "bin", "codex-code-mode-host"), []byte("helper"), 0o700)
+		replace(filepath.Join(dir, "codex-path", "rg"), []byte("search"), 0o700)
+		replace(filepath.Join(dir, "codex-resources", "bwrap"), []byte("sandbox helper"), 0o700)
+		replace(filepath.Join(dir, "codex-package.json"), []byte(fmt.Sprintf(`{"layoutVersion":1,"version":%q,"target":%q,"variant":"codex","entrypoint":"bin/codex","resourcesDir":"codex-resources","pathDir":"codex-path"}`, version, triple)), 0o600)
+		_ = os.Remove(filepath.Join(root, ".current.update"))
+		if os.Symlink(dir, filepath.Join(root, ".current.update")) != nil || os.Rename(filepath.Join(root, ".current.update"), filepath.Join(root, "current")) != nil {
+			os.Exit(3)
+		}
+		replace(filepath.Join(root, "auto-update-version"), []byte(filepath.Base(dir)+"\n"), 0o600)
+	}
+	record(home, "update", version)
+}
+
+func fileExists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+// codexConsole stands in for the interactive Codex editor: an empty prompt
+// row with a dimmed placeholder and the cursor right after the prompt. It
+// records its start, keeps the conversation's rollout file open and leaves
+// on /quit.
+func codexConsole(home, profile, version string) {
+	cmd := exec.Command("/usr/bin/stty", "raw", "-echo")
+	cmd.Stdin = os.Stdin
+	if cmd.Run() != nil {
+		os.Exit(6)
+	}
+	restore := func() {
+		cmd := exec.Command("/usr/bin/stty", "sane")
+		cmd.Stdin = os.Stdin
+		_ = cmd.Run()
+	}
+	record(home, "codex-start", strings.Join(os.Args[1:], " ")+" @"+version)
+	id := conversation
+	if len(os.Args) > 2 && os.Args[1] == "resume" {
+		for _, arg := range os.Args[2:] {
+			if len(arg) == 36 && strings.Count(arg, "-") == 4 {
+				id = arg
+			}
+		}
+	}
+	// A process whose arguments differ from what its pane's start command
+	// says: it replaces itself with a resume of another conversation.
+	if other, err := os.ReadFile(filepath.Join(home, "codex-swap.fixture")); err == nil && os.Getenv("FIXTURE_SWAPPED") == "" {
+		self, _ := os.Readlink("/proc/self/exe")
+		_ = syscall.Exec(self, []string{os.Args[0], "resume", strings.TrimSpace(string(other))}, append(os.Environ(), "FIXTURE_SWAPPED=1"))
+		os.Exit(6)
+	}
+	if profile == "" {
+		profile = filepath.Join(home, ".codex")
+	}
+	if fileExists(filepath.Join(home, "codex-no-rollout.fixture")) {
+		// A conversation that is not recorded yet: no rollout file.
+		profile = filepath.Join(home, "unrecorded")
+	}
+	rollout := filepath.Join(profile, "sessions", "2026", "12", "18", "rollout-2026-12-18T00-00-00-"+id+".jsonl")
+	if os.MkdirAll(filepath.Dir(rollout), 0o700) != nil {
+		os.Exit(6)
+	}
+	keep, err := os.OpenFile(rollout, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		os.Exit(6)
+	}
+	defer func() { _ = keep.Close() }()
+	var draft []byte
+	paint := func() {
+		text := "\x1b[2mAsk Codex to do anything\x1b[0m"
+		if len(draft) > 0 {
+			text = string(draft)
+		}
+		fmt.Printf("\x1b[2J\x1b[HCodex fixture %s\r\n\r\n› %s\r\n\r\n  ⏎ send   ⌃J newline   ⌃C quit", version, text)
+		fmt.Printf("\x1b[3;%dH", 3+len(draft))
+	}
+	paint()
+	reader := bufio.NewReader(os.Stdin)
+	for {
+		b, err := reader.ReadByte()
+		if err != nil {
+			restore()
+			return
+		}
+		if b == 0x7f {
+			if len(draft) > 0 {
+				draft = draft[:len(draft)-1]
+			}
+			paint()
+			continue
+		}
+		if b != '\r' {
+			draft = append(draft, b)
+			paint()
+			continue
+		}
+		if string(draft) == "/quit" && fileExists(filepath.Join(home, "codex-ignore-quit.fixture")) {
+			record(home, "quit", version)
+			draft = nil
+			paint()
+			continue
+		}
+		if string(draft) == "/quit" {
+			record(home, "quit", version)
+			fmt.Print("\x1b[2J\x1b[H")
+			restore()
+			return
+		}
+		record(home, "prompt", string(draft))
+		draft = nil
+		paint()
 	}
 }

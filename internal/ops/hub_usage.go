@@ -218,6 +218,14 @@ type UsageWorkerRow struct {
 	Name       string         `json:"name"`
 	ObservedAt *int64         `json:"observed_at"`
 	Inventory  []UsageHarness `json:"inventory"`
+	// HarnessUpdates is the Worker's last reported record of its scheduled
+	// harness updates (harness_updates), absent before the first report.
+	HarnessUpdates *HarnessUpdatesResult `json:"harness_updates,omitempty"`
+	// HarnessUpdatesAt is when the Hub received that record.
+	HarnessUpdatesAt *int64 `json:"harness_updates_at,omitempty"`
+	// HarnessUpdatesOff is the Hub's per-Worker switch: true when an
+	// administrator or the owner turned the scheduled updates off.
+	HarnessUpdatesOff bool `json:"harness_updates_off,omitempty"`
 }
 
 type UsageEventRow struct {

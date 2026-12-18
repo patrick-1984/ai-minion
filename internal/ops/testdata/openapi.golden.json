@@ -3039,6 +3039,75 @@
         ],
         "type": "object"
       },
+      "HarnessUpdateState": {
+        "properties": {
+          "checked_at": {
+            "type": "integer"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "exit_code": {
+            "type": "integer"
+          },
+          "install": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "outcome": {
+            "type": "string"
+          },
+          "previous": {
+            "type": "string"
+          },
+          "updated_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "name",
+          "outcome"
+        ],
+        "type": "object"
+      },
+      "HarnessUpdatesResult": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "harnesses": {
+            "items": {
+              "$ref": "#/components/schemas/HarnessUpdateState"
+            },
+            "type": "array"
+          },
+          "hub_enabled": {
+            "type": "boolean"
+          },
+          "interval_seconds": {
+            "type": "integer"
+          },
+          "local_enabled": {
+            "type": "boolean"
+          },
+          "next_check_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "enabled",
+          "harnesses",
+          "hub_enabled",
+          "interval_seconds",
+          "local_enabled"
+        ],
+        "type": "object"
+      },
       "HubDiagnosticsArgs": {
         "properties": {},
         "type": "object"
@@ -8059,6 +8128,15 @@
       },
       "UsageWorkerRow": {
         "properties": {
+          "harness_updates": {
+            "$ref": "#/components/schemas/HarnessUpdatesResult"
+          },
+          "harness_updates_at": {
+            "type": "integer"
+          },
+          "harness_updates_off": {
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },
@@ -8772,6 +8850,29 @@
           }
         },
         "required": [
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "WorkerHarnessUpdatesSetArgs": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "force": {
+            "type": "boolean"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "enabled",
+          "force",
+          "request_id",
           "worker_id"
         ],
         "type": "object"
@@ -22497,6 +22598,92 @@
         "x-minion-session-only": false,
         "x-minion-stream": false,
         "x-minion-write": false
+      }
+    },
+    "/api/v1/ops/worker_harness_updates_set": {
+      "post": {
+        "operationId": "worker_harness_updates_set",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WorkerHarnessUpdatesSetArgs"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/WriteResult"
+                }
+              }
+            },
+            "description": "The result of the operation."
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "405": {
+            "$ref": "#/components/responses/Error405"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "410": {
+            "$ref": "#/components/responses/Error410"
+          },
+          "413": {
+            "$ref": "#/components/responses/Error413"
+          },
+          "426": {
+            "$ref": "#/components/responses/Error426"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "500": {
+            "$ref": "#/components/responses/Error500"
+          },
+          "501": {
+            "$ref": "#/components/responses/Error501"
+          },
+          "502": {
+            "$ref": "#/components/responses/Error502"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "summary": "Turn the scheduled vendor updates of Claude Code and Codex on one Worker on (the default) or off. The Worker's owner or an administrator. The Worker's local switch still wins.",
+        "x-minion-actions": [
+          "manage",
+          "operate"
+        ],
+        "x-minion-guards": [
+          {
+            "class": "KEEP",
+            "name": "worker_known",
+            "reads": "worker.id"
+          }
+        ],
+        "x-minion-mutates": false,
+        "x-minion-scope": "hub",
+        "x-minion-session-only": false,
+        "x-minion-stream": false,
+        "x-minion-write": true
       }
     },
     "/api/v1/ops/worker_hidden_sessions_set": {

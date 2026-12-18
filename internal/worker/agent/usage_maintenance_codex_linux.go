@@ -494,6 +494,13 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 		}
 		return m.runDedicatedCodex(ctx, lease, current)
 	}
+	// A restart that may have been typed is never repeated blindly.
+	if m.sameSelection() && m.receipt.Phase == "restarting" {
+		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
+	}
+	if m.sameSelection() && m.receipt.Phase == "resumed" && m.receipt.Attempt == m.args.AttemptID && m.receipt.NewBinding != "" {
+		return ops.UsageMaintenanceResult{Status: "resumed", Binding: m.receipt.NewBinding, RunningVersion: m.receipt.Available, AvailableVersion: m.receipt.Available}
+	}
 	current, status := m.locate(ctx, true)
 	if status != "" {
 		return maintenanceResult(status, maintenanceLaunchConfig)
@@ -502,53 +509,18 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 	if detail != "" {
 		return maintenanceResult("unsupported", detail)
 	}
-	if c.standalone() && c.standaloneMarker() == "" {
-		return maintenanceResult(m.standaloneHold(c), maintenanceManaged)
-	}
 	result := ops.UsageMaintenanceResult{Status: "unavailable"}
-	// This directory survives a package exchange, so other Workers using the
-	// same prefix cannot take separate locks on the old and new package.
-	unlock, ok := c.lock()
-	if !ok {
-		result.Status = "busy"
-		return result
-	}
-	defer unlock()
 	running, ok := c.runningBinary(current, m.receipt)
 	if !ok {
 		return result
 	}
 	defer func() { _ = running.Close() }()
-	runningInfo, err := running.Stat()
-	if err != nil {
-		return result
-	}
-	runsSelectedRelease := true
 	if c.standalone() {
-		result.RunningVersion, runsSelectedRelease = c.standaloneRunningVersion(ctx, running)
+		result.RunningVersion, _ = c.standaloneRunningVersion(ctx, running)
 	} else {
 		result.RunningVersion = c.version(ctx, running)
 	}
-	bin, installed, ok := c.installedBinary(c.packageDir)
-	candidateOK := false
-	if ok {
-		if c.standalone() {
-			info, err := bin.Stat()
-			candidateOK = err == nil && (installed == result.RunningVersion && os.SameFile(info, runningInfo) ||
-				c.verifyStandaloneExecutable(ctx, bin, installed))
-		} else {
-			candidateOK = c.version(ctx, bin) == installed
-		}
-		_ = bin.Close()
-	}
-	if m.sameSelection() && m.receipt.Phase == "installing" && (!ok || installed != m.receipt.Available) {
-		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
-	}
-	if !ok {
-		result.Status, result.Detail = "unsupported", maintenanceInstallerLayout
-		return result
-	}
-	if !candidateOK || result.RunningVersion == "" {
+	if result.RunningVersion == "" {
 		return result
 	}
 	if c.standalonePolicy.configured && compareHarnessVersions(result.RunningVersion, "0.178.0") < 0 {
@@ -560,14 +532,7 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 		if detail != "" || fresh != c {
 			return "busy"
 		}
-		status := c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor)
-		if status == "" {
-			fresh, detail = readCodexMaintenance(ctx, current, m.receipt)
-			if detail != "" || fresh != c {
-				return "busy"
-			}
-		}
-		return status
+		return c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor)
 	}
 	if reason := confirm(ctx); reason != "" {
 		result.Status = reason
@@ -576,46 +541,80 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 		}
 		return result
 	}
-	if c.standalone() && !m.standaloneTracking(ctx, c, installed, func(ctx context.Context) bool { return m.codexCommitReady(ctx, current, c) }) {
-		result.Status = m.standaloneHold(c)
-		if result.Status == "unsupported" {
-			result.Detail = maintenanceInstallerLayout
-		}
-		return result
-	}
-	executable := codexRunningIdentity(current, runningInfo)
-	if c.standalone() && !runsSelectedRelease && !m.standaloneCanAdvance(c, installed, result.RunningVersion, executable) {
-		// An update selected by the vendor can be observed independently.
-		// It confers no authority to advance the install during this TUI.
-		if compareHarnessVersions(installed, result.RunningVersion) > 0 && m.codexCommitReady(ctx, current, c) {
-			result.Status, result.AvailableVersion = "installed", installed
-		}
-		return result
-	}
-	result.AvailableVersion = c.latest(ctx)
-	if result.AvailableVersion == "" {
-		return result
-	}
-	if compareHarnessVersions(result.AvailableVersion, result.RunningVersion) <= 0 {
-		result.Status = "current"
-		return result
-	}
-	if installed == result.AvailableVersion {
-		// The independent native account reader cannot tell if this TUI's
-		// thread and background work are quiescent. A separate supervisor
-		// may supply a verified resume contract in a future adapter.
-		result.Status = "installed"
-		return result
-	}
-	if compareHarnessVersions(installed, result.AvailableVersion) > 0 || compareHarnessVersions(installed, result.RunningVersion) < 0 {
+	installed := c.installedVersion(ctx)
+	if installed == "" {
 		result.Status, result.Detail = "unsupported", maintenanceInstallerLayout
 		return result
 	}
-	guard := func(ctx context.Context) bool {
-		return m.codexCommitReady(ctx, current, c) && confirm(ctx) == ""
+	latest := c.latest(ctx)
+	inst := codexHarnessInstallation(c, "")
+	updater := m.executor.harnessUpdaterFor()
+	if latest != "" && compareHarnessVersions(latest, installed) > 0 {
+		// The vendor's own updater installs beside the running processes.
+		// An attached client, another process of the same installation or
+		// a busy session never holds the installation back. It runs in the
+		// background with its own bound; a later pass restarts.
+		if inst.Skip != "" {
+			result.Status, result.Detail = "unsupported", maintenanceManaged
+			return result
+		}
+		if status := m.check(ctx); status != "" {
+			result.Status = status
+			return result
+		}
+		workerID, owner, grant, e, state := m.args.Target.WorkerID, m.executor.policy.OwnerID(), m.grant, m.executor, m.state
+		allowed := func(ctx context.Context) bool {
+			if e.policy.WorkerID() != workerID || e.policy.OwnerID() != owner || e.usageRestricted.Load() != nil {
+				return false
+			}
+			current, err := state.UsageMonitorGrantID(ctx, workerID, owner)
+			return err == nil && current == grant
+		}
+		if updater.Request(inst, workerCodexInstallation(ctx, inst.Key), allowed) {
+			result.Status, result.AvailableVersion = "busy", latest
+			return result
+		}
 	}
-	result.Status = m.stageCodexPackage(ctx, c, result, executable, guard)
+	if !updater.idle(inst.Key) {
+		// The updater is still installing: look again on a later pass.
+		result.Status, result.AvailableVersion = "busy", latest
+		return result
+	}
+	if installed != "" && compareHarnessVersions(installed, result.RunningVersion) > 0 {
+		result.Status, result.AvailableVersion = "installed", installed
+		return m.restartCodex(ctx, current, c, result)
+	}
+	if latest == "" {
+		return result
+	}
+	result.AvailableVersion = latest
+	if compareHarnessVersions(latest, result.RunningVersion) <= 0 {
+		result.Status = "current"
+	}
 	return result
+}
+
+// installedVersion is the version of the selected installation on disk,
+// read from its verified layout. A standalone release is the selected one;
+// an npm package must also answer --version with the same version.
+func (c codexMaintenanceInstall) installedVersion(ctx context.Context) string {
+	bin, installed, ok := c.installedBinary(c.packageDir)
+	if !ok {
+		return ""
+	}
+	defer func() { _ = bin.Close() }()
+	if !c.standalone() && c.version(ctx, bin) != installed {
+		return ""
+	}
+	return installed
+}
+
+// workerCodexInstallation reports whether key is the Codex installation of
+// the Worker's own user, whose check is the Worker-wide record.
+func workerCodexInstallation(ctx context.Context, key string) bool {
+	home, env := harnessUpdateHome()
+	own := findCodexHarnessInstallation(ctx, home, env)
+	return own.Skip == "" && !own.Missing && own.Key == key
 }
 
 func (m *usageMaintenanceRun) stageCodexPackage(ctx context.Context, c codexMaintenanceInstall, result ops.UsageMaintenanceResult,
@@ -671,20 +670,6 @@ func (m *usageMaintenanceRun) stageCodexPackage(ctx context.Context, c codexMain
 		}
 	}
 	return "uncertain"
-}
-
-func (m *usageMaintenanceRun) codexCommitReady(ctx context.Context, original monitorSession, installation codexMaintenanceInstall) bool {
-	current, status := m.locate(ctx, true)
-	if status != "" || current.session.Attached || current.process != original.process || !current.pane.Same(original.pane) ||
-		!installation.exclusive(ctx, current.process.pid) || m.check(ctx) != "" {
-		return false
-	}
-	state, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "codex", current.session.Created.Unix(), time.Now())
-	if err != nil || found && (state.State != ops.PaneStateStable || state.Reason != "") {
-		return false
-	}
-	fresh, detail := readCodexMaintenance(ctx, current, m.receipt)
-	return detail == "" && fresh == installation
 }
 
 type codexMaintenancePaneHost interface {
@@ -835,7 +820,7 @@ func (m *usageMaintenanceRun) finishReaderHandoff(monitor *codexOwnedMonitor, bi
 func (m *usageMaintenanceRun) dedicatedCodexReady(ctx context.Context, monitor *codexOwnedMonitor, original monitorSession) bool {
 	lease, now, status := m.executor.dedicatedMonitorTarget(ctx, m.args.Target.WorkerID, m.args.Monitor)
 	host, ok := m.host.(codexMaintenancePaneHost)
-	return ok && lease == monitor && status == "" && !now.session.Attached && now.pane.Same(original.pane) &&
+	return ok && lease == monitor && status == "" && m.executor.monitorUnattended(ctx, now) && now.pane.Same(original.pane) &&
 		monitor.child.live() && monitor.pkg.exclusive(ctx, monitor.child.process.Pid) && m.check(ctx) == "" &&
 		host.UsageMonitorDetached(ctx, now.pane, now.session.HostID) && monitor.standaloneLeaseInstallCurrent(now)
 }

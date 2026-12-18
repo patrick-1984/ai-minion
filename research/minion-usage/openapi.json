@@ -2115,6 +2115,98 @@
                     ],
                     "additionalProperties": false
                   }
+                },
+                "harness_updates": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "enabled": {
+                      "type": "boolean"
+                    },
+                    "local_enabled": {
+                      "type": "boolean"
+                    },
+                    "hub_enabled": {
+                      "type": "boolean"
+                    },
+                    "interval_seconds": {
+                      "type": "integer"
+                    },
+                    "next_check_at": {
+                      "type": [
+                        "null",
+                        "integer"
+                      ]
+                    },
+                    "harnesses": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "name": {
+                            "type": "string"
+                          },
+                          "install": {
+                            "type": "string"
+                          },
+                          "installed": {
+                            "type": "string"
+                          },
+                          "previous": {
+                            "type": "string"
+                          },
+                          "outcome": {
+                            "type": "string"
+                          },
+                          "detail": {
+                            "type": "string"
+                          },
+                          "exit_code": {
+                            "type": "integer"
+                          },
+                          "checked_at": {
+                            "type": [
+                              "null",
+                              "integer"
+                            ]
+                          },
+                          "updated_at": {
+                            "type": [
+                              "null",
+                              "integer"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "name",
+                          "outcome"
+                        ],
+                        "additionalProperties": false
+                      }
+                    }
+                  },
+                  "required": [
+                    "enabled",
+                    "local_enabled",
+                    "hub_enabled",
+                    "interval_seconds",
+                    "harnesses"
+                  ],
+                  "additionalProperties": false
+                },
+                "harness_updates_at": {
+                  "type": [
+                    "null",
+                    "integer"
+                  ]
+                },
+                "harness_updates_off": {
+                  "type": "boolean"
                 }
               },
               "required": [

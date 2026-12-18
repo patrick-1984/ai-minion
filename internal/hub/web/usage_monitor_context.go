@@ -57,7 +57,7 @@ func (m usageMonitorView) ContextLabel() string {
 	case "recent":
 		return fmt.Sprintf("Waiting until the session has been idle for %d minutes", int(ops.UsageContextClearIdle.Minutes()))
 	case "busy":
-		return "Waiting for an idle, detached session with an empty editor"
+		return "Waiting for an idle session with an empty editor and no typing for 10 minutes"
 	case "needs_turn", "no_exporter":
 		return "Waiting for recent activity from the session's status line and hooks"
 	case "not_shared":

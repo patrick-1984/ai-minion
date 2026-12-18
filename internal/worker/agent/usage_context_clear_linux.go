@@ -228,7 +228,7 @@ func (r *usageContextClearRun) verify(ctx context.Context, original *monitorSess
 	if !evidence.SessionStarted.IsZero() && !evidence.TurnSeen && evidence.State == ops.PaneStateStable {
 		return found, evidence, "fresh"
 	}
-	if reason := e.monitorIdleState(found, evidence, ok, now); reason != "" {
+	if reason := e.monitorIdleState(ctx, found, evidence, ok, now); reason != "" {
 		return monitorSession{}, store.HarnessState{}, reason
 	}
 	if now.Sub(evidence.LastEvent) < usageContextClearIdle {
@@ -239,8 +239,8 @@ func (r *usageContextClearRun) verify(ctx context.Context, original *monitorSess
 
 // monitorIdleState applies the idle checks to one lifecycle snapshot, so a
 // caller can use the same snapshot for its other decisions.
-func (e *Executor) monitorIdleState(current monitorSession, s store.HarnessState, found bool, now time.Time) string {
-	if reason := e.monitorIdleHost(current); reason != "" {
+func (e *Executor) monitorIdleState(ctx context.Context, current monitorSession, s store.HarnessState, found bool, now time.Time) string {
+	if reason := e.monitorIdleHost(ctx, current); reason != "" {
 		return reason
 	}
 	return monitorIdleEvidence(current, s, found, now)

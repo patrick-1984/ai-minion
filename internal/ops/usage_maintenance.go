@@ -15,7 +15,15 @@ type UsageMaintenanceArgs struct {
 	Monitor   UsageMonitorTarget `json:"monitor"`
 	Revision  string             `json:"revision"`
 	AttemptID string             `json:"attempt_id"`
+	// InstalledDetail: the Hub accepts Detail restart_manual on an
+	// installed result (an older Hub would refuse it as malformed).
+	InstalledDetail bool `json:"installed_detail,omitempty"`
 }
+
+// UsageMaintenanceRestartManual is the Detail of an installed result whose
+// session was started by a command the Worker cannot repeat: it uses the
+// new version at its next start.
+const UsageMaintenanceRestartManual = "restart_manual"
 
 func (a UsageMaintenanceArgs) Validate() error {
 	t, m := a.Target, a.Monitor
@@ -43,7 +51,8 @@ type UsageMaintenanceResult struct {
 var harnessVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$`)
 
 func (r UsageMaintenanceResult) Validate() error {
-	if r.Detail != "" && (r.Status != "unsupported" || r.Detail != "managed" && r.Detail != "protected" && r.Detail != "launch_config" && r.Detail != "installer_layout") {
+	if r.Detail != "" && (r.Status != "installed" || r.Detail != UsageMaintenanceRestartManual) &&
+		(r.Status != "unsupported" || r.Detail != "managed" && r.Detail != "protected" && r.Detail != "launch_config" && r.Detail != "installer_layout") {
 		return invalid("detail", "unknown or misplaced maintenance detail")
 	}
 	if r.RunningVersion != "" && !harnessVersion.MatchString(r.RunningVersion) ||

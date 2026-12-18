@@ -167,7 +167,7 @@ func (e *Executor) dedicatedCodexCaller(ctx context.Context, rq localapi.Request
 		if !ownedMaintenanceDir(home) || !ownedMaintenanceDir(profile) {
 			return monitorSession{}, nil, false
 		}
-		return monitorSession{s, pane.Ref, monitorProcess{pid: c.PeerPID, birth: birth, profile: profile, home: home, processHome: home}}, raw, true
+		return monitorSession{session: s, pane: pane.Ref, process: monitorProcess{pid: c.PeerPID, birth: birth, profile: profile, home: home, processHome: home}}, raw, true
 	}
 	return monitorSession{}, nil, false
 }
@@ -624,7 +624,7 @@ func (e *Executor) dedicatedMonitorTarget(ctx context.Context, worker string, ta
 			continue
 		}
 		if p, ok := s.ActivePane(); ok && p.Ref.Same(chosen.pane.pane) {
-			return chosen, monitorSession{s, p.Ref, chosen.pane.process}, ""
+			return chosen, monitorSession{session: s, pane: p.Ref, process: chosen.pane.process, starts: chosen.pane.starts}, ""
 		}
 	}
 	return chosen, monitorSession{}, "unavailable"

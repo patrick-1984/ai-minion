@@ -1,0 +1,389 @@
+//go:build linux && !android
+
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/policymap"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+)
+
+const codexRestartConversation = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+
+func TestCodexRestartOptionsRefuseUntypedLaunches(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		ok   bool
+	}{
+		{nil, true},
+		{[]string{"-m", "gpt-6.2-sol", "--sandbox=workspace-write", "--no-alt-screen"}, true},
+		{[]string{"fix the bug"}, false},                 // a prompt is never replayed
+		{[]string{"--", "-m"}, false},                    // nor anything after --
+		{[]string{"-c", `model="quoted"`}, false},        // a value that needs quoting
+		{[]string{"-m", "a;rm"}, false},                  // shell syntax
+		{[]string{"--profile", "work"}, false},           // an option the policy does not accept
+		{[]string{"-c", "model_provider=custom"}, false}, // a routing override
+		{[]string{"-a", "on-request", "-s", "read-only"}, true},
+	} {
+		if _, ok := codexRestartOptions(tc.args); ok != tc.ok {
+			t.Errorf("options %q accepted = %v, want %v", tc.args, ok, tc.ok)
+		}
+	}
+	for _, args := range [][]string{{"bash", "-c", "codex"}, {"bash", "--rcfile", "x"}, {}} {
+		if shellInteractive(args) {
+			t.Errorf("shell %q accepted as interactive", args)
+		}
+	}
+	if !shellInteractive([]string{"/bin/bash", "-i"}) || !shellInteractive([]string{"-bash"}) {
+		t.Error("an interactive shell was refused")
+	}
+}
+
+// A managed, idle Codex is restarted on the new version, resuming the same
+// conversation, only when everything holds. Refusals first: a draft, an
+// attached client, an unshared session, a busy turn, missing or foreign
+// lifecycle evidence, and a shell that would not remain each install the
+// update but type nothing.
+func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	root, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+
+	// A Codex started by "bash -c" leaves no shell to start it again.
+	scripted := srv.NewSession("codex-scripted", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color",
+		"/bin/bash", "-c", launcher+"; exec /bin/bash -i")
+	srv.WaitFor(scripted, "Codex fixture "+running, 5*time.Second)
+	session := srv.NewSession("codex-restart", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+	srv.WaitFor(session, "$", 5*time.Second)
+	srv.SendKeys(session, launcher, "Enter")
+	srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+	time.Sleep(200 * time.Millisecond)
+
+	native := ops.UsageID("codex-thread", grant, codexRestartConversation)
+	evidence := func(name string, before monitorSession, id, kind string, at time.Time) {
+		t.Helper()
+		e := store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth, Session: name, Pane: before.pane.ID,
+			Harness: "codex", NativeID: id, Kind: kind, Created: before.session.Created.Unix(), At: at}
+		if kind == "turn_start" || kind == "turn_end" {
+			e.Entity = ops.UsageID("codex-turn", grant, codexRestartConversation, "turn-1")
+		}
+		if err := state.RecordHarnessEvent(t.Context(), grant, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	quitRecorded := func() bool {
+		_, err := os.Stat(filepath.Join(home, "quit.fixture"))
+		return err == nil
+	}
+	call := func(name string) (ops.UsageMaintenanceResult, monitorSession) {
+		t.Helper()
+		a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		return maintenanceAfterInstall(t, ex, owner, a), before
+	}
+	installed := ops.UsageMaintenanceResult{Status: "installed", RunningVersion: running, AvailableVersion: available}
+
+	// A Codex whose conversation cannot be established (not resumed by id,
+	// no recorded conversation open): the update installs, nothing is typed.
+	maintenanceTestWrite(t, filepath.Join(home, "codex-no-rollout.fixture"), nil, 0o600)
+	unknown := srv.NewSession("codex-unknown", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+	srv.WaitFor(unknown, "$", 5*time.Second)
+	srv.SendKeys(unknown, launcher, "Enter")
+	srv.WaitFor(unknown, "Codex fixture "+running, 5*time.Second)
+	if err := os.Remove(filepath.Join(home, "codex-no-rollout.fixture")); err != nil {
+		t.Fatal(err)
+	}
+	_, unknownBefore := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-unknown")
+	evidence("codex-unknown", unknownBefore, native, "session_start", time.Now())
+	time.Sleep(300 * time.Millisecond)
+	if got, _ := call("codex-unknown"); got != installed || quitRecorded() {
+		t.Fatalf("unknown conversation = %+v", got)
+	}
+	// No lifecycle evidence: the update installs (beside the running
+	// process), nothing is typed.
+	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
+		t.Fatalf("without evidence = %+v (quit typed %v)", got, quitRecorded())
+	}
+	if raw, _ := os.ReadFile(filepath.Join(home, "update.fixture")); string(raw) != available+"\n" {
+		t.Fatalf("the vendor updater ran %q, want once", raw)
+	}
+	if link, err := os.Readlink(filepath.Join(root, "current")); err != nil || link != filepath.Join(root, "releases", available+"-"+triple) {
+		t.Fatalf("the vendor updater did not install: %q", link)
+	}
+	_, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-restart")
+	start := time.Now()
+	// Evidence of another conversation: refused.
+	evidence("codex-restart", before, ops.UsageID("codex-thread", grant, "ebcf1a65-b9f8-4656-8ca0-646e581ff55b"), "session_start", start)
+	time.Sleep(300 * time.Millisecond)
+	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
+		t.Fatalf("foreign conversation = %+v", got)
+	}
+	// A running turn of the right conversation: refused.
+	evidence("codex-restart", before, native, "session_start", start.Add(100*time.Millisecond))
+	evidence("codex-restart", before, native, "turn_start", start.Add(200*time.Millisecond))
+	time.Sleep(300 * time.Millisecond)
+	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
+		t.Fatalf("busy turn = %+v", got)
+	}
+	evidence("codex-restart", before, native, "turn_end", time.Now())
+	time.Sleep(300 * time.Millisecond)
+	// A draft in the editor: refused.
+	srv.SendKeys(session, "draft")
+	srv.WaitFor(session, "› draft", 5*time.Second)
+	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
+		t.Fatalf("draft = %+v", got)
+	}
+	for range 5 {
+		srv.SendKeys(session, "BSpace")
+	}
+	srv.WaitFor(session, "Ask Codex", 5*time.Second)
+	// An attached client: refused.
+	srv.AttachControlClient("codex-restart")
+	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
+		t.Fatalf("attached = %+v", got)
+	}
+	if _, err := srv.Tmux("detach-client", "-s", "codex-restart"); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	// The scripted session has evidence too, but no shell would remain.
+	_, scriptedBefore := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-scripted")
+	evidence("codex-scripted", scriptedBefore, native, "session_start", time.Now())
+	time.Sleep(300 * time.Millisecond)
+	if got, _ := call("codex-scripted"); got != installed || quitRecorded() {
+		t.Fatalf("scripted launch = %+v", got)
+	}
+	// Unshared for ordinary input: the update stays installed, nothing typed.
+	if err := state.SaveShare(store.ShareSelection{Mode: store.ShareNone}); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
+		t.Fatalf("unshared = %+v", got)
+	}
+	if err := state.SaveShare(store.ShareSelection{Mode: store.ShareAll}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Everything holds: Codex leaves with /quit and the shell starts the
+	// same launcher again on the same conversation. The test stands in for
+	// the lifecycle hook of the new process.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		deadline := time.Now().Add(15 * time.Second)
+		for time.Now().Before(deadline) {
+			raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+			if strings.Contains(string(raw), "resume "+codexRestartConversation+" @"+available) {
+				host, _ := ex.monitorHost()
+				sessions, _ := host.ListUsageSessions(t.Context())
+				for _, s := range sessions {
+					if s.Name != "codex-restart" {
+						continue
+					}
+					pane, _ := s.ActivePane()
+					pid := usageDetector.Snapshot(usageProcTimeout).ForegroundPID(t.Context(), pane.Ref.PID, "codex")
+					if p, reason := readMonitorProcess("codex", pid); reason == "" && pid != before.process.pid {
+						_ = state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: pid, ProcessBirth: p.birth, Session: s.Name,
+							Pane: pane.Ref.ID, Harness: "codex", NativeID: native, Kind: "session_start", Created: s.Created.Unix(), At: time.Now()})
+						return
+					}
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	got, _ := call("codex-restart")
+	<-done
+	if got.Status != "resumed" || got.RunningVersion != available || got.Binding == "" || !quitRecorded() {
+		raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+		t.Fatalf("restart = %+v, starts %q, screen:\n%s", got, raw, srv.Capture(session))
+	}
+	raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
+	if last := lines[len(lines)-1]; last != "resume "+codexRestartConversation+" @"+available {
+		t.Fatalf("the restart started %q", last)
+	}
+	_, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-restart")
+	image, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(after.process.pid), "exe"))
+	if err != nil || image != filepath.Join(root, "releases", available+"-"+triple, "bin", "codex") || after.pane.ID != before.pane.ID {
+		t.Fatalf("the resumed process runs %q in pane %s", image, after.pane.ID)
+	}
+	// The same attempt is never typed twice; a new one finds it current.
+	a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-restart")
+	a.Monitor.Binding = got.Binding
+	if again := maintenanceAfterInstall(t, ex, owner, a); again.Status != "current" {
+		t.Fatalf("after the restart = %+v", again)
+	}
+	if quits, _ := os.ReadFile(filepath.Join(home, "quit.fixture")); strings.Count(string(quits), "\n") != 1 {
+		t.Fatalf("/quit was typed %d times", strings.Count(string(quits), "\n"))
+	}
+}
+
+// The editor must be empty as a whole: a multiline draft whose first row
+// is blank refuses, and so does a screen without the editor's footer.
+func TestCodexMonitorComposerRefusesMultilineDraft(t *testing.T) {
+	screen := func(lines ...string) ops.Screen {
+		return ops.Screen{Height: len(lines), Lines: lines, Cursor: &ops.Cursor{Row: 1, Col: 2}}
+	}
+	if _, ok := codexMonitorComposer(screen("Codex", "› ", "", "  ⏎ send   ? for shortcuts")); !ok {
+		t.Fatal("an empty editor was refused")
+	}
+	if _, ok := codexMonitorComposer(screen("Codex", "› ", "  second line of a draft", "", "  ⏎ send")); ok {
+		t.Fatal("a multiline draft with a blank first row was accepted")
+	}
+	if _, ok := codexMonitorComposer(screen("Codex", "› ", "", "")); ok {
+		t.Fatal("an editor without its footer was accepted")
+	}
+	// The layout of Codex 0.178: a rule under the editor, a status row and
+	// the hint; the placeholder is dim text.
+	rule := strings.Repeat("─", 40)
+	real := screen(rule, "› Ask Codex to do anything", rule, "  GPT medium · ~/code", "  ← for agents · ? for shortcuts")
+	real.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+	if _, ok := codexMonitorComposer(real); !ok {
+		t.Fatal("the empty editor of the current layout was refused")
+	}
+	draft := screen(rule, "› ", "  second line of a draft", rule, "  ? for shortcuts")
+	if _, ok := codexMonitorComposer(draft); ok {
+		t.Fatal("a multiline draft above the rule was accepted")
+	}
+}
+
+// Review fixes of the restart: an installed version that cannot be
+// verified, a Codex replaced between the checks and the keys, and a launch
+// whose profile the shell would not give again: nothing is typed.
+func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+	native := ops.UsageID("codex-thread", grant, codexRestartConversation)
+	env := []string{"env", "-i", "HOME=" + home, "PATH=" + binDir + ":/usr/bin:/bin", "TERM=xterm-256color"}
+	start := func(name, line string, extra ...string) (string, monitorSession) {
+		t.Helper()
+		pane := srv.NewSession(name, append(append(append([]string(nil), env...), extra...), "/bin/bash", "-i")...)
+		srv.WaitFor(pane, "$", 5*time.Second)
+		srv.SendKeys(pane, line, "Enter")
+		srv.WaitFor(pane, "Codex fixture ", 5*time.Second)
+		time.Sleep(200 * time.Millisecond)
+		_, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth,
+			Session: name, Pane: before.pane.ID, Harness: "codex", NativeID: native, Kind: "session_start", Created: before.session.Created.Unix(), At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		return pane, before
+	}
+	quits := func() int {
+		raw, _ := os.ReadFile(filepath.Join(home, "quit.fixture"))
+		return strings.Count(string(raw), "\n")
+	}
+	call := func(name string) ops.UsageMaintenanceResult {
+		t.Helper()
+		a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		a.InstalledDetail = true
+		return maintenanceAfterInstall(t, ex, owner, a)
+	}
+	replacedPane, _ := start("codex-replaced", launcher)
+	start("codex-unverified", launcher)
+	// A command-scoped profile: the shell's own environment names another.
+	start("codex-scoped", "CODEX_HOME="+profile+" "+launcher, "CODEX_HOME="+filepath.Join(home, "other-profile"))
+
+	// Unverified: the signature check of the installed release fails.
+	verifier := verifyCodexStandaloneAsset
+	verifyCodexStandaloneAsset = func(ctx context.Context, version, name string, hash [sha256.Size]byte, file *os.File) bool {
+		if version == available {
+			return false
+		}
+		return verifier(ctx, version, name, hash, file)
+	}
+	if got := call("codex-unverified"); got.Status != "installed" || quits() != 0 {
+		t.Fatalf("unverified install = %+v (quits %d)", got, quits())
+	}
+	verifyCodexStandaloneAsset = verifier
+
+	if got := call("codex-scoped"); got.Status != "installed" || got.Detail != ops.UsageMaintenanceRestartManual || quits() != 0 {
+		t.Fatalf("command-scoped profile = %+v (quits %d)", got, quits())
+	}
+
+	// Replaced between the checks and the keys: the old Codex ends and a
+	// new one starts in the same shell before the final check.
+	replaced := false
+	codexBeforeFinalCheck = func() {
+		replaced = true
+		_, old := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-replaced")
+		_ = syscall.Kill(old.process.pid, syscall.SIGKILL)
+		srv.WaitFor(replacedPane, "$", 5*time.Second)
+		srv.SendKeys(replacedPane, "reset; "+launcher, "Enter")
+		srv.WaitFor(replacedPane, "Codex fixture "+available, 5*time.Second)
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Cleanup(func() { codexBeforeFinalCheck = nil })
+	got := call("codex-replaced")
+	codexBeforeFinalCheck = nil
+	if !replaced || got.Status != "installed" || quits() != 0 {
+		t.Fatalf("replaced Codex = %+v (replaced %v, quits %d)", got, replaced, quits())
+	}
+}
+
+// A preview-only Worker still receives the Hub's switch: harness_updates
+// reaches no session.
+func TestHarnessUpdatesSwitchReachesPreviewOnlyWorker(t *testing.T) {
+	ex, _ := realExecutor(t)
+	workerID, owner, _, st := maintenanceTestEnrollment(t, ex)
+	u := testHarnessUpdater(st, func() bool { return true })
+	ex.Handle(ops.OpHarnessUpdates, func(ctx context.Context, rq Request) (any, error) { return ex.harnessUpdatesOp(ctx, rq, u) })
+	ex.policy.SetHubPreviewOnly(true)
+	t.Cleanup(func() { ex.policy.SetHubPreviewOnly(false) })
+	server, err := NewOpServer(OpServerConfig{Executor: ex, Policy: ex.policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := policymap.Map{Serial: 1, WorkerID: workerID, IssuedAt: time.Now().UnixMilli(),
+		Users: []policymap.User{{UserID: owner, Name: "fixture-owner", Actions: []ops.Action{ops.ActionOperate}}}}
+	link := linkFrom(mapLink(t, access))
+	link.Welcome = HubWelcome{WorkerID: workerID, OwnerID: owner}
+	stream := newFakeOpStream(t, map[string]any{"type": proto.TypeOpRequest, "op": ops.OpHarnessUpdates,
+		"origin": proto.Origin{Kind: proto.OriginUser, UserID: owner}, "actions": []ops.Action{ops.ActionOperate},
+		"args": ops.HarnessUpdatesArgs{WorkerID: workerID, HubEnabled: false}})
+	server.ServeStream(withLink(t.Context(), link), stream)
+	if got := stream.types(t); !slices.Equal(got, []string{proto.TypeOpResult}) {
+		t.Fatalf("the switch was refused on a preview-only Worker: %v", stream.errorFrame(t).Code)
+	}
+	if u.hubEnabled(t.Context()) {
+		t.Fatal("Off did not arrive")
+	}
+}

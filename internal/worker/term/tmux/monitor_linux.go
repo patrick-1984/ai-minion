@@ -7,7 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
+	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -58,9 +61,82 @@ func trimMonitorPadding(s *ops.Screen) {
 	}
 }
 
-// monitorPredicate checks the composer at the tmux server. An attached
-// client, linked window, alternate pane or terminal mode defeats eligibility.
-func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row string) string {
+// monitorUnattendedAfter is term.MonitorUnattendedAfter; tests shorten it.
+var monitorUnattendedAfter = term.MonitorUnattendedAfter
+
+// detachedCondition is the rule of a tmux that cannot compare formats.
+const detachedCondition = "#{==:#{session_attached},0}"
+
+// unattendedCondition is true in the tmux command queue for a session with
+// no attached client, or whose clients have sent no key input for
+// term.MonitorUnattendedAfter (session_activity follows client input, not
+// pane output). Both epoch values have ten digits, so the string comparison
+// of #{<:} orders them. Without comparison support only a detached session
+// qualifies.
+func (h *Host) unattendedCondition(ctx context.Context, tgt string) string {
+	if !h.compareFormats(ctx, tgt) || h.controlClientAttached(ctx, tgt) {
+		return detachedCondition
+	}
+	threshold := strconv.FormatInt(time.Now().Add(-monitorUnattendedAfter).Unix(), 10)
+	return "#{||:" + detachedCondition + ",#{<:#{session_activity}," + threshold + "}}"
+}
+
+// controlClientAttached reports whether a control-mode client is attached to
+// the session of tgt (or the clients cannot be listed). A control client
+// forwards keys without moving session_activity, so while one is attached
+// only a detached session qualifies. A control client that attaches later
+// moves session_activity by attaching, which the time rule refuses.
+func (h *Host) controlClientAttached(ctx context.Context, tgt string) bool {
+	out, err := h.runKeepOutput(ctx, nil, "list-clients", "-t", tgt, "-F", "#{client_control_mode}")
+	if err != nil {
+		return true
+	}
+	for _, line := range strings.Fields(string(out)) {
+		if line != "0" {
+			return true
+		}
+	}
+	return false
+}
+
+// compareFormats reports, once per host, whether this tmux evaluates the
+// #{<:} and #{||:} format operators.
+func (h *Host) compareFormats(ctx context.Context, tgt string) bool {
+	if known, ok := compareSupport.Load(h); ok {
+		return known.(bool)
+	}
+	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, "#{<:1,2}#{<:2,1}#{||:0,1}")
+	if err != nil {
+		return false
+	}
+	supported := strings.TrimSpace(string(out)) == "101"
+	compareSupport.Store(h, supported)
+	return supported
+}
+
+// compareSupport caches compareFormats per host.
+var compareSupport sync.Map
+
+// UsageMonitorUnattended reports whether the session is unattended now (see
+// unattendedCondition). It performs no terminal input; the guarded send
+// repeats the same condition in its own command queue.
+func (h *Host) UsageMonitorUnattended(ctx context.Context, pane term.PaneRef, sid string) bool {
+	if !h.UsageMonitorInputSupported() || sid == "" || checkPaneID(pane.ID) != nil {
+		return false
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return false
+	}
+	predicate := "#{==:#{==:#{session_id}," + formatEscape(sid) + "}" + h.unattendedCondition(ctx, tgt) + ",11}"
+	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, predicate)
+	return err == nil && strings.TrimSpace(string(out)) == "1"
+}
+
+// monitorPredicate checks the composer at the tmux server. An attended
+// session (see unattendedCondition), linked window, alternate pane or
+// terminal mode defeats eligibility.
+func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row, unattended string) string {
 	// The modern single-row editor has its own inverse-space caret. Its
 	// physical position is still maintained by tmux, with cursor_flag off.
 	cursorFlag := "1"
@@ -71,7 +147,7 @@ func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row stri
 		keepPredicate(pane),
 		"#{m/r:^(3[.][1-9][0-9]*|[4-9][0-9]*[.][0-9]+)[a-z]?$,#{version}}",
 		"#{==:#{session_id}," + formatEscape(sid) + "}",
-		"#{==:#{session_attached},0}", "#{==:#{window_linked},0}",
+		unattended, "#{==:#{window_linked},0}",
 		"#{==:#{window_active},1}", "#{==:#{pane_active},1}",
 		"#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
 		"#{==:#{cursor_flag}," + cursorFlag + "}",
@@ -97,7 +173,7 @@ func (h *Host) ConfirmUsageMonitorIdle(ctx context.Context, pane term.PaneRef, s
 	if err != nil {
 		return false
 	}
-	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, monitorPredicate(pane, sid, cursor, row))
+	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt)))
 	return err == nil && strings.TrimSpace(string(out)) == "1"
 }
 
@@ -125,7 +201,7 @@ func (h *Host) RestartUsageMonitor(ctx context.Context, pane term.PaneRef, sid s
 	if err != nil {
 		return err
 	}
-	composer := monitorPredicate(pane, sid, cursor, row)
+	composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
 	offerMatch := fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(offer)), offerRow+1)
 	predicate := "#{==:" + composer + offerMatch + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
 	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
@@ -169,7 +245,7 @@ func (h *Host) ClearUsageMonitor(ctx context.Context, pane term.PaneRef, sid, na
 	if err != nil {
 		return err
 	}
-	composer := monitorPredicate(pane, sid, cursor, row)
+	composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
 	named := "#{==:#{session_name}," + formatEscape(name) + "}"
 	predicate := "#{==:" + composer + named + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
 	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
@@ -198,10 +274,175 @@ func (h *Host) UsageMonitorDetached(ctx context.Context, pane term.PaneRef, sid 
 	}
 	conditions := []string{
 		keepPredicate(pane), "#{==:#{session_id}," + formatEscape(sid) + "}",
-		"#{==:#{session_attached},0}", "#{==:#{window_linked},0}", "#{==:#{window_panes},1}", "#{==:#{session_windows},1}",
+		h.unattendedCondition(ctx, tgt), "#{==:#{window_linked},0}", "#{==:#{window_panes},1}", "#{==:#{session_windows},1}",
 		"#{==:#{window_active},1}", "#{==:#{pane_active},1}", "#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
 	}
 	predicate := "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
 	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, predicate)
 	return err == nil && strings.TrimSpace(string(out)) == "1"
+}
+
+// QuitUsageMonitor accepts only Codex's fixed exit command. Like
+// [Host.ClearUsageMonitor], the check of its empty composer on a detached,
+// single-pane window of the same session name runs in the same tmux command
+// queue as the keys. A refusal sends nothing.
+func (h *Host) QuitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || row == "" || hasControl(row) ||
+		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
+		return term.ErrPaneChanged
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return err
+	}
+	composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
+	named := "#{==:#{session_name}," + formatEscape(name) + "}"
+	predicate := "#{==:" + composer + named + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
+	return h.sendGuardedLine(ctx, pane, predicate, "/quit", "harness exit command")
+}
+
+// ResumeUsageMonitorShell types one command line into the interactive shell
+// that a monitored harness left: the pane's own process, in the foreground,
+// on a detached single-pane window of the same session name. The line must
+// be plain printable text without quotes; the caller builds it from a
+// verified launcher and options. A refusal sends nothing.
+func (h *Host) ResumeUsageMonitorShell(ctx context.Context, shell term.PaneRef, sid, name, line string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || line == "" || hasControl(line) ||
+		strings.ContainsAny(line, `'"`+"`$\\;&|<>(){}*?[]~#!\n") ||
+		checkPaneID(shell.ID) != nil || shell.Command == "" || hasControl(shell.Command) || shell.PID <= 0 {
+		return term.ErrPaneChanged
+	}
+	tgt, err := h.paneTarget(shell)
+	if err != nil {
+		return err
+	}
+	conditions := []string{
+		keepPredicate(shell), "#{==:#{session_id}," + formatEscape(sid) + "}",
+		"#{==:#{session_name}," + formatEscape(name) + "}",
+		h.unattendedCondition(ctx, tgt), "#{==:#{window_linked},0}", "#{==:#{window_panes},1}", "#{==:#{session_windows},1}",
+		"#{==:#{window_active},1}", "#{==:#{pane_active},1}", "#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
+	}
+	predicate := "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
+	return h.sendGuardedLine(ctx, shell, predicate, line, "harness start command")
+}
+
+// sendGuardedLine sends a literal line and Enter only when predicate holds
+// in the same tmux command queue.
+func (h *Host) sendGuardedLine(ctx context.Context, pane term.PaneRef, predicate, line, what string) error {
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return err
+	}
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	text, err := quoteCommandArg(line)
+	if err != nil {
+		return term.ErrPaneChanged
+	}
+	okToken, err := newToken("ok")
+	if err != nil {
+		return err
+	}
+	refusedToken, err := newToken("refused")
+	if err != nil {
+		return err
+	}
+	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
+		"send-keys -t "+quoted+" -l "+text+" ; send-keys -t "+quoted+" Enter ; display-message -p "+okToken,
+		"display-message -p "+refusedToken)
+	if lines := strings.Fields(string(out)); len(lines) > 0 {
+		switch lines[len(lines)-1] {
+		case okToken:
+			return nil
+		case refusedToken:
+			return term.ErrPaneChanged
+		}
+	}
+	return errors.New("tmux did not confirm the " + what)
+}
+
+// UsageMonitorStart returns the pane's start command, the one that tmux runs
+// again on respawn-pane without a command, and its start directory when
+// this tmux reports one. It performs no terminal input.
+func (h *Host) UsageMonitorStart(ctx context.Context, pane term.PaneRef) (string, string, bool) {
+	if !h.UsageMonitorInputSupported() || checkPaneID(pane.ID) != nil {
+		return "", "", false
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return "", "", false
+	}
+	read := func(format string) (string, bool) {
+		out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, format)
+		if err != nil {
+			return "", false
+		}
+		return strings.TrimSuffix(string(out), "\n"), true
+	}
+	command, ok := read("#{pane_start_command}")
+	if !ok || command == "" {
+		return "", "", false
+	}
+	dir, _ := read("#{pane_start_path}")
+	if dir != "" && (!strings.HasPrefix(dir, "/") || hasControl(dir)) {
+		dir = ""
+	}
+	return command, dir, true
+}
+
+// RespawnUsageMonitor runs the pane's own start command again (respawn-pane
+// -k without a command) in dir, only when the same pane process, the same
+// start command and an unattended single-pane session of the same name are
+// checked in the same tmux command queue. It types nothing. A refusal
+// changes nothing.
+func (h *Host) RespawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name, command, dir string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || command == "" ||
+		dir == "" || !strings.HasPrefix(dir, "/") || checkPaneID(pane.ID) != nil || pane.PID <= 0 || pane.Command == "" || hasControl(pane.Command) {
+		return term.ErrPaneChanged
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return err
+	}
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	quotedDir, err := quoteCommandArg(dir)
+	if err != nil {
+		return term.ErrPaneChanged
+	}
+	conditions := []string{
+		fmt.Sprintf("#{==:#{pane_pid},%d}", pane.PID),
+		// The terminal's foreground is the pane's own shell, not a program
+		// it started.
+		"#{==:#{pane_current_command}," + formatEscape(pane.Command) + "}",
+		"#{==:#{pane_start_command}," + formatEscape(command) + "}",
+		"#{==:#{session_id}," + formatEscape(sid) + "}", "#{==:#{session_name}," + formatEscape(name) + "}",
+		h.unattendedCondition(ctx, tgt), "#{==:#{window_linked},0}", "#{==:#{window_panes},1}", "#{==:#{session_windows},1}",
+		"#{==:#{window_active},1}", "#{==:#{pane_active},1}", "#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
+	}
+	predicate := "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
+	okToken, err := newToken("ok")
+	if err != nil {
+		return err
+	}
+	refusedToken, err := newToken("refused")
+	if err != nil {
+		return err
+	}
+	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
+		"respawn-pane -k -t "+quoted+" -c "+quotedDir+" ; display-message -p "+okToken,
+		"display-message -p "+refusedToken)
+	if lines := strings.Fields(string(out)); len(lines) > 0 {
+		switch lines[len(lines)-1] {
+		case okToken:
+			return nil
+		case refusedToken:
+			return term.ErrPaneChanged
+		}
+	}
+	return errors.New("tmux did not confirm the pane restart")
 }

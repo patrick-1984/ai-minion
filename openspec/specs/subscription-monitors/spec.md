@@ -1002,3 +1002,109 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 [Source](../../../internal/hub/server/usage_context_clear.go) · [TestLinuxUsageContextClearScheduler](../../../test/e2e/usage_context_clear_linux_test.go)
 
 <!-- transition {"id":"subscription-monitors.context-linux","from":"context.claimed","to":"monitor.marked","actor":"hub","event":"run-context-clear","outcome":"guarded","expect":{"clearCommands":1,"otherSessionInput":0,"draftSubmitted":false},"source":["code:internal/hub/server/usage_context_clear.go","scheduler:usage_context_clear","feature:usage.context_clear.v1"],"test":"test/e2e/usage_context_clear_linux_test.go::TestLinuxUsageContextClearScheduler","via":["test","worker","api"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/worker/agent/usage_context_clear_linux.go","internal/worker/term/tmux/monitor_linux.go","internal/hub/store/usage_context_clear.go"]} -->
+
+### Requirement: Install a monitored Codex update with the vendor's updater
+
+The maintenance of a managed Codex monitor SHALL ask for the vendor's updater (`codex update`) after the existing identity, policy, account and authority checks instead of staging the package itself. The updater runs in the background with its own bound and reports busy until done; a later pass restarts. Sessions never delay it; a pinned installation, a withdrawal or a switched-off Worker installs nothing.
+
+#### Scenario: Install beside the running process
+
+- **WHEN** maintenance of a managed Codex finds a newer release while the vendor's installation lock is held, another pane runs the same installation, or its own pane is busy
+- **THEN** the vendor updater installs it once, the Worker downloads nothing itself, the running processes keep their release, and the result is installed
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_linux.go) · [TestUsageMaintenanceStandaloneCodexPreservesRunningProfile](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.vendor-install","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"install-update","outcome":"installed","requires":["installed","withdrawn"],"stay":"The Hub records installed and a verified restart may follow.","expect":{"workerDownloads":0,"updaterRuns":1,"runningProcessKept":true},"source":["code:internal/worker/agent/usage_maintenance_codex_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/agent/harness_updates.go","internal/worker/agent/harness_updates_linux.go"],"test":"internal/worker/agent/usage_maintenance_standalone_linux_test.go::TestUsageMaintenanceStandaloneCodexPreservesRunningProfile","via":["test"],"logs":[],"noLog":"The named test reads the selected release and the updater's record."} -->
+
+#### Scenario: Install nothing after a withdrawal
+
+- **WHEN** the Worker becomes preview-only or the monitor is withdrawn before the updater runs
+- **THEN** no updater runs and the visible executable is unchanged
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_linux.go) · [TestUsageMaintenanceStandaloneCodexPreservesRunningProfile](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.vendor-install-withdrawn","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"install-update","outcome":"withdrawn","requires":["installed","withdrawn"],"stay":"A later current selection may install.","expect":{"updaterRuns":0,"selectorChanged":false},"source":["code:internal/worker/agent/usage_maintenance_codex_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_linux.go"],"test":"internal/worker/agent/usage_maintenance_standalone_linux_test.go::TestUsageMaintenanceStandaloneCodexPreservesRunningProfile","via":["test"],"logs":[],"noLog":"The named test reads the selector and the updater's record."} -->
+
+### Requirement: Restart an idle managed Codex on the installed version
+
+A managed Codex on an older release SHALL be restarted only when provably idle in an unattended, shared, single-pane session with an empty editor and lifecycle evidence of the same conversation, under the store write lock. It leaves with /quit; an interactive shell resumes the conversation with the verified launcher, or tmux reruns the pane start command that resumes exactly this conversation once. Other launches update at their next start.
+
+#### Scenario: Resume the same conversation on the new version
+
+- **WHEN** a managed, idle Codex in an unattended shared pane runs the older release after the install
+- **THEN** Codex receives /quit once, the shell starts the same launcher with resume and the same conversation id, and the Worker reports resumed with the new release and binding
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartsIdleManagedSession](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-codex","outcome":"resumed","requires":["resumed","kept"],"expect":{"sameConversation":true,"runningVersion":"new","quitTyped":1},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance","feature:usage.maintenance.v1"],"paths":["internal/worker/term/tmux/monitor_linux.go","internal/worker/agent/usage_maintenance_codex_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRestartsIdleManagedSession","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
+#### Scenario: Type nothing when the restart cannot be proven
+
+- **WHEN** the conversation cannot be established, the evidence names another conversation or a running turn, the editor holds a draft, a client is attached, the session does not allow ordinary input, or no interactive shell would remain
+- **THEN** nothing is typed, the update stays installed and the result is installed
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartsIdleManagedSession](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-restart-refused","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"restart-codex","outcome":"kept","requires":["resumed","kept"],"stay":"The owner's next start or a later idle check uses the new version.","expect":{"quitTyped":0,"status":"installed"},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRestartsIdleManagedSession","via":["test"],"logs":[],"noLog":"The fixture records every typed line; the test reads it."} -->
+
+#### Scenario: Rerun a pane start command that resumes the same conversation
+
+- **WHEN** a managed, idle Codex was started by its pane's own shell -c start command that resumes exactly this conversation once, and leaves after /quit
+- **THEN** tmux reruns the start command in the same pane; the Worker confirms the new process on the new release with the same conversation and reports resumed. Two resumes in the start command or another conversation in the process report installed with a manual-restart reason; a quit that does not end Codex respawns nothing and is uncertain
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRespawnsWrappedPane](../../../internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-respawn","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"respawn-codex","outcome":"resumed","expect":{"samePane":true,"sameConversation":true,"respawnWithoutExit":false},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/term/tmux/monitor_linux.go","internal/ops/usage_maintenance.go","internal/hub/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go::TestUsageMaintenanceCodexRespawnsWrappedPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
+#### Scenario: Type nothing into an unverified, replaced or differently scoped Codex
+
+- **WHEN** the installed release fails its signature check, the Codex process is replaced between the checks and the keys, or the original launch set a profile the shell would not set again
+- **THEN** nothing is typed and the result is installed, with the manual-restart reason for the scoped launch
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-restart-guarded","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"restart-codex","outcome":"refused","stay":"The update stays installed for the next start or pass.","expect":{"quitTyped":0},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped","via":["test"],"logs":[],"noLog":"The fixture records every typed line; the test reads it."} -->
+
+#### Scenario: Accept only launch options that can be typed unchanged
+
+- **WHEN** the running Codex was started with a prompt, an argument after --, a value that needs quoting, shell syntax, an unaccepted or routing option, or by a non-interactive shell
+- **THEN** no restart line is built
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestCodexRestartOptionsRefuseUntypedLaunches](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-restart-options","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"build-restart","outcome":"refused","stay":"The update stays installed.","expect":{"promptReplayed":false},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go"],"paths":["internal/worker/agent/usage_maintenance_standalone_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestCodexRestartOptionsRefuseUntypedLaunches","via":["test"],"logs":[],"noLog":"A pure function; the test reads its result."} -->
+
+### Requirement: Restart a managed Claude Code that its pane start command resumes
+
+A managed Claude Code SHALL also get the verified native restart when its pane start command, a shell -c script ending in exec of a shell, invokes Claude once resuming the conversation the lifecycle evidence holds, and Claude runs below the pane through system shells in the foreground group. If Claude leaves, tmux SHALL rerun the start command in the same pane only once that shell holds the terminal and runs nothing.
+
+#### Scenario: Restart a wrapped Claude in place or through its start command
+
+- **WHEN** the scheduled updater installed a newer Claude Code and a managed, idle Claude in a wrapped pane restarts in place, leaves (also at once after the keys), names another conversation than its start command, shares the start command with a second invocation, runs from a script that does not end in a shell, holds another conversation after /clear, leaves a shell that runs a program, or neither restarts nor leaves
+- **THEN** the Worker reports resumed (same pane, a new pane process when it left); launch_config for the mismatched shapes; installed with no keys after /clear; uncertain without a respawn for the last two
+
+[Source](../../../internal/worker/agent/usage_maintenance_respawn_linux.go) · [TestUsageMaintenanceClaudeWrappedPane](../../../internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.claude-wrapped-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-claude","outcome":"resumed","expect":{"samePane":true,"sameConversation":true,"respawnWithoutExit":false},"source":["code:internal/worker/agent/usage_maintenance_respawn_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/agent/usage_maintenance_install_linux.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go::TestUsageMaintenanceClaudeWrappedPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
+### Requirement: Treat a quiet attached session as unattended for guarded monitor input
+
+Guarded monitor input (context clear, quota prompt, harness restart) SHALL treat a session as unattended when no client is attached or its clients sent no key input for 10 minutes, checked again in the terminal host's own command queue with the keys. A tmux that cannot compare formats SHALL keep the detached-only rule. All other evidence stays required.
+
+#### Scenario: Accept a quiet attached client and refuse recent typing
+
+- **WHEN** a client attached to the monitored session typed recently, stayed quiet for the period, or typed between the check and the send
+- **THEN** the send is refused, accepted, and refused in the same command queue, respectively; a refused line never reaches the pane
+
+[Source](../../../internal/worker/term/tmux/monitor_linux.go) · [TestUsageMonitorUnattendedFollowsClientInput](../../../internal/worker/term/tmux/monitor_unattended_tmux_test.go)
+
+<!-- transition {"id":"subscription-monitors.unattended-input","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"check-unattended","outcome":"guarded","stay":"Every guarded send repeats the rule in its own command queue.","expect":{"recentTypingRefused":true,"quietAttachedAccepted":true,"typingBeforeSendRefused":true},"source":["code:internal/worker/term/tmux/monitor_linux.go"],"paths":["internal/worker/agent/usage_monitor.go","internal/worker/term/host.go"],"test":"internal/worker/term/tmux/monitor_unattended_tmux_test.go::TestUsageMonitorUnattendedFollowsClientInput","via":["test"],"logs":[],"noLog":"The test reads the pane and the refusal."} -->
+
+#### Scenario: Keep the detached rule while a control-mode client is attached
+
+- **WHEN** a control-mode client is attached to the monitored session, however long it has been quiet
+- **THEN** the session does not count as unattended and the send is refused
+
+[Source](../../../internal/worker/term/tmux/monitor_linux.go) · [TestUsageMonitorUnattendedRefusesControlClients](../../../internal/worker/term/tmux/monitor_unattended_tmux_test.go)
+
+<!-- transition {"id":"subscription-monitors.unattended-control-client","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"check-unattended","outcome":"refused","stay":"The send waits for the client to detach.","expect":{"controlClientAccepted":false},"source":["code:internal/worker/term/tmux/monitor_linux.go"],"paths":["internal/worker/agent/usage_monitor.go"],"test":"internal/worker/term/tmux/monitor_unattended_tmux_test.go::TestUsageMonitorUnattendedRefusesControlClients","via":["test"],"logs":[],"noLog":"The test reads the pane and the refusal."} -->

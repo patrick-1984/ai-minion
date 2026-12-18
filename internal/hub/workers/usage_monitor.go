@@ -13,7 +13,7 @@ import (
 
 // Check the encoded frame, including pointer, broker and raw argument paths.
 func carriesUsageMonitor(op string, args []byte) bool {
-	if op == ops.OpUsageMaintenance || op == ops.OpUsageContextClear {
+	if op == ops.OpUsageMaintenance || op == ops.OpUsageContextClear || op == ops.OpHarnessUpdates {
 		return true
 	}
 	if op != ops.OpSendText && op != ops.OpWorkerUsage {

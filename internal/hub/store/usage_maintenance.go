@@ -206,6 +206,10 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 		if r.Status == "unsupported" && r.Detail != "" {
 			status = r.Detail
 		}
+		if r.Status == "installed" && r.Detail == ops.UsageMaintenanceRestartManual {
+			// Installed; the session updates at the owner's next start.
+			status = "installed_manual"
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_status=?,last_update_check=?,next_update=?,
 			running_version=?,available_version=?,update_attempt='',update_until=0,update_sent=0,
 			handoff_previous_binding=?,handoff_until=?,
