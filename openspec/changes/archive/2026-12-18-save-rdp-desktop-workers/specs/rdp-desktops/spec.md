@@ -2,7 +2,7 @@
 
 ### Requirement: Save a desktop as a Hub-hosted desktop Worker
 
-The owner's direct browser session SHALL save a desktop definition (address, user name, domain, size, generated name) as a desktop Worker with a fixed owner, also while unreachable, idempotently under the client's save key. The Hub MUST NOT store any password or credential digest. A live desktop SHALL be saved in one action and continue under a fresh lease ID without its live shares or receipts.
+The owner's direct browser session SHALL save a desktop definition (address, user name, domain, size, generated name) as a desktop Worker with a fixed owner, also while unreachable, idempotently under the client's save key. The Hub MUST NOT store any password or credential digest. A live save SHALL commit only together with the transfer of its lease to a fresh lease ID without live shares or receipts.
 
 #### Scenario: Save an unreachable desktop without a connection attempt
 
@@ -40,9 +40,18 @@ The owner's direct browser session SHALL save a desktop definition (address, use
 
 <!-- transition {"id":"rdp-desktops.save-form","from":"rdp.workbench","to":"rdp.saved","actor":"browser","event":"save-desktop","outcome":"credential-free","expect":{"passwordInSave":false,"inspectHasPassword":false},"source":["code:internal/hub/web/static/rdp.js","web:GET /rdp","op:rdp_manage"],"test":"internal/hub/web/page_rdp_test.go::TestRDPScripts","via":["test","browser"],"logs":[],"paths":["internal/hub/web/templates/rdp.html","internal/hub/web/testdata/rdp_test.js"],"noLog":"This verification observes the named response and effect boundary. It makes no claim about unrelated logs."} -->
 
+#### Scenario: Commit a live save only with its transfer
+
+- **WHEN** the owner saves a live desktop while an admitted effect keeps its effect lane busy, then retries with the same save key
+- **THEN** the first request commits no definition and keeps the live desktop, and the retry saves one desktop Worker and transfers the lease
+
+[Source](../../../../../../internal/hub/server/rdp_saved.go) · [TestRDPDesktopLiveSaveIsAllOrNothing](../../../../../../internal/hub/server/rdp_desktop_fix_test.go)
+
+<!-- transition {"id":"rdp-desktops.save-live-atomic","from":"rdp.connected","to":"rdp.connected","actor":"administrator","event":"save-live-desktop","outcome":"not-transferred","expect":{"definitionCommitted":false,"liveDesktopKept":true,"retrySameKey":true},"source":["code:internal/hub/server/rdp_saved.go","op:rdp_manage"],"test":"internal/hub/server/rdp_desktop_fix_test.go::TestRDPDesktopLiveSaveIsAllOrNothing","via":["test"],"logs":[],"paths":["internal/hub/server/rdp_access.go","internal/hub/store/rdp_desktops.go"],"noLog":"This verification observes the named response and effect boundary. It makes no claim about unrelated logs.","stay":"The caller retains the current state and may continue within its granted authority."} -->
+
 ### Requirement: Run a saved desktop under its own lease and lifecycle
 
-A saved desktop's lease SHALL belong to the desktop, not the signing browser, and MUST stay valid only while its definition revision and owner authority generation are unchanged and the owner is an active administrator. Demotion, deactivation or a credential change SHALL advance the generation for good. Pause and delete SHALL commit, cancel the single opening attempt and retire the lease. Nothing SHALL reconnect automatically.
+A saved desktop's lease SHALL belong to the desktop, not the signing browser, and MUST stay valid only while its definition revision and owner authority generation are unchanged and the owner is an active administrator. Demotion, deactivation or a credential change SHALL advance the generation for good. Publication, promotion, pause, delete and trust changes SHALL be ordered by one fence that rechecks slot, revision, authority and pin. Nothing SHALL reconnect automatically.
 
 #### Scenario: Fence the lease on owner demotion with a surviving user role
 
@@ -71,9 +80,18 @@ A saved desktop's lease SHALL belong to the desktop, not the signing browser, an
 
 <!-- transition {"id":"rdp-desktops.saved-restore","from":"rdp.saved","to":"rdp.saved","actor":"hub","event":"restore-database","outcome":"withdrawals-kept","expect":{"revokedGrantRevived":false,"deletedDesktopRevived":false},"source":["code:internal/hub/store/withdrawals.go","migration:hub/0072_rdp_desktop_workers"],"test":"internal/hub/store/rdp_desktop_test.go::TestRDPDesktopGrantRules","via":["test"],"logs":[],"paths":["internal/hub/store/rdp_desktops.go","internal/hub/server/mod_store.go"],"noLog":"This verification observes the named response and effect boundary. It makes no claim about unrelated logs.","stay":"The caller retains the current state and may continue within its granted authority."} -->
 
+#### Scenario: Keep grants ended by a source reassignment through a restore
+
+- **WHEN** a desktop grant's source Worker is reassigned, or its owner's credentials change, and an older database copy holding the grant is restored
+- **THEN** the end of each grant is in the withdrawal list (written with the reassignment, back-filled from the audit at start) and the restored Hub does not revive it
+
+[Source](../../../../../../internal/hub/store/withdrawals.go) · [TestRDPDesktopGrantEndedBySourceReassignmentStaysEnded](../../../../../../internal/hub/store/rdp_desktop_test.go)
+
+<!-- transition {"id":"rdp-desktops.saved-restore-source","from":"rdp.saved","to":"rdp.saved","actor":"hub","event":"restore-database","outcome":"source-ends-kept","expect":{"reassignedGrantRevived":false,"endsJournaled":true},"source":["code:internal/hub/store/withdrawals.go","migration:hub/0072_rdp_desktop_workers"],"test":"internal/hub/store/rdp_desktop_test.go::TestRDPDesktopGrantEndedBySourceReassignmentStaysEnded","via":["test"],"logs":[],"paths":["internal/hub/store/trust.go","internal/hub/store/rdp_desktops.go"],"noLog":"This verification observes the named response and effect boundary. It makes no claim about unrelated logs.","stay":"The caller retains the current state and may continue within its granted authority."} -->
+
 ### Requirement: Grant durable desktop access to one approved Worker
 
-The owner's direct browser session, rechecked in the write transaction, SHALL grant one approved Worker View or Control with separate clipboard read and write choices that default off. Other authorities, session scope, Everyone and desktop sources MUST be refused. Grants SHALL survive reconnects. Admission MUST bind to the exact grant, source generation, owner authority and lease, rechecked at dispatch and release; revocation MUST stop pending work.
+The owner's direct browser session, rechecked in the write transaction, SHALL grant one approved Worker View or Control with separate clipboard read and write choices that default off. Other authorities, session scope, Everyone and desktop sources MUST be refused. Grants SHALL survive reconnects. Admission MUST bind to the exact grant (both for a copy), source generation, owner authority and lease, rechecked at dispatch and release and audited; revocation MUST stop pending work.
 
 #### Scenario: Drive two saved desktops from two Workers at once
 
@@ -113,7 +131,7 @@ The owner's direct browser session, rechecked in the write transaction, SHALL gr
 
 ### Requirement: List a desktop Worker without terminal Worker authority
 
-A saved desktop SHALL be listed to its owner on the Workers page and in workers_list with kind desktop, online false and an additive desktop state (online, offline, sign_in_needed, review_certificate, unreachable). It MUST NOT be a row of the enrolled Worker table, so handshake admission, enrollment, reassignment, policy and access maps, API-key bindings, session grants, usage, retention and updates never see it, and a real Worker beside it keeps its map and retention.
+A saved desktop SHALL be listed to its owner's own browser session on the Workers page and in workers_list with kind desktop, online false and an additive desktop state (online, offline, sign_in_needed, review_certificate, unreachable). It MUST NOT be a row of the enrolled Worker table, so handshake, enrollment, reassignment, policy and access maps, key bindings, session grants, usage, retention, updates and enrolled-Worker pages never see it; a real Worker beside it keeps its map and retention.
 
 #### Scenario: Show a desktop Worker apart from enrolled Workers
 
