@@ -1070,10 +1070,12 @@ func standaloneCodexPreferences(config []byte) (string, bool) {
 					}
 					// Codex writes a table for each tool whose approval the person chose.
 					if tool, perTool := strings.CutPrefix(subtable, "tools."); perTool {
-						if parsed, quoted := codexPreferenceString(tool); quoted {
-							tool = parsed
+						// The tool name is one key segment and is never passed on. A
+						// quoted name may hold the dots an MCP tool name can have.
+						if _, quoted := codexPreferenceString(tool); !quoted && !codexPreferenceBareKey(tool) {
+							return "", false
 						}
-						if !codexPreferenceBareKey(server) || !codexPreferenceBareKey(tool) {
+						if !codexPreferenceBareKey(server) {
 							return "", false
 						}
 						servers[server] = true
