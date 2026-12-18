@@ -25,6 +25,8 @@ Halfway through a week the even budget is 50%. If you have used 57.5%, you are *
 - **Same** means two checks returned the same balance. Actual spending over that interval is unknown. A comparison labelled **Native checks** uses a change between reported balances. Use **Details** for the two times. When a new reading arrives after a quiet period, a reported comparison can fill a missing interval. Measurements take priority.
 - **Refresh** requests an update and reads the stored results again. Expanded averages stay open. Delayed quota checks get follow-up reads without extra provider requests. Finish an edit to let the view update. A successful check can return the same measurement and date.
 
+When several Workers see the same subscription, an automatic check gives the last successful Worker the first 15 seconds after the next check is due. Another eligible Worker can take over after that. A manual refresh keeps the usual minimum interval and provider cooldown. You can still select a specific source in **Accounts → Details → Collector**. Each source builds its own comparisons. After a handoff, an interval can stay blank until that Worker has comparable readings.
+
 Use the pencil beside the account name on either list to save your private display name and order. The verified login stays visible. Positions 1 through 1,000,000 sort numerically with ties resolved by account ID. Blank or 0 goes after the numbered accounts. **Use saved order** clears a temporary column sort. Hover over the short Worker ID or focus it with the keyboard for the full name.
 
 ### Read the same figures through the Hub API
@@ -36,6 +38,8 @@ Use the normal authenticated [Hub API](../api/openapi.json). The same Worker and
 | `GET /api/v1/ops/usage_list?section=overview` | `overview.budget`, `overview.tokens`, and per-group `mean_used_percent` or `latest_known` with coverage and observation dates |
 | `GET /api/v1/ops/usage_list?section=accounts&subscription_only=true` | `worker_id`, `worker_short_id`, `worker_name`, `native_label`, private `alias`, `position` and `window_insights` on each account. Follow `next` with `after` to read more |
 | `POST /api/v1/ops/usage_account_set` | Send `account_id`, `label` and `position` together to set your own display preferences |
+
+With an API key restricted to one Worker, include `worker_id` on both requests. In the CLI, add `--worker-id` followed by the full Worker ID. Restricted readers can still see the authorized pace and comparison data. Private display names, sort positions and bucket settings require the owner's own scope.
 
 Match `window_insights[i]` to `windows[i]`. Use the full account ID, Worker ID and allowance identity when comparing responses. A short ID, a label or the array index alone can change between requests.
 

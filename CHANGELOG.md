@@ -4,6 +4,7 @@
 
 - [Usage](docs/guides/usage.md#read-your-budget-at-a-glance) now distinguishes an older Claude balance returned again from a limit omitted by the latest check. **If unchanged** shows a conditional pace and forecast while preserving the original measurement time.
 - The [Hub API](docs/guides/usage.md#read-the-same-figures-through-the-hub-api) keeps native check times and previous-hour comparisons separate from measured use. Identical replies never imply zero spend.
+- Automatic checks favor the last successful Worker for 15 seconds after the next due time. This keeps more comparisons available when several Workers see one subscription. A Codex inventory refresh also preserves independent Claude checks on the same host.
 - Only the Hub image changes. The Linux Worker remains at v0.35.22.
 
 ## v0.35.22

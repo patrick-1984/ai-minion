@@ -112,9 +112,20 @@ func (s *Store) SaveUsage(ctx context.Context, workerID, expectedOwner string, r
 			}
 		}
 		for _, h := range report.Inventory {
-			if h.Name == "codex" && (h.AccountStatus == "configured" || h.AccountStatus == "signed_out") {
-				if _, err := tx.ExecContext(ctx, `UPDATE usage_accounts SET can_poll=0 WHERE worker_id=? AND can_poll=1`, workerID); err != nil {
+			if h.AccountStatus != "configured" && h.AccountStatus != "signed_out" {
+				continue
+			}
+			switch h.Name {
+			case "codex":
+				if _, err := tx.ExecContext(ctx, `UPDATE usage_accounts SET can_poll=0
+					WHERE worker_id=? AND can_poll=1 AND json_extract(body,'$.provider')='OpenAI'`, workerID); err != nil {
 					return err
+				}
+			case "claude":
+				if h.Status == "installed" && report.Complete {
+					if err := revokeMissingClaudePollers(ctx, tx, workerID, report.Accounts); err != nil {
+						return err
+					}
 				}
 			}
 		}
@@ -125,6 +136,31 @@ func (s *Store) SaveUsage(ctx context.Context, workerID, expectedOwner string, r
 		}
 		return nil
 	})
+}
+
+// Reconcile Claude only after its own conclusive inventory and a full session
+// listing. A separately attested profile or matching live pane keeps its
+// eligibility even when the ambient profile is signed out.
+func revokeMissingClaudePollers(ctx context.Context, tx *sql.Tx, workerID string, accounts []ops.UsageAccount) error {
+	attested := make([]string, 0, len(accounts))
+	for _, a := range accounts {
+		if ops.UsageProvider(a.Provider) == "Anthropic" && a.AuthMode == "subscription" && !a.CustomEndpoint && a.EndpointOrigin == "" &&
+			(a.Source == "claude-account" || a.Source == "claude-usage") {
+			attested = append(attested, a.ID)
+		}
+	}
+	ids, err := json.Marshal(attested)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE usage_accounts AS a SET can_poll=0
+		WHERE a.worker_id=? AND a.can_poll=1 AND json_extract(a.body,'$.provider')='Anthropic'
+		  AND a.account_id NOT IN (SELECT value FROM json_each(?))
+		  AND NOT EXISTS (SELECT 1 FROM usage_sessions s WHERE s.worker_id=a.worker_id AND s.ended_at IS NULL
+		    AND json_extract(s.body,'$.account_id')=a.account_id AND json_extract(s.body,'$.harness')='claude'
+		    AND json_extract(s.body,'$.provider')='Anthropic' AND json_extract(s.body,'$.auth_mode')='subscription'
+		    AND coalesce(json_extract(s.body,'$.custom_endpoint'),0)=0)`, workerID, string(ids))
+	return err
 }
 
 // saveUsageSession never reopens (or rewrites) an ended row unless the report

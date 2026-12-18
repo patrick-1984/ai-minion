@@ -1350,6 +1350,7 @@ internal/hub/store/usage_native_checks.go	runtime	hub-usage
 internal/hub/store/usage_native_checks_test.go	test	hub-usage
 internal/hub/store/usage_nominations.go	runtime	hub-usage-readback
 internal/hub/store/usage_nominations_test.go	test	hub-usage-readback
+internal/hub/store/usage_poll_order_test.go	test	hub-usage
 internal/hub/store/usage_read.go	runtime	hub-usage
 internal/hub/store/usage_readback_gate_test.go	test	hub-usage-readback
 internal/hub/store/usage_readback_r2_test.go	test	hub-usage-readback

@@ -185,6 +185,12 @@ func (s *Store) ClaimUsagePoll(ctx context.Context, workerID, owner string, now 
 	return s.ClaimUsagePollFor(ctx, workerID, owner, now, false)
 }
 
+// After a successful automatic check, let that reader take the next
+// lease first. Several Workers can report the same subscription, but each
+// reader has its own history. This allows three ordinary five-second loops
+// before failover. Refresh enters the waiting state and bypasses this hold.
+const automaticReaderGrace = 15 * time.Second
+
 // ClaimUsagePollFor only admits a Claude account on a compatible connection.
 // Its fallback paths never ask an older Worker to probe an unknown profile.
 func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, now time.Time, claude bool) (lease UsageLease, err error) {
@@ -196,6 +202,8 @@ func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, n
 		 JOIN usage_accounts a ON a.account_id=c.account_id AND a.worker_id=?1 JOIN workers w ON w.id=a.worker_id
 		 WHERE w.owner_id=?2 AND w.approval='approved' AND a.can_poll=1 AND c.preferred_session=''
 		   AND (c.preferred_worker IS NULL OR c.preferred_worker=w.id) AND c.lease_until<=?3
+		   AND (c.status<>'ready' OR c.preferred_worker IS NOT NULL OR c.active_worker IS NULL
+		       OR c.active_worker=w.id OR c.next_due<=?7)
 		   AND (c.next_due<=?3 OR (c.status='account_changed' AND c.active_worker=w.id AND c.lease_id=''
 		       AND json_extract(a.body,'$.provider')='Anthropic' AND c.last_probe>0 AND c.last_probe<=?5
 		       AND json_extract(a.body,'$.ultra_retry_at')>c.last_probe
@@ -208,7 +216,8 @@ func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, n
 		         AND (c.next_due<=?3 OR (json_extract(active.body,'$.provider')='Anthropic' AND coalesce(json_extract(active.body,'$.custom_endpoint'),0)=0)))))
 		   AND json_extract(a.body,'$.auth_mode')='subscription'
 		   ORDER BY c.requested DESC,c.next_due,c.account_id LIMIT 1`, workerID, owner, now.UnixMilli(), claude,
-			now.Add(-5*time.Minute).UnixMilli(), now.Add(-ops.UsageMeterMaxAge).UnixMilli()).Scan(&account, &provider)
+			now.Add(-5*time.Minute).UnixMilli(), now.Add(-ops.UsageMeterMaxAge).UnixMilli(),
+			now.Add(-automaticReaderGrace).UnixMilli()).Scan(&account, &provider)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}

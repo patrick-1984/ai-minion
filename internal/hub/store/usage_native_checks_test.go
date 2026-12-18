@@ -218,3 +218,92 @@ func TestUsageNativeChecksRejectInvalidReceipts(t *testing.T) {
 		})
 	}
 }
+
+func TestUsageCodexInventoryPreservesClaudeChecks(t *testing.T) {
+	s := openTest(t)
+	now, claude, session := nativeCheckAccountFixture()
+	w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-inventory-observer", 1), OwnerID: "usage-inventory-observer", Online: true}
+	seedNativeCheckAccount(t, s, w, now, claude, session)
+	checkedAt := now.Add(25 * time.Minute)
+	lease := claimNativeCheck(t, s, w, claude.ID, checkedAt)
+	claude.ObservedAt = checkedAt.UnixMilli()
+	if err := s.CompleteUsagePoll(t.Context(), lease, &claude, "ready", 0, checkedAt); err != nil {
+		t.Fatal(err)
+	}
+	const week = 7 * 24 * time.Hour
+	assertClaudeCheck := func(at time.Time, preserved bool) {
+		t.Helper()
+		row, _, insight := readInsightWindow(t, s, w, at, claude.ID, week)
+		if row.Collector == nil || row.Collector.CanStart != preserved || (insight.NativeCheck != nil) != preserved ||
+			preserved && insight.NativeCheck.CheckedAt != checkedAt.UnixMilli() || insight.MeasuredAt != now.UnixMilli() {
+			t.Fatalf("Claude evidence at %s, expected preserved=%t: %+v / %+v", at, preserved, row.Collector, insight)
+		}
+	}
+	assertClaudeCheck(checkedAt, true)
+
+	codex := ops.UsageAccount{ID: ops.UsageID("fixture codex current"), Provider: "OpenAI", AuthMode: "subscription", Source: "codex-account"}
+	oldCodex := codex
+	oldCodex.ID = ops.UsageID("fixture codex missing")
+	seededAt := checkedAt.Add(time.Second)
+	saveInsightReport(t, s, w, seededAt, []ops.UsageSession{session}, codex, oldCodex)
+	identity := claude
+	identity.Windows, identity.Source, identity.TimeSource = nil, "claude-account", ""
+	codexConfigured := ops.UsageHarness{Name: "codex", Status: "installed", AuthMode: "subscription", AccountStatus: "configured", Providers: []string{"OpenAI"}}
+	codexSignedOut := ops.UsageHarness{Name: "codex", Status: "installed", AuthMode: "unknown", AccountStatus: "signed_out", Providers: []string{"OpenAI"}}
+	claudeConfigured := ops.UsageHarness{Name: "claude", Status: "installed", AuthMode: "subscription", AccountStatus: "configured", Providers: []string{"Anthropic"}}
+	claudeSignedOut := ops.UsageHarness{Name: "claude", Status: "installed", AuthMode: "unknown", AccountStatus: "signed_out", Providers: []string{"Anthropic"}}
+
+	refresh := func(at time.Time, complete bool, inventory []ops.UsageHarness, sessions []ops.UsageSession, accounts ...ops.UsageAccount) {
+		t.Helper()
+		stamp := at.UnixMilli()
+		for i := range sessions {
+			sessions[i].ObservedAt = stamp
+		}
+		for i := range accounts {
+			accounts[i].ObservedAt = stamp
+		}
+		report := ops.UsageReport{Version: ops.UsageVersion, Complete: complete, ObservedAt: stamp,
+			Inventory: inventory, InventoryAt: &stamp, Sessions: sessions, Accounts: accounts}
+		if err := s.SaveUsage(t.Context(), w.ID, w.OwnerID, report, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	assertCodex := func(at time.Time, currentReady bool) {
+		t.Helper()
+		result, err := s.ReadUsage(t.Context(), []ops.WorkerInfo{w}, w.OwnerID, ops.UsageListArgs{Section: "accounts"}, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		seen := 0
+		for _, row := range result.Accounts {
+			if row.ID == codex.ID || row.ID == oldCodex.ID {
+				seen++
+				if row.Collector == nil || row.Collector.CanStart != (row.ID == codex.ID && currentReady) {
+					t.Fatalf("Codex inventory did not reconcile poll eligibility: %+v", row)
+				}
+			}
+		}
+		if seen != 2 {
+			t.Fatalf("lost Codex account metadata: %d rows", seen)
+		}
+	}
+	configured := checkedAt.Add(time.Minute)
+	refresh(configured, true, []ops.UsageHarness{claudeConfigured, codexConfigured}, []ops.UsageSession{session}, identity, codex)
+	assertClaudeCheck(configured, true)
+	assertCodex(configured, true)
+	logout := configured.Add(time.Minute)
+	refresh(logout, true, []ops.UsageHarness{codexSignedOut}, []ops.UsageSession{session})
+	assertClaudeCheck(logout, true)
+	assertCodex(logout, false)
+	partial := logout.Add(time.Minute)
+	refresh(partial, false, []ops.UsageHarness{claudeSignedOut}, nil)
+	assertClaudeCheck(partial, true)
+	ambientLogout := partial.Add(time.Minute)
+	refresh(ambientLogout, true, []ops.UsageHarness{claudeSignedOut}, []ops.UsageSession{session})
+	assertClaudeCheck(ambientLogout, true)
+	unrelated := session
+	unrelated.ID, unrelated.AccountID, unrelated.Name = ops.UsageID("other Claude pane"), ops.UsageID("other Claude subscription"), "other"
+	claudeLogout := ambientLogout.Add(time.Minute)
+	refresh(claudeLogout, true, []ops.UsageHarness{claudeSignedOut}, []ops.UsageSession{unrelated})
+	assertClaudeCheck(claudeLogout, false)
+}
