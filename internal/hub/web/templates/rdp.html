@@ -40,6 +40,8 @@
           <button type="button" class="btn btn-secondary" id="rdp-refresh">{{template "icon" "i-refresh"}} Refresh view</button>
           <button type="button" class="btn btn-secondary" id="rdp-clipboard-open">{{template "icon" "i-copy"}} Clipboard</button>
           <button type="button" class="btn btn-secondary" id="rdp-share-open">{{template "icon" "i-users"}} Share</button>
+          <button type="button" class="btn btn-secondary" id="rdp-access-open" hidden>{{template "icon" "i-users"}} Access</button>
+          <button type="button" class="btn btn-secondary" id="rdp-save-live" hidden>{{template "icon" "i-plus"}} Save as Worker</button>
           <button type="button" class="btn btn-secondary" id="rdp-disconnect">{{template "icon" "i-logout"}} Disconnect</button>
         </div>
       </div>
@@ -88,12 +90,22 @@
             </div>
           </details>
           <p class="muted rdp-field-hint">The Hub checks the server certificate before sending your password.</p>
-          <button type="submit" class="btn" id="rdp-connect-submit" disabled>{{template "icon" "i-login"}} <span>Connect</span></button>
+          <div class="rdp-buttons">
+            <button type="submit" class="btn" id="rdp-connect-submit" disabled>{{template "icon" "i-login"}} <span>Connect</span></button>
+            <button type="button" class="btn btn-secondary" id="rdp-save-worker" disabled>{{template "icon" "i-plus"}} <span>Save as Worker</span></button>
+          </div>
+          <p class="muted rdp-field-hint" id="rdp-save-hint">Save as Worker keeps this desktop in your Workers list with its address and user name, never the password. It also works while the desktop is offline; sign in again after a Hub restart.</p>
         </fieldset>
         <p id="rdp-connect-result" class="rdp-result" role="status" hidden></p>
       </form>
     </section>
   </div>
+  <section class="rdp-saved card" id="rdp-saved" aria-labelledby="rdp-saved-title" hidden>
+    <header class="rdp-panel-head"><h2 id="rdp-saved-title">Desktop workers</h2></header>
+    <p class="muted">Saved desktops are Workers that the Hub keeps for you. Give a Worker access and the agents on it use the desktop with rdp_list.</p>
+    <ul class="rdp-item-list rdp-saved-list" id="rdp-saved-list"></ul>
+    <p class="rdp-result" id="rdp-saved-result" role="status" hidden></p>
+  </section>
   <noscript><p class="notice notice-info">RDP Desktops requires JavaScript.</p></noscript>
   <dialog class="rdp-expanded" id="rdp-expanded" aria-label="Expanded desktop viewer"></dialog>
 
@@ -169,6 +181,46 @@
       </fieldset>
     </form>
     <p class="rdp-result" id="rdp-share-result" role="status" hidden></p>
+    <div class="rdp-dialog-actions"><button type="button" class="btn btn-secondary" data-rdp-close>Close</button></div>
+  </dialog>
+
+  <dialog class="rdp-dialog" id="rdp-signin-dialog" aria-labelledby="rdp-signin-title">
+    <header class="rdp-dialog-head"><span class="rdp-dialog-icon">{{template "icon" "i-login"}}</span><h2 id="rdp-signin-title">Sign in to the desktop</h2></header>
+    <p id="rdp-signin-target"></p>
+    <form class="rdp-form" id="rdp-signin-form" method="post" autocomplete="off">
+      <fieldset id="rdp-signin-fields">
+        <label for="rdp-signin-password">Password</label>
+        <input id="rdp-signin-password" type="password" autocomplete="off" maxlength="4096" required>
+        <p class="muted rdp-field-hint">The Hub uses the password once to sign in and keeps the desktop signed in until it restarts or you disconnect it.</p>
+        <button type="submit" class="btn" id="rdp-signin-submit">{{template "icon" "i-login"}} <span>Sign in</span></button>
+      </fieldset>
+    </form>
+    <p class="rdp-result" id="rdp-signin-result" role="status" hidden></p>
+    <div class="rdp-dialog-actions"><button type="button" class="btn btn-secondary" data-rdp-close>Close</button></div>
+  </dialog>
+
+  <dialog class="rdp-dialog" id="rdp-access-dialog" aria-labelledby="rdp-access-title">
+    <header class="rdp-dialog-head"><span class="rdp-dialog-icon">{{template "icon" "i-users"}}</span><h2 id="rdp-access-title">Desktop worker access</h2></header>
+    <p id="rdp-access-target"></p>
+    <p class="muted">Access covers the programs on that Worker that may use its desktop tools. It stays when the desktop reconnects and ends when you revoke it. Clipboard access is off unless you choose it.</p>
+    <ul class="rdp-item-list" id="rdp-grants"></ul>
+    <form class="rdp-form" id="rdp-access-form" method="post">
+      <fieldset id="rdp-access-fields" disabled>
+        <label for="rdp-access-worker">Worker</label>
+        <select id="rdp-access-worker" required></select>
+        <label for="rdp-access-level">Access</label>
+        <select id="rdp-access-level">
+          <option value="view">View</option>
+          <option value="view-read">View and read clipboard</option>
+          <option value="control">View and control</option>
+          <option value="control-read">View, control and read clipboard</option>
+          <option value="control-write">View, control and write clipboard</option>
+          <option value="control-read-write">View, control and use clipboard</option>
+        </select>
+        <button type="submit" class="btn" id="rdp-access-submit">Grant access</button>
+      </fieldset>
+    </form>
+    <p class="rdp-result" id="rdp-access-result" role="status" hidden></p>
     <div class="rdp-dialog-actions"><button type="button" class="btn btn-secondary" data-rdp-close>Close</button></div>
   </dialog>
 

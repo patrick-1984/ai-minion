@@ -230,6 +230,9 @@ func loadWorkerNames(r *http.Request, c OpCaller) (ops.WorkersListResult, map[st
 	if err := c.CallOp(r, ops.OpWorkersList, ops.WorkersListArgs{}, &workers); err != nil {
 		return ops.WorkersListResult{}, names, false
 	}
+	// A saved RDP desktop (desktop Worker) is never an API-key resource or
+	// binding: the Hub refuses it, so the form does not offer it.
+	workers.Workers = slices.DeleteFunc(workers.Workers, func(w ops.WorkerInfo) bool { return w.Desktop != nil })
 	for _, w := range workers.Workers {
 		names[w.ID] = w.Name
 	}
