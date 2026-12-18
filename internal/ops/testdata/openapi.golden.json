@@ -6800,10 +6800,22 @@
           "binding": {
             "type": "string"
           },
+          "clear_status": {
+            "type": "string"
+          },
           "harness": {
             "type": "string"
           },
+          "keep_small": {
+            "type": "boolean"
+          },
           "last_check": {
+            "type": "integer"
+          },
+          "last_clear": {
+            "type": "integer"
+          },
+          "last_clear_check": {
             "type": "integer"
           },
           "last_evidence": {
@@ -6825,6 +6837,9 @@
             "type": "string"
           },
           "next_check": {
+            "type": "integer"
+          },
+          "next_clear": {
             "type": "integer"
           },
           "next_update": {
@@ -6879,6 +6894,9 @@
             "type": "string"
           },
           "enabled": {
+            "type": "boolean"
+          },
+          "keep_small": {
             "type": "boolean"
           },
           "private_prompt": {

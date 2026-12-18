@@ -125,7 +125,7 @@ For longer-term trend charts, see [Subscription usage metrics](observability.md#
 
 ## Monitor a subscription from a session
 
-Open **Usage → Subscription monitors**. Find the session by name, Worker, harness or login. Choose **Manage**. To have the Worker maintain the harness too, select **Keep harness updated**. These two choices leave console sharing, bucket assignment and the preferred source unchanged. **Stop managing** ends scheduled checks and maintenance. Open **Details** for times, versions and routine activity. A busy session waits automatically. Only issues needing attention appear beside the session.
+Open **Usage → Subscription monitors**. Find the session by name, Worker, harness or login. Choose **Manage**. A managed Claude Code session also [keeps its context small](#keep-the-context-of-a-managed-session-small) by default. To have the Worker maintain the harness too, select **Keep harness updated**. These two choices leave console sharing, bucket assignment and the preferred source unchanged. **Stop managing** ends scheduled checks and maintenance. Open **Details** for times, versions and routine activity. A busy session waits automatically. Only issues needing attention appear beside the session.
 
 The Hub checks a marked session about every five minutes. It shows a private **Subscription sign-in required** warning when the selected profile reports a logout or Claude Code reports an authentication failure. Open the session on the Worker and sign back in to the same account. If a Claude request failed authentication, complete a normal turn to confirm recovery. A timeout, an offline Worker or a missing percentage cannot establish a logout. The Usage page refreshes monitor notices while open.
 
@@ -165,6 +165,21 @@ If a stopped selection never had a verified account, compare the live harness an
 **Limits unavailable** can follow a temporary service interruption, including one where chat works again. The Hub retries an active native Claude reader in about five minutes. It respects provider cooldowns and keeps earlier measurement times intact. **Refresh** in Subscriptions or Accounts also asks the Worker for fresh profile information. Repeated clicks cannot force an early provider request. Open Subscriptions and Accounts pages read the stored results every minute. They wait while you edit a selection or view details. This read does not contact the provider. A native quota reading does not depend on monitoring or console sharing.
 
 **Ultra recovery** applies if an older Worker rejected the Max 20x plan title. When the upgraded Linux Worker reports a verified active Ultra profile, the Hub can request one early recovery check. The check waits at least five minutes from the previous attempt. A provider cooldown or a selected passive source still applies. No sign-out, console sharing or model turn is needed for this read.
+
+## Keep the context of a managed session small
+
+**Keep context small** is on for every managed Claude Code session, including selections made before this feature. About every 12 hours the Worker types Claude Code's own `/clear` command into the session, so its conversation starts again with an empty context. Switch it off in **Details → Conversation context**. The setting changes nothing else: console sharing, automatic updates and the Haiku fallback stay as you set them.
+
+The Worker clears only when it can prove every condition at that moment, and otherwise does nothing and reports why:
+
+- the session is the managed one, with the same tmux pane, foreground Claude Code process and profile that you selected;
+- the session allows ordinary input: an unshared, private or preview-only session is never typed into, and Details shows that its context cannot be cleared automatically;
+- no client is attached, the editor is empty (no draft) and no question, permission dialog, turn, subagent, background task or scheduled wakeup is pending;
+- the Claude Code status line and hooks reported the conversation within the last hour, and nothing happened in it for at least 10 minutes.
+
+A conversation that has had no turn since it started is left alone. After typing `/clear` the Worker waits for Claude Code to report the start of a new conversation in the same process. Only then does Details show **Context cleared** with the time. If the new conversation is not reported, the result is **Paused: the last clear could not be confirmed** and nothing more is typed. Check the session, then switch **Keep context small** off and on again to resume. A busy or recently active session is tried again about every 10 minutes.
+
+Clearing needs a Linux Worker with tmux 3.1 or later that announces the capability. For an older Worker, Windows, Android or a Codex session, Details says that the context cannot be cleared automatically and the Hub sends nothing. Each attempt and its outcome are recorded in the Hub audit log as `usage_monitor.context_clear`, without any session content.
 
 ## Automatically update a monitored harness
 

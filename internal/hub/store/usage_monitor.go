@@ -37,6 +37,7 @@ const monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,
 	 ELSE 'ended' END FROM usage_sessions t WHERE t.id=m.session_id AND t.worker_id=m.worker_id),'ended'),
 	m.login_required,m.last_check,m.last_evidence,m.last_prompt,m.next_check,m.owner_id,m.attempt_id,
 	m.private_prompt,m.auto_update,m.update_status,m.running_version,m.available_version,m.last_update_check,m.next_update,
+	m.keep_small,m.clear_status,m.last_clear,m.last_clear_check,m.next_clear,
 	coalesce((SELECT json_extract(a.body,'$.native_label') FROM usage_accounts a
 		WHERE a.worker_id=m.worker_id AND a.account_id=m.account_id
 		AND json_extract(a.body,'$.provider')=m.provider AND json_extract(a.body,'$.auth_mode')='subscription'),'')`
@@ -49,7 +50,8 @@ func scanMonitor(row interface{ Scan(...any) error }) (MonitorJob, error) {
 	err := row.Scan(&m.WorkerID, &m.SessionID, &m.Name, &m.AccountID, &m.Provider, &m.Harness,
 		&m.AuthMode, &m.Binding, &m.Revision, &m.Status, &m.LoginRequired, &m.LastCheck,
 		&m.LastEvidence, &m.LastPrompt, &m.NextCheck, &m.OwnerID, &m.AttemptID,
-		&m.PrivatePrompt, &m.AutoUpdate, &m.UpdateStatus, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NextUpdate, &m.NativeLabel)
+		&m.PrivatePrompt, &m.AutoUpdate, &m.UpdateStatus, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NextUpdate,
+		&m.KeepSmall, &m.ClearStatus, &m.LastClear, &m.LastClearCheck, &m.NextClear, &m.NativeLabel)
 	return m, err
 }
 
@@ -84,6 +86,15 @@ func (s *Store) SetUsageMonitor(ctx context.Context, owner string, args ops.Usag
 				return ErrNotFound
 			}
 			if err := setMonitorMaintenance(ctx, tx, old, args, now); err != nil {
+				return err
+			}
+			return auditUsageMonitor(tx, audit)
+		}
+		if args.KeepSmall != nil {
+			if !exists {
+				return ErrNotFound
+			}
+			if err := setMonitorKeepSmall(ctx, tx, old, args, now); err != nil {
 				return err
 			}
 			return auditUsageMonitor(tx, audit)
@@ -147,9 +158,10 @@ func (s *Store) SetUsageMonitor(ctx context.Context, owner string, args ops.Usag
 			status = "reselect"
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO usage_monitors
-			(session_id,owner_id,worker_id,name,account_id,provider,harness,auth_mode,binding,revision,status,next_check,private_prompt)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, args.SessionID, owner, args.WorkerID, row.Name,
-			row.AccountID, row.Provider, row.Harness, row.AuthMode, row.MonitorBinding, NewID(), status, now.UnixMilli(), args.PrivatePrompt)
+			(session_id,owner_id,worker_id,name,account_id,provider,harness,auth_mode,binding,revision,status,next_check,private_prompt,next_clear)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args.SessionID, owner, args.WorkerID, row.Name,
+			row.AccountID, row.Provider, row.Harness, row.AuthMode, row.MonitorBinding, NewID(), status, now.UnixMilli(), args.PrivatePrompt,
+			now.Add(ops.UsageContextClearInterval).UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -207,10 +219,12 @@ func resumeUsageMonitor(ctx context.Context, tx *sql.Tx, old MonitorJob, row ops
 	}
 	return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET
 		binding=?,account_id=?,provider=?,auth_mode=?,private_prompt=?,revision=?,status='pending',next_check=?,last_check=0,
-		update_status='off',last_update_check=0,running_version='',available_version='',next_update=0
+		update_status='off',last_update_check=0,running_version='',available_version='',next_update=0,
+		next_clear=CASE WHEN keep_small=1 AND clear_status<>'uncertain' THEN ? ELSE 0 END
 		WHERE owner_id=? AND worker_id=? AND session_id=? AND revision=?
-		AND attempt_id='' AND update_attempt='' AND auto_update=0 AND next_check=0`,
-		row.MonitorBinding, row.AccountID, row.Provider, row.AuthMode, privatePrompt, NewID(), now.UnixMilli(), old.OwnerID, old.WorkerID, old.SessionID, old.Revision))
+		AND attempt_id='' AND update_attempt='' AND clear_attempt='' AND auto_update=0 AND next_check=0`,
+		row.MonitorBinding, row.AccountID, row.Provider, row.AuthMode, privatePrompt, NewID(), now.UnixMilli(),
+		now.Add(ops.UsageContextClearInterval).UnixMilli(), old.OwnerID, old.WorkerID, old.SessionID, old.Revision))
 }
 
 func confirmMonitorUpdate(result sql.Result, err error) error {
@@ -381,7 +395,7 @@ func (s *Store) ClaimUsageMonitor(ctx context.Context, now time.Time) (job Monit
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
 		var e error
 		job, e = scanMonitor(tx.QueryRowContext(ctx, `SELECT `+monitorColumns+` FROM usage_monitors m
-			WHERE m.next_check>0 AND m.next_check<=? AND m.attempt_until<=? AND m.update_attempt=''
+			WHERE m.next_check>0 AND m.next_check<=? AND m.attempt_until<=? AND m.update_attempt='' AND m.clear_attempt=''
 			ORDER BY m.next_check,m.session_id LIMIT 1`, now.UnixMilli(), now.UnixMilli()))
 		if errors.Is(e, sql.ErrNoRows) {
 			return nil

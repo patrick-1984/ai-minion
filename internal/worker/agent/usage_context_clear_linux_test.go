@@ -1,0 +1,333 @@
+//go:build linux && !android
+
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/policymap"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/testutil/tmuxtest"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/tmux"
+)
+
+type usageContextClearTestHost struct {
+	*tmux.Host
+	afterClear func()
+}
+
+func (h *usageContextClearTestHost) ClearUsageMonitor(ctx context.Context, p term.PaneRef, sid string, cursor ops.Cursor, row string) error {
+	err := h.Host.ClearUsageMonitor(ctx, p, sid, cursor, row)
+	if err == nil && h.afterClear != nil {
+		h.afterClear()
+	}
+	return err
+}
+
+func contextClearTestCall(t *testing.T, ex *Executor, owner string, a ops.UsageContextClearArgs) ops.UsageContextClearResult {
+	t.Helper()
+	stream := contextClearTestStream(t, ex, owner, a)
+	if got := stream.types(t); !slices.Equal(got, []string{proto.TypeOpResult}) {
+		t.Fatalf("context clear did not return a result: %v", stream.errorFrame(t).Code)
+	}
+	var frame OpResultFrame
+	if json.Unmarshal(stream.frame(0), &frame) != nil {
+		t.Fatal("invalid context clear result frame")
+	}
+	var result ops.UsageContextClearResult
+	if json.Unmarshal(frame.Result, &result) != nil || result.Validate() != nil {
+		t.Fatal("invalid context clear result")
+	}
+	return result
+}
+
+func contextClearTestStream(t *testing.T, ex *Executor, owner string, a ops.UsageContextClearArgs) *fakeOpStream {
+	t.Helper()
+	server, err := NewOpServer(OpServerConfig{Executor: ex, Policy: ex.policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := policymap.Map{Serial: 1, WorkerID: a.Target.WorkerID, IssuedAt: time.Now().UnixMilli(),
+		Users: []policymap.User{{UserID: owner, Name: "fixture-owner", Actions: []ops.Action{ops.ActionOperate}}}}
+	link := linkFrom(mapLink(t, access))
+	link.Welcome = HubWelcome{WorkerID: a.Target.WorkerID, OwnerID: owner}
+	stream := newFakeOpStream(t, map[string]any{"type": proto.TypeOpRequest, "op": ops.OpUsageContextClear,
+		"origin": proto.Origin{Kind: proto.OriginUser, UserID: owner}, "actions": []ops.Action{ops.ActionOperate}, "args": a})
+	server.ServeStream(withLink(t.Context(), link), stream)
+	return stream
+}
+
+func TestUsageContextClearConstants(t *testing.T) {
+	if ops.UsageContextClearInterval != 12*time.Hour || ops.UsageContextClearIdle != 10*time.Minute ||
+		usageContextClearIdle != ops.UsageContextClearIdle || usageContextClearCommand != "/clear" {
+		t.Fatal("context clear schedule or command changed")
+	}
+	if usageContextClearIdle >= store.UsageMonitorStateAge {
+		t.Fatal("the idle minimum leaves no window inside the lifecycle evidence")
+	}
+}
+
+func TestUsageContextClearWireRefusesIndirectCallers(t *testing.T) {
+	o := newLegacyOriginEnv(t, "owner-workers")
+	o.ex.Handle(ops.OpUsageContextClear, func(context.Context, Request) (any, error) {
+		t.Fatal("an indirect context clear stream reached the operation handler")
+		return nil, nil
+	})
+	approved := &Link{Welcome: HubWelcome{WorkerID: selfWorker, OwnerID: ownerA}}
+	for _, tc := range []struct {
+		name   string
+		origin proto.Origin
+		link   *Link
+		proof  any
+	}{
+		{name: "owner without a live enrollment", origin: proto.Origin{Kind: proto.OriginUser, UserID: ownerA}},
+		{name: "another user", origin: proto.Origin{Kind: proto.OriginUser, UserID: ownerB}, link: approved},
+		{name: "act as owner", origin: proto.Origin{Kind: proto.OriginUser, UserID: ownerA, ActorID: ownerB}, link: approved},
+		{name: "owner API key", origin: proto.Origin{Kind: proto.OriginAPIKey, UserID: ownerA, KeyID: "test-key"}, link: approved},
+		{name: "source Worker", origin: *workerOrigin(peerWorker, "peer-fingerprint", ownerA), link: approved},
+		{name: "pending Worker", origin: proto.Origin{Kind: proto.OriginUser, UserID: ownerA}, link: &Link{Welcome: HubWelcome{WorkerID: selfWorker, OwnerID: ownerA, Pending: true}}},
+		{name: "caller proof", origin: proto.Origin{Kind: proto.OriginUser, UserID: ownerA}, link: approved, proof: map[string]any{"op": ops.OpUsageContextClear}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			frame := map[string]any{"type": proto.TypeOpRequest, "op": ops.OpUsageContextClear, "origin": tc.origin,
+				"actions": []ops.Action{ops.ActionOperate}, "args": map[string]any{}}
+			if tc.proof != nil {
+				frame["caller"] = tc.proof
+			}
+			stream := newFakeOpStream(t, frame)
+			o.srv.ServeStream(withLink(t.Context(), tc.link), stream)
+			if got := stream.errorFrame(t).Code; got != proto.CodeForbidden {
+				t.Fatalf("indirect context clear result = %s", got)
+			}
+		})
+	}
+}
+
+// TestUsageContextClearClaudeTmux drives the real tmux host and a synthetic
+// native Claude console. Lifecycle evidence is written as the hooks would
+// write it and then aged in the Worker store, so the idle minimum is the
+// production constant.
+func TestUsageContextClearClaudeTmux(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	fixture := maintenanceFixtureVersion(binary, maintenanceClaudeOld)
+	const thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+	for _, tc := range []struct {
+		name, wanted string
+		cleared      bool
+	}{
+		{"cleared", "cleared", true},
+		{"recent", "recent", false},
+		{"draft", "busy", false},
+		{"running_turn", "busy", false},
+		{"pending_schedule", "busy", false},
+		{"fresh", "fresh", false},
+		{"not_shared", "not_shared", false},
+		{"preview_only", "", false},
+		{"attached", "busy", false},
+		{"other_session", "changed", false},
+		{"other_binding", "changed", false},
+		{"unconfirmed", "uncertain", true},
+		{"wrong_process_start", "uncertain", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var host *usageContextClearTestHost
+			ex, srv := realExecutorWith(t, func(_ *tmuxtest.Server, h term.SessionHost) term.SessionHost {
+				host = &usageContextClearTestHost{Host: h.(*tmux.Host)}
+				return host
+			})
+			workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+			ex.registerUsageContextClear()
+			if !slices.Contains(ex.Features(), proto.FeatureUsageContextClearV1) {
+				t.Fatal("a Linux tmux Worker with guarded input does not announce context clearing")
+			}
+			start := func(name string) (string, string) {
+				home := privateMonitorFixtureDir(t)
+				profile := filepath.Join(home, ".claude")
+				installed := filepath.Join(home, ".local", "share", "claude", "versions", maintenanceClaudeOld)
+				launcher := filepath.Join(home, ".local", "bin", "claude")
+				maintenanceTestWrite(t, filepath.Join(profile, "settings.json"), []byte(`{"statusLine":{"command":"minion _claude-export"}}`), 0o600)
+				maintenanceTestWrite(t, filepath.Join(profile, ".credentials.json"), []byte("{}"), 0o600)
+				maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+				if tc.name == "draft" && name == "context" {
+					maintenanceTestWrite(t, filepath.Join(home, "draft.fixture"), []byte("unsent fixture draft"), 0o600)
+				}
+				maintenanceTestWrite(t, installed, fixture, 0o700)
+				if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(installed, launcher); err != nil {
+					t.Fatal(err)
+				}
+				pane := srv.NewSession(name, "env", "-i", "HOME="+home, "PATH=/usr/bin:/bin", "TERM=xterm-256color",
+					"/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "context-fixture", launcher)
+				srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
+				return home, pane
+			}
+			home, pane := start("context")
+			m, current := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "context")
+			a := ops.UsageContextClearArgs(m)
+			var otherHome string
+			if strings.HasPrefix(tc.name, "other_") {
+				otherHome, _ = start("other")
+			}
+
+			record := func(p monitorSession, conversation string, kinds ...string) {
+				t.Helper()
+				for _, kind := range kinds {
+					event := store.HarnessEvent{Harness: "claude", Session: p.session.Name, Pane: p.pane.ID, Created: p.session.Created.Unix(),
+						ProcessPID: p.process.pid, ProcessBirth: p.process.birth, NativeID: ops.UsageID("claude-state-session", grant, conversation),
+						At: time.Now(), Kind: kind}
+					switch kind {
+					case "turn_succeeded":
+						event.Registry, event.SchedulesKnown = map[string]string{}, true
+						event.PendingSchedules = tc.name == "pending_schedule"
+					case "turn_start":
+						event.Entity = ops.UsageID("fixture-turn")
+					}
+					if err := state.RecordHarnessEvent(t.Context(), grant, event); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			// The hooks report only after the session was created. Age the
+			// recorded evidence to stand for a conversation idle since then.
+			age := func(d time.Duration) {
+				t.Helper()
+				if _, err := state.DB().ExecContext(t.Context(), `UPDATE harness_events SET at=at-?`, d.Nanoseconds()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch tc.name {
+			case "fresh":
+				record(current, thread, "session_start", "heartbeat")
+			case "running_turn":
+				record(current, thread, "turn_succeeded", "turn_start", "heartbeat")
+			default:
+				record(current, thread, "turn_succeeded", "heartbeat")
+			}
+			if tc.name != "recent" {
+				age(ops.UsageContextClearIdle + time.Minute)
+			}
+			switch tc.name {
+			case "not_shared":
+				if err := state.SaveShare(store.ShareSelection{Mode: store.ShareSelect}); err != nil {
+					t.Fatal(err)
+				}
+			case "preview_only":
+				ex.policy.SetPreviewOnly(true)
+			case "attached":
+				srv.AttachControlClient("context")
+				eventually(t, func() bool {
+					out, err := srv.Tmux("display-message", "-p", "-t", pane, "#{session_attached}")
+					return err == nil && strings.TrimSpace(string(out)) == "1"
+				})
+			case "other_session":
+				a.Target.SessionName, a.Monitor.Name = "other", "other"
+			case "other_binding":
+				_, other := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "other")
+				a.Monitor.Binding = other.process.binding(other.session, other.pane, "claude")
+			}
+			host.afterClear = func() {
+				switch tc.name {
+				case "unconfirmed":
+				case "wrong_process_start":
+					// A new conversation reported by another process
+					// generation cannot confirm this clear.
+					event := store.HarnessEvent{Harness: "claude", Session: current.session.Name, Pane: current.pane.ID,
+						Created: current.session.Created.Unix(), ProcessPID: os.Getpid(), ProcessBirth: "another-generation",
+						NativeID: ops.UsageID("claude-state-session", grant, "a different synthetic conversation"), At: time.Now(), Kind: "session_start"}
+					_ = state.RecordHarnessEvent(t.Context(), grant, event)
+				default:
+					record(current, "a new synthetic conversation", "session_start", "heartbeat")
+				}
+			}
+
+			// Without the scheduler's authenticated link nothing runs.
+			raw, err := json.Marshal(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			direct := Request{Op: ops.OpUsageContextClear, Origin: &proto.Origin{Kind: proto.OriginUser, UserID: owner},
+				Actions: []ops.Action{ops.ActionOperate}, TargetWorkerID: a.Target.WorkerID, Args: raw}
+			if _, err := ex.Execute(t.Context(), direct); err == nil {
+				t.Fatal("direct request executed without a scheduler link")
+			}
+			if tc.wanted == "" {
+				// A preview-only Worker refuses the write before the handler.
+				if code := contextClearTestStream(t, ex, owner, a).errorFrame(t).Code; code != proto.CodeForbidden {
+					t.Fatalf("preview-only Worker answered %s", code)
+				}
+				assertMaintenanceFixtureFile(t, filepath.Join(home, "clear.fixture"), false, "")
+				return
+			}
+			got := contextClearTestCall(t, ex, owner, a)
+			if got.Status != tc.wanted {
+				t.Fatalf("result = %q, want %q", got.Status, tc.wanted)
+			}
+			assertMaintenanceFixtureFile(t, filepath.Join(home, "clear.fixture"), tc.cleared, "/clear\n")
+			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), false, "")
+			if otherHome != "" {
+				assertMaintenanceFixtureFile(t, filepath.Join(otherHome, "clear.fixture"), false, "")
+				assertMaintenanceFixtureFile(t, filepath.Join(otherHome, "restart.fixture"), false, "")
+			}
+			if tc.name == "draft" {
+				srv.WaitFor(pane, "unsent fixture draft", 5*time.Second)
+			}
+			receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, usageContextClearKey(a.Monitor.SessionID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.cleared {
+				// The local record names the attempt and its outcome only.
+				if receipt.Revision != a.Revision || receipt.Attempt != a.AttemptID || receipt.Phase != tc.wanted ||
+					receipt.Conversation != ops.UsageID("claude-state-session", grant, thread) || receipt.StartedAt == 0 {
+					t.Fatalf("local record = %+v", receipt)
+				}
+				// A repeated attempt reports the recorded outcome and types nothing.
+				if again := contextClearTestCall(t, ex, owner, a); again.Status != tc.wanted {
+					t.Fatalf("replayed attempt = %q", again.Status)
+				}
+				assertMaintenanceFixtureFile(t, filepath.Join(home, "clear.fixture"), true, "/clear\n")
+			} else if receipt != (store.UsageMaintenanceReceipt{}) {
+				t.Fatalf("a refused clear left a record: %+v", receipt)
+			}
+			maintenance, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+			if err != nil || maintenance != (store.UsageMaintenanceReceipt{}) {
+				t.Fatal("a context clear changed the maintenance receipt")
+			}
+			if tc.name == "cleared" {
+				// The new conversation has had no turn: the next attempt
+				// leaves it alone.
+				a.AttemptID = ops.NewUUIDv7()
+				if next := contextClearTestCall(t, ex, owner, a); next.Status != "fresh" {
+					t.Fatalf("second attempt on the new conversation = %q", next.Status)
+				}
+				assertMaintenanceFixtureFile(t, filepath.Join(home, "clear.fixture"), true, "/clear\n")
+				srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
+			}
+		})
+	}
+}
+
+func TestUsageContextClearRefusesCodex(t *testing.T) {
+	ex, _ := realExecutor(t)
+	workerID, owner, _, _ := maintenanceTestEnrollment(t, ex)
+	ex.registerUsageContextClear()
+	a := ops.UsageContextClearArgs{Target: ops.Target{WorkerID: workerID, SessionName: "codex"}, Revision: ops.NewUUIDv7(), AttemptID: ops.NewUUIDv7(),
+		Monitor: ops.UsageMonitorTarget{Name: "codex", SessionID: ops.UsageID("fixture-session"), Binding: ops.UsageID("fixture-binding"),
+			Harness: "codex", AccountID: ops.UsageID("fixture-account"), Provider: "OpenAI", AuthMode: "subscription",
+			ExpiresAt: time.Now().Add(45 * time.Second).UnixMilli()}}
+	if got := contextClearTestCall(t, ex, owner, a); got.Status != "unsupported" {
+		t.Fatalf("Codex context clear = %q", got.Status)
+	}
+}

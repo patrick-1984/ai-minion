@@ -523,7 +523,7 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 			ctx: linkCtx, owner: l.Welcome.OwnerID, worker: l.Welcome.WorkerID, paused: s.cfg.WorkPaused,
 		})
 	}
-	maintenance := rq.Op == ops.OpUsageMaintenance
+	maintenance := rq.Op == ops.OpUsageMaintenance || rq.Op == ops.OpUsageContextClear
 	if maintenance {
 		if l == nil || l.Welcome.Pending || l.Welcome.WorkerID != s.cfg.Policy.WorkerID() || l.Welcome.OwnerID != rq.Origin.UserID {
 			out.fail(proto.NewError(proto.CodeForbidden, "harness maintenance requires the current authenticated Worker enrollment"))
@@ -824,7 +824,7 @@ func (s *OpServer) parse(l *Link, body json.RawMessage, m *policymap.Map) (rq Re
 	if perr != nil {
 		return Request{}, nil, nil, perr
 	}
-	if f.Op == ops.OpUsageMaintenance && (hasProof(f) || origin.Kind != proto.OriginUser || origin.ActorID != "" ||
+	if (f.Op == ops.OpUsageMaintenance || f.Op == ops.OpUsageContextClear) && (hasProof(f) || origin.Kind != proto.OriginUser || origin.ActorID != "" ||
 		origin.UserID != s.cfg.Policy.OwnerID()) {
 		return Request{}, nil, nil, proto.NewError(proto.CodeForbidden, "only the current Worker owner's usage scheduler can request maintenance")
 	}

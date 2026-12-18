@@ -302,6 +302,21 @@
                 "last_update_check": {
                   "type": "integer"
                 },
+                "keep_small": {
+                  "type": "boolean"
+                },
+                "clear_status": {
+                  "type": "string"
+                },
+                "last_clear": {
+                  "type": "integer"
+                },
+                "last_clear_check": {
+                  "type": "integer"
+                },
+                "next_clear": {
+                  "type": "integer"
+                },
                 "worker_id": {
                   "type": "string"
                 },
@@ -2295,6 +2310,12 @@
             "type": "boolean"
           },
           "auto_update": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
+          "keep_small": {
             "type": [
               "null",
               "boolean"
