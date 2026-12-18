@@ -357,7 +357,7 @@ The Hub MUST require a negotiated private capability for a private quota prompt.
 #### Scenario: Refresh an eligible private subscription
 
 - **WHEN** the enrolled owner explicitly selects the verified private session and a stale reading qualifies for fallback
-- **THEN** the guarded request delivers exactly the fixed message once. Capturing the unshared console still fails
+- **THEN** the Worker submits one fixed message through the isolated Haiku process. The conversation remains unchanged and ordinary capture still fails
 
 [Source](../../../internal/hub/server/usage_monitor.go) · [TestLinuxUsageMonitorStaleClaude](../../../test/e2e/usage_monitor_linux_test.go)
 
@@ -371,3 +371,34 @@ The Hub MUST require a negotiated private capability for a private quota prompt.
 [Source](../../../internal/hub/server/usage_monitor.go) · [TestPrivateRefreshWithdrawalStopsPendingInput](../../../internal/hub/server/usage_monitor_test.go)
 
 <!-- transition {"id":"hub-worker-routing.cancel-private","from":"monitor.marked","to":"hub-usage.usage-visible","actor":"owner","event":"cancel-private-refresh","outcome":"held","expect":{"status":"uncertain","held":true},"source":["code:internal/hub/server/usage_monitor.go","op:usage_monitor_set","web:POST /usage/{action}","feature:usage.monitor.private.v1","feature:usage.monitor.v1"],"test":"internal/hub/server/usage_monitor_test.go::TestPrivateRefreshWithdrawalStopsPendingInput","via":["test"],"logs":["usage_monitor.prompt@hub-audit"],"paths":["internal/hub/store/usage_monitor_prompt.go","internal/hub/store/usage_monitor.go"]} -->
+
+### Requirement: Require an isolated model capability for monitor turns
+
+The Hub MUST require the isolated model capability on the current approved Worker before dispatch of any scheduled model turn. It SHALL retain the existing selection, ownership, private access and account-level guards. It MUST cancel both shared and private operations on withdrawal and retain unresolved delivery holds.
+
+#### Scenario: Withhold fallback from an older Worker
+
+- **WHEN** the Worker supports monitoring but lacks isolated model checks
+- **THEN** the Hub permits a native observation but dispatches no paid fallback and indicates that a Worker update is needed
+
+[Source](../../../internal/hub/server/usage_monitor.go) · [TestUsageMonitorBoundedChecks](../../../internal/hub/server/usage_monitor_test.go)
+
+<!-- transition {"id":"hub-worker-routing.model-negotiate","actor":"hub","event":"route-isolated-check","outcome":"older","expect":{"legacyModelTurns":0},"source":["code:internal/hub/server/usage_monitor.go","feature:usage.monitor.model.v1","op:send_text","feature:usage.monitor.v1"],"paths":["internal/hub/workers/usage_monitor.go","internal/proto/features.go","internal/worker/agent/mod_connector.go","internal/worker/agent/opserver.go","internal/hub/store/usage_monitor_prompt.go"],"test":"internal/hub/server/usage_monitor_test.go::TestUsageMonitorBoundedChecks","via":["test"],"logs":[],"noLog":"This check reads the scoped result or exercises a local refusal. It adds no separate log record.","requires":["older","changed","cancelled"],"from":"monitor.marked","to":"monitor.marked","stay":"Allow only the next action under the current selection and authority."} -->
+
+#### Scenario: Recheck the negotiated transport
+
+- **WHEN** a reconnected or downgraded Worker cannot preserve the expected link and model capability
+- **THEN** the router releases no user frame and cannot fall back to ordinary text input
+
+[Source](../../../internal/hub/server/usage_monitor.go) · [TestUsageMonitorFinalAdmission](../../../internal/hub/workers/usage_monitor_test.go)
+
+<!-- transition {"id":"hub-worker-routing.model-link","actor":"hub","event":"route-isolated-check","outcome":"changed","expect":{"substitutions":0},"source":["code:internal/hub/server/usage_monitor.go","feature:usage.monitor.model.v1","op:send_text","feature:usage.monitor.v1"],"paths":["internal/hub/workers/usage_monitor.go","internal/proto/features.go","internal/worker/agent/mod_connector.go","internal/worker/agent/opserver.go","internal/hub/store/usage_monitor_prompt.go"],"test":"internal/hub/workers/usage_monitor_test.go::TestUsageMonitorFinalAdmission","via":["test"],"logs":[],"noLog":"This check reads the scoped result or exercises a local refusal. It adds no separate log record.","requires":["older","changed","cancelled"],"from":"monitor.marked","to":"monitor.marked","stay":"Allow only the next action under the current selection and authority."} -->
+
+#### Scenario: Withdraw while an isolated turn is pending
+
+- **WHEN** the owner removes a shared or private nomination during preflight
+- **THEN** the Hub cancels the stream and continues to hold any potentially delivered request
+
+[Source](../../../internal/hub/server/usage_monitor.go) · [TestPrivateRefreshWithdrawalStopsPendingInput](../../../internal/hub/server/usage_monitor_test.go)
+
+<!-- transition {"id":"hub-worker-routing.model-cancel","actor":"hub","event":"route-isolated-check","outcome":"cancelled","expect":{"withdrawalCancels":true,"held":true},"source":["code:internal/hub/server/usage_monitor.go","feature:usage.monitor.model.v1","op:send_text","feature:usage.monitor.v1"],"paths":["internal/hub/workers/usage_monitor.go","internal/proto/features.go","internal/worker/agent/mod_connector.go","internal/worker/agent/opserver.go","internal/hub/store/usage_monitor_prompt.go"],"test":"internal/hub/server/usage_monitor_test.go::TestPrivateRefreshWithdrawalStopsPendingInput","via":["test"],"logs":["usage_monitor.prompt@hub-audit"],"requires":["older","changed","cancelled"],"from":"monitor.marked","to":"monitor.marked","stay":"Allow only the next action under the current selection and authority."} -->

@@ -504,29 +504,22 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		// Hub learns the rule in force from the event stream on reconnect.
 		write = op.ChangesState()
 	}
-	// Only the approved live owner's operation stream can carry a
-	// private quota prompt. The text handler still requires its exact
-	// validated monitor shape, matching process, account and usage grant.
-	privatePrompt := false
-	if rq.Op == ops.OpSendText && mrq != nil && l != nil && !l.Welcome.Pending &&
-		l.Welcome.WorkerID == s.cfg.Policy.WorkerID() && l.Welcome.OwnerID == s.cfg.Policy.OwnerID() &&
-		rq.Origin != nil && rq.Origin.Kind == proto.OriginUser && rq.Origin.ActorID == "" &&
-		rq.Origin.UserID == l.Welcome.OwnerID && rq.FrameRequestID != "" {
-		var args ops.SendTextArgs
-		privatePrompt = json.Unmarshal(rq.Args, &args) == nil && args.Monitor != nil &&
-			args.Monitor.PrivatePrompt && args.Validate() == nil && args.RequestID == rq.FrameRequestID
-	}
-	// Ordinary writes finish and record what happened to the pane even
-	// after disconnect. A private refresh needs the live scheduler stream
-	// at both terminal effects. The writer still stores its durable result.
+	// The monitor's active selection is valid only on its live stream.
+	// Ordinary writes keep their independent lifetime and durable receipt.
+	var monitorArgs ops.SendTextArgs
+	monitorWrite := rq.Op == ops.OpSendText && json.Unmarshal(rq.Args, &monitorArgs) == nil &&
+		monitorArgs.Monitor != nil
 	base := linkCtx
-	if write && !privatePrompt {
+	if write && !monitorWrite {
 		base = context.WithoutCancel(linkCtx)
 	}
 	ctx, cancel := context.WithTimeout(base, s.cfg.ExecTimeout)
 	defer cancel()
-	if privatePrompt {
-		ctx = context.WithValue(ctx, privatePromptLinkKey{}, privatePromptLink{
+	if monitorWrite && l != nil && !l.Welcome.Pending &&
+		l.Welcome.WorkerID == s.cfg.Policy.WorkerID() && l.Welcome.OwnerID == s.cfg.Policy.OwnerID() &&
+		rq.Origin != nil && rq.Origin.Kind == proto.OriginUser && rq.Origin.ActorID == "" &&
+		rq.Origin.UserID == l.Welcome.OwnerID {
+		ctx = context.WithValue(ctx, usageMonitorLinkKey{}, usageMonitorLink{
 			ctx: linkCtx, owner: l.Welcome.OwnerID, worker: l.Welcome.WorkerID, paused: s.cfg.WorkPaused,
 		})
 	}
@@ -538,14 +531,14 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 		}
 		ctx = context.WithValue(ctx, usageMaintenanceLinkKey{}, usageMaintenanceLink{ctx: linkCtx, paused: s.cfg.WorkPaused})
 	}
-	if !write || privatePrompt {
-		// Reads and unshared scheduled refreshes end when the server stops.
+	if !write || monitorWrite {
+		// Reads and scheduled refreshes end when the server stops.
 		defer context.AfterFunc(s.stopCtx, cancel)()
 	}
 	// The Hub resets the stream when its caller goes away and sends nothing
 	// after the request, so any read result before the final frame means the
-	// op is abandoned: a read is cancelled to free its slot, a write is not
-	// (AD-15). out.end, called before the final frame, stops the watcher. It
+	// op is abandoned. Reads and scheduled effects are cancelled. Ordinary
+	// writes keep their independent lifetime (AD-15). out.end stops the watcher. It
 	// is set before a new map can withdraw the request (its withdrawal ends
 	// the output from another goroutine).
 	var ended, abandoned atomic.Bool
@@ -559,7 +552,7 @@ func (s *OpServer) ServeStream(linkCtx context.Context, st OpStream) {
 			return
 		}
 		abandoned.Store(true)
-		if maintenance || privatePrompt {
+		if maintenance || monitorWrite {
 			cancel()
 		}
 		if !write {

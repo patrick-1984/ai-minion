@@ -51,6 +51,9 @@ func (rt *Router) CallUsageMonitor(ctx context.Context, expected Online, args an
 		target = &a.Monitor
 		req.Op, req.Session, req.Principal = ops.OpUsageMaintenance, target.Name, authz.NewSessionPrincipal(expected.OwnerID)
 	case ops.SendTextArgs:
+		if !expected.HasFeature(proto.FeatureUsageMonitorModelV1) {
+			return nil, proto.NewError(proto.CodeUnsupportedOp, "update the Worker to use an isolated quota check")
+		}
 		if a.Monitor == nil || a.Target.WorkerID != expected.WorkerID || a.Validate() != nil {
 			return nil, denied
 		}
@@ -70,7 +73,8 @@ func (rt *Router) CallUsageMonitor(ctx context.Context, expected Online, args an
 			// A reconnect retires this attempt, never the owner's selection.
 			return authz.Principal{}, proto.NewError(proto.CodeWorkerOffline, "the monitor connection was replaced")
 		}
-		if !on.HasFeature(proto.FeatureUsageMonitorV1) || req.Op == ops.OpUsageMaintenance && !on.HasFeature(proto.FeatureUsageMaintenanceV1) ||
+		if !on.HasFeature(proto.FeatureUsageMonitorV1) || req.Op == ops.OpSendText && !on.HasFeature(proto.FeatureUsageMonitorModelV1) ||
+			req.Op == ops.OpUsageMaintenance && !on.HasFeature(proto.FeatureUsageMaintenanceV1) ||
 			target.PrivatePrompt && !on.HasFeature(proto.FeatureUsagePrivateMonitorV1) {
 			return authz.Principal{}, proto.NewError(proto.CodeUnsupportedOp, "the connected Worker does not support monitoring")
 		}

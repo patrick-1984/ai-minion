@@ -36,6 +36,7 @@ import (
 // needs: the runtime directory of its control socket and the pane ids of its
 // sessions.
 type controller struct {
+	server               *tmuxtest.Server // the disposable server containing these panes
 	stateDir, pathPrefix string
 	path                 string // the Worker's PATH without host harnesses
 	wid                  string
@@ -96,6 +97,7 @@ func startControllerPanes(t *testing.T, ph *shareHub, ownerID, name, share, path
 		t.Fatal(err)
 	}
 	srv := tmuxtest.New(t)
+	c.server = srv
 	for _, p := range panes {
 		s := p.name
 		srv.NewSession(s, p.argv...)

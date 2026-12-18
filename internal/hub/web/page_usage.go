@@ -896,6 +896,10 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 	}
 	switch r.PathValue("action") {
 	case "monitor":
+		if r.PostFormValue("monitor_action") == "saved" {
+			applySavedMonitors(w, r, c)
+			return
+		}
 		if message := setUsageMonitor(r, c); message != "" {
 			writeResultError(w, message)
 			return
@@ -908,12 +912,12 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 			case "resume":
 				message = "Monitoring resumed. Automatic updates are off."
 				if r.PostFormValue("monitor_private_prompt") == "yes" {
-					message = "Private refresh allowed for this monitor. Console sharing is unchanged."
+					message = "Haiku fallback allowed for this monitor. Your interactive model and console sharing are unchanged."
 				}
 			case "maintenance":
 				message = "Automatic harness update and restart turned off."
 				if r.PostFormValue("monitor_auto_update") == "yes" {
-					message = "Automatic harness update and restart enabled. The Worker will check compatibility and report the result here."
+					message = "Update preference saved. The Worker will check whether it can update and restart this harness."
 				}
 			}
 			w.Header().Set("HX-Trigger", "usage-monitor-changed")

@@ -23,3 +23,7 @@ func monitorExporterEnabled(monitorProcess) bool              { return false }
 func nativeMonitorStatus(context.Context, ops.UsageMonitorTarget, monitorProcess) string {
 	return "unsupported"
 }
+
+func runClaudeMonitor(context.Context, monitorProcess, ops.UsageMonitorTarget, func() string) (ops.Outcome, string) {
+	return ops.OutcomeFailedNotSent, "unsupported"
+}

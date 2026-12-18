@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,9 +19,15 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/hub/workers"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 )
 
 func monitorHTTPData(t *testing.T, d *dashHub, owner string) ops.UsageMonitorSetArgs {
+	t.Helper()
+	return monitorHTTPDataWithIdentity(t, d, owner, "")
+}
+
+func monitorHTTPDataWithIdentity(t *testing.T, d *dashHub, owner, nativeLabel string) ops.UsageMonitorSetArgs {
 	t.Helper()
 	worker := d.enrol("workstation", owner, store.WorkerKindPrivate)
 	now := time.Now()
@@ -28,13 +35,179 @@ func monitorHTTPData(t *testing.T, d *dashHub, owner string) ops.UsageMonitorSet
 		AccountID: ops.UsageID("fixture-account"), MonitorBinding: ops.UsageID("fixture-generation"),
 		ObservedAt: now.UnixMilli(), Source: "session-host"}
 	used := 32.0
-	a := ops.UsageAccount{ID: s.AccountID, SourceSessionID: s.ID, Provider: s.Provider, AuthMode: s.AuthMode, Source: "claude-statusline",
-		ObservedAt: now.Add(-20 * time.Minute).UnixMilli(), Windows: []ops.UsageWindow{{Scope: "five_hour", Period: "rolling", UsedPercent: &used}}}
+	accounts := []ops.UsageAccount{{ID: s.AccountID, SourceSessionID: s.ID, Provider: s.Provider, AuthMode: s.AuthMode, Source: "claude-statusline",
+		ObservedAt: now.Add(-20 * time.Minute).UnixMilli(), Windows: []ops.UsageWindow{{Scope: "five_hour", Period: "rolling", UsedPercent: &used}}}}
+	if nativeLabel != "" {
+		accounts = append(accounts, ops.UsageAccount{ID: s.AccountID, Provider: s.Provider,
+			AuthMode: s.AuthMode, Source: "claude-account", NativeLabel: nativeLabel, ObservedAt: now.UnixMilli()})
+	}
 	if err := d.st.SaveUsage(t.Context(), worker, owner, ops.UsageReport{Version: ops.UsageVersion, Complete: true,
-		ObservedAt: now.UnixMilli(), Sessions: []ops.UsageSession{s}, Accounts: []ops.UsageAccount{a}}, now); err != nil {
+		ObservedAt: now.UnixMilli(), Sessions: []ops.UsageSession{s}, Accounts: accounts}, now); err != nil {
 		t.Fatal(err)
 	}
 	return ops.UsageMonitorSetArgs{WorkerID: worker, SessionID: ops.UsageID("hub-session", worker, s.ID), AccountID: s.AccountID, Binding: s.MonitorBinding, Enabled: true}
+}
+
+type savedMonitorHTTPWorker struct {
+	done chan struct{}
+	once sync.Once
+}
+
+func (w *savedMonitorHTTPWorker) Done() <-chan struct{} { return w.done }
+
+func (w *savedMonitorHTTPWorker) Close() error {
+	w.once.Do(func() { close(w.done) })
+	return nil
+}
+
+func (w *savedMonitorHTTPWorker) OpenOp(context.Context) (*transport.Stream, error) {
+	return nil, errors.New("the fixture Worker has no operation handler")
+}
+
+func TestUsageMonitorHTTPSavedActions(t *testing.T) {
+	d, keys := startUsageHTTPHub(t)
+	ctx := t.Context()
+	ownerID := d.user("member")
+	owner, _ := d.login("member")
+	admin, _ := d.login("root")
+	a := monitorHTTPDataWithIdentity(t, d, ownerID, "subscriber@example.invalid")
+	keys.mu.Lock()
+	keys.known["mn_saved_monitor"] = api.KeyIdentity{KeyID: "saved-monitor", Principal: authz.NewAPIKeyPrincipal(ownerID,
+		keyScope{"": {ops.ActionRead, ops.ActionOperate}, a.WorkerID: {ops.ActionRead, ops.ActionOperate}}, "")}
+	keys.mu.Unlock()
+	call := func(headers map[string]string, args ops.UsageMonitorSetArgs, want int) {
+		t.Helper()
+		code, body, _ := d.hc.do(http.MethodPost, ops.RESTPrefix+ops.OpUsageMonitorSet, args, headers)
+		if code != want {
+			t.Fatalf("%s HTTP %d, want %d: %s", args.SavedAction, code, want, body)
+		}
+	}
+	read := func() ops.UsageMonitor {
+		t.Helper()
+		rows, err := d.st.UsageMonitors(ctx, ownerID, a.WorkerID)
+		if err != nil || len(rows) != 1 {
+			t.Fatalf("read saved monitor: %d rows, %v", len(rows), err)
+		}
+		return rows[0]
+	}
+	connect := func(on workers.Online) *savedMonitorHTTPWorker {
+		t.Helper()
+		w := &savedMonitorHTTPWorker{done: make(chan struct{})}
+		t.Cleanup(func() { _ = w.Close() })
+		on.TranscriptHash = []byte(ops.NewUUIDv7())
+		d.wsv.Registry().Add(on, w)
+		return w
+	}
+	finishQuota := func(at time.Time, status string) {
+		t.Helper()
+		j, err := d.st.ClaimUsageMonitor(ctx, at)
+		if err != nil || j.AttemptID == "" {
+			t.Fatalf("claim synthetic monitor: %+v, %v", j, err)
+		}
+		if err := d.st.FinishUsageMonitor(ctx, j, status, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	if err := d.st.SetUsageMonitor(ctx, ownerID, a, now); err != nil {
+		t.Fatal(err)
+	}
+	finishQuota(now, "reselect")
+	held := read()
+	a.SavedAction, a.Revision, a.AutoUpdate = "resume_and_update", held.Revision, new(true)
+	call(owner, a, http.StatusConflict)
+	nb := a
+	nb.PrivatePrompt = true
+	call(owner, nb, http.StatusBadRequest)
+	call(asKey("mn_saved_monitor"), a, http.StatusForbidden)
+	if code, body, _ := d.hc.do(http.MethodPost, ops.RESTPrefix+ops.OpActAsStart,
+		map[string]any{"request_id": ops.NewUUIDv7(), "user_id": ownerID, "duration_minutes": 5}, admin); code != http.StatusOK {
+		t.Fatalf("act-as setup: %d %s", code, body)
+	}
+	call(admin, a, http.StatusForbidden)
+
+	full := workers.Online{WorkerID: a.WorkerID, OwnerID: ownerID, Kind: store.WorkerKindPrivate,
+		Ops:      []string{ops.OpWorkerUsage, ops.OpUsageMaintenance},
+		Features: []string{proto.FeatureUsageMonitorV1, proto.FeatureUsageMaintenanceV1}}
+	for _, tt := range []struct {
+		name   string
+		change func(*workers.Online)
+	}{
+		{"unapproved", func(on *workers.Online) { on.Pending = true }},
+		{"wrong owner", func(on *workers.Online) { on.OwnerID = "another-owner" }},
+		{"missing monitor feature", func(on *workers.Online) { on.Features = []string{proto.FeatureUsageMaintenanceV1} }},
+		{"missing monitor op", func(on *workers.Online) { on.Ops = []string{ops.OpUsageMaintenance} }},
+		{"missing maintenance feature", func(on *workers.Online) { on.Features = []string{proto.FeatureUsageMonitorV1} }},
+		{"missing maintenance op", func(on *workers.Online) { on.Ops = []string{ops.OpWorkerUsage} }},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			on := full
+			tt.change(&on)
+			connect(on)
+			code, body, _ := d.hc.do(http.MethodPost, ops.RESTPrefix+ops.OpUsageMonitorSet, a, owner)
+			if code != http.StatusConflict {
+				t.Fatalf("ineligible Worker returned %d: %s", code, body)
+			}
+			if got := read(); got != held {
+				t.Fatalf("ineligible Worker changed the saved choice: %+v", got)
+			}
+		})
+	}
+	monitorOnly := full
+	monitorOnly.Features, monitorOnly.Ops = []string{proto.FeatureUsageMonitorV1}, []string{ops.OpWorkerUsage}
+	connect(monitorOnly)
+	resumeOnly := a
+	resumeOnly.SavedAction, resumeOnly.AutoUpdate = "resume", nil
+	call(owner, resumeOnly, http.StatusOK)
+	waitFor(t, "the resumed quota check to wake", func() bool {
+		return read().LastCheck > held.LastCheck
+	})
+	if got := read(); got.AutoUpdate || got.PrivatePrompt {
+		t.Fatalf("resume alone added another permission: %+v", got)
+	}
+	finishQuota(time.Now().Add(6*time.Minute), "reselect")
+	a.Revision = read().Revision
+
+	w := connect(full)
+	call(owner, a, http.StatusOK)
+	call(owner, a, http.StatusConflict)
+	resumed := read()
+	if resumed.Revision == a.Revision || resumed.NextCheck == 0 || !resumed.AutoUpdate || resumed.PrivatePrompt {
+		t.Fatalf("combined choice was not committed independently of prompts: %+v", resumed)
+	}
+	var audits int
+	err := d.st.DB().QueryRowContext(ctx, `SELECT count(*) FROM audit_events
+		WHERE actor=? AND target=? AND action='usage_monitor.resume_and_update' AND outcome='success'`,
+		ownerID, a.WorkerID).Scan(&audits)
+	if err != nil || audits != 1 {
+		t.Fatalf("combined choice audit: %d records, %v", audits, err)
+	}
+
+	// Legacy revocation still works offline, and the legacy store method
+	// itself cannot apply a named saved-row choice.
+	_ = w.Close()
+	waitFor(t, "fixture Worker to disconnect", func() bool {
+		_, online := d.wsv.Registry().Get(a.WorkerID)
+		return !online
+	})
+	a.Revision, a.SavedAction, a.AutoUpdate = resumed.Revision, "", new(false)
+	call(owner, a, http.StatusOK)
+	// Advance the quota fixture independently so it cannot consume its
+	// attempt window ahead of the updates-only wake below.
+	finishQuota(time.Now().Add(6*time.Minute), "offline")
+	a.Revision, a.SavedAction, a.AutoUpdate = read().Revision, "updates_on", new(true)
+	if err := d.st.SetUsageMonitor(ctx, ownerID, a, time.Now()); !errors.Is(err, store.ErrMonitorConflict) || read().AutoUpdate {
+		t.Fatalf("a named choice bypassed the saved monitor transaction: %v", err)
+	}
+	call(owner, a, http.StatusConflict)
+	connect(full)
+	call(owner, a, http.StatusOK)
+	waitFor(t, "the selected maintenance check to wake", func() bool {
+		return read().LastUpdateCheck > 0
+	})
+	if got := read(); !got.AutoUpdate || got.PrivatePrompt {
+		t.Fatalf("updates-only choice changed private refresh authority: %+v", got)
+	}
 }
 
 func TestUsageMonitorHTTPPrivateOwner(t *testing.T) {
@@ -151,6 +324,9 @@ func TestUsageMonitorDeliveryEvidence(t *testing.T) {
 		{nil, timeout, true, "uncertain"},
 		{nil, proto.NewError(proto.CodeForbidden, "refused"), true, "uncertain"},
 		{nil, proto.NewError(proto.CodeNotShared, ""), false, "not_shared"},
+		{ops.WriteResult{Outcome: ops.OutcomeFailedNotSent, Reason: "monitor_native"}, nil, true, "native"},
+		{ops.WriteResult{Outcome: ops.OutcomeFailedNotSent, Reason: "monitor_model_unavailable"}, nil, true, "model_unavailable"},
+		{ops.WriteResult{Outcome: ops.OutcomeUnknown, Reason: "monitor_native"}, nil, true, "uncertain"},
 		{ops.WriteResult{Outcome: ops.OutcomeFailedNotSent, Reason: "monitor_signed_out"}, nil, true, "signed_out"},
 		{ops.WriteResult{Outcome: ops.OutcomeFailedNotSent, Reason: "untrusted reason"}, nil, true, "failed"},
 	} {
@@ -165,14 +341,14 @@ func TestUsageMonitorBoundedChecks(t *testing.T) {
 	owner := d.user("monitor-user")
 	a := monitorHTTPData(t, d, owner)
 	on := workers.Online{WorkerID: a.WorkerID, OwnerID: owner, TranscriptHash: []byte("test"),
-		Ops: []string{ops.OpWorkerUsage, ops.OpSendText}, Features: []string{proto.FeatureUsageMonitorV1, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly}}
+		Ops: []string{ops.OpWorkerUsage, ops.OpSendText}, Features: []string{proto.FeatureUsageMonitorV1, proto.FeatureUsageMonitorModelV1, proto.FeatureSendTextSubmit, proto.FeatureSendTextAgentOnly}}
 	slices.Sort(on.Ops)
 	slices.Sort(on.Features)
 	for _, tc := range []struct {
 		name, want     string
 		probes, writes int
 	}{
-		{"older", "worker_update", 0, 0}, {"missing feature", "worker_update", 1, 0}, {"invalid report", "unavailable", 1, 0},
+		{"older", "worker_update", 0, 0}, {"legacy interactive Worker", "worker_update", 1, 0}, {"missing feature", "worker_update", 1, 0}, {"invalid report", "unavailable", 1, 0},
 		{"wrong provider", "unsupported", 1, 0}, {"revoked before send", "", 1, 0}, {"report busy", "busy", 1, 0},
 		{"audit failure", "failed", 1, 0}, {"lost response", "uncertain", 1, 1},
 	} {
@@ -196,6 +372,9 @@ func TestUsageMonitorBoundedChecks(t *testing.T) {
 			current := on
 			if tc.name == "older" {
 				current.Features = nil
+			}
+			if tc.name == "legacy interactive Worker" {
+				current.Features = slices.DeleteFunc(slices.Clone(on.Features), func(v string) bool { return v == proto.FeatureUsageMonitorModelV1 })
 			}
 			if tc.name == "missing feature" {
 				current.Features = []string{proto.FeatureUsageMonitorV1}
@@ -309,6 +488,14 @@ func TestMonitorPrivatePromptNegotiation(t *testing.T) {
 }
 
 func TestPrivateRefreshWithdrawalStopsPendingInput(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		private bool
+	}{{"private", true}, {"shared", false}} {
+		t.Run(tc.name, func(t *testing.T) { checkUsageMonitorWithdrawal(t, tc.private) })
+	}
+}
+func checkUsageMonitorWithdrawal(t *testing.T, private bool) {
 	d, _ := startUsageHTTPHub(t)
 	owner := d.user("monitor-owner")
 	a := monitorHTTPData(t, d, owner)
@@ -317,12 +504,12 @@ func TestPrivateRefreshWithdrawalStopsPendingInput(t *testing.T) {
 	if _, err := d.st.DB().ExecContext(ctx, "UPDATE usage_accounts SET body=json_set(body,'$.native_label','fixture@example.invalid') WHERE worker_id=? AND account_id=?", a.WorkerID, a.AccountID); err != nil {
 		t.Fatal(err)
 	}
-	a.PrivatePrompt = true
+	a.PrivatePrompt = private
 	if err := d.st.SetUsageMonitor(ctx, owner, a, now); err != nil {
 		t.Fatal(err)
 	}
 	job, err := d.st.ClaimUsageMonitor(ctx, now)
-	if err != nil || job.AttemptID == "" || !job.PrivatePrompt {
+	if err != nil || job.AttemptID == "" || job.PrivatePrompt != private {
 		t.Fatalf("unable to claim private selection %v", err)
 	}
 	job.AccountVerified = true
@@ -342,11 +529,11 @@ func TestPrivateRefreshWithdrawalStopsPendingInput(t *testing.T) {
 		case <-call.Done():
 			return nil, call.Err()
 		case <-time.After(2 * time.Second):
-			t.Fatal("private prompt stream continued after owner withdrawal")
+			t.Fatal("model preflight stream continued after owner withdrawal")
 			return nil, nil
 		}
 	}
-	target := &ops.UsageMonitorTarget{Name: job.Name, SessionID: job.SessionID, Provider: job.Provider, Harness: job.Harness, AuthMode: job.AuthMode, AccountID: job.AccountID, Binding: job.Binding, PrivatePrompt: true, ExpiresAt: now.Add(30 * time.Second).UnixMilli()}
+	target := &ops.UsageMonitorTarget{Name: job.Name, SessionID: job.SessionID, Provider: job.Provider, Harness: job.Harness, AuthMode: job.AuthMode, AccountID: job.AccountID, Binding: job.Binding, PrivatePrompt: private, ExpiresAt: now.Add(30 * time.Second).UnixMilli()}
 	status := s.prompt(ctx, workers.Online{WorkerID: a.WorkerID, OwnerID: owner}, job, target, func(call context.Context) (bool, error) { return d.st.MonitorCurrent(call, job, time.Now()) })
 	if status != "uncertain" {
 		t.Fatalf("unacknowledged input became retryable: %s", status)

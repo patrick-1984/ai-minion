@@ -82,7 +82,7 @@
   {{template "usage_buckets" $p}}
   {{else}}
   <div id="usage-data">
-    <p class="muted usage-asof">Last checked {{$p.Checked $p.LastChecked}}</p>
+    {{if ne $p.Section "monitors"}}<p class="muted usage-asof">Last checked {{$p.Checked $p.LastChecked}}</p>{{end}}
     {{if eq $p.Section "accounts"}}{{template "usage_accounts" $p}}
     {{else if eq $p.Section "workers"}}{{template "usage_workers" $p}}
     {{else if eq $p.Section "sessions"}}{{template "usage_sessions" $p}}
@@ -557,18 +557,42 @@
 {{$p := .}}
   <h3>How monitoring works</h3>
   <p>The Hub checks monitors about every five minutes. Compatible native quota checks work with unshared sessions. The Hub skips refresh prompts when it has quota readings or account activity from the past 15 minutes.</p>
-  <p>On compatible Workers, choosing a verified Claude Code session allows the fixed refresh prompt <q>{{$p.MonitorPrompt}}</q> even when the console is private. The Worker requires an idle, signed-in session with no attached client and a verified empty prompt. A turn can consume quota for the conversation context as well as the reply. Existing selections keep their original permissions.</p>
+  <p>Codex reads limits without a model call. Claude Code tries the native reader first. An eligible Claude monitor can use one isolated Haiku turn with the fixed message <q>{{$p.MonitorPrompt}}</q>. It uses a small amount of quota and leaves the conversation and its selected model alone. The Worker rechecks Haiku and the current login before every attempt, including after updates.</p>
+  <p>Existing private monitors retain their permission. Starting or individually resuming a verified Claude monitor on a compatible Worker allows the Haiku fallback even when the console is private. The Worker requires an idle session with no attached client or draft. A group action never grants that private permission.</p>
   <p>Harness updates are optional. The Worker can restart an idle native Claude Code session or a dedicated Codex monitor. A standard Codex conversation continues running its current version until you restart it.</p>
 {{end}}
 
 {{define "usage_monitors"}}
 {{$p := .}}
 <section aria-labelledby="usage-monitored-h">
-  <h2 id="usage-monitored-h">Monitored sessions <span class="usage-count">{{len $p.SavedMonitors}}</span></h2>
-  <p class="usage-monitor-policy">A private console stays private. Starting or resuming a verified Claude monitor allows a short refresh prompt when idle. This can use quota. Updates are optional.</p>
+  <div class="usage-monitor-summary">
+    <div><h2 id="usage-monitored-h">Monitored sessions</h2><span class="usage-asof">Last checked {{$p.Checked $p.LastChecked}}</span></div>
+    {{if $p.SavedMonitors}}
+    <span class="usage-monitor-counts"><strong>{{$p.ActiveCount}}</strong> active · <strong>{{$p.PausedCount}}</strong> paused{{if $p.BlockedCount}} · <span class="usage-blocked">{{$p.BlockedCount}} update{{if ne $p.BlockedCount 1}}s{{end}} blocked</span>{{end}}</span>
+    <div class="usage-monitor-actions">
+      {{if $p.ShowResumeGroup}}
+      <form method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-target="#usage-result" hx-disabled-elt="find button" data-usage-monitor-form>
+        {{template "usage_form_state" $p}}
+        <input type="hidden" name="monitor_action" value="saved">
+        {{range $p.ResumeTargets}}<input type="hidden" name="monitor_target" value="{{.}}">{{end}}
+        <button type="submit" class="btn btn-secondary usage-compact" data-control="resume-verified">Resume {{len $p.ResumeTargets}} verified sessions</button>
+      </form>
+      {{end}}
+      {{if $p.ShowUpdateGroup}}
+      <form method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-target="#usage-result" hx-disabled-elt="find button" data-usage-monitor-form>
+        {{template "usage_form_state" $p}}
+        <input type="hidden" name="monitor_action" value="saved">
+        {{range $p.UpdateTargets}}<input type="hidden" name="monitor_target" value="{{.}}">{{end}}
+        <button type="submit" class="btn btn-secondary usage-compact" data-control="update-verified" title="Apply to eligible saved sessions on this page. Only dedicated Codex readers can restart automatically.">{{if eq $p.ResumedByUpdate (len $p.UpdateTargets)}}Resume {{len $p.UpdateTargets}} with auto-updates{{else if $p.ResumedByUpdate}}Resume {{$p.ResumedByUpdate}} and enable updates on {{len $p.UpdateTargets}}{{else}}Enable auto-updates on {{len $p.UpdateTargets}}{{end}}</button>
+      </form>
+      {{end}}
+    </div>
+    {{end}}
+  </div>
+  <p class="usage-monitor-policy">A private console stays private. Individual Claude starts and resumes can allow a short Haiku check when idle.{{if or $p.ShowResumeGroup $p.ShowUpdateGroup}} Group actions keep private Haiku checks off for resumed sessions.{{end}}</p>
   {{if $p.SavedMonitors}}
   <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-saved-monitors" data-sortable>
-    <thead><tr><th scope="col" data-sort="text">Session</th><th scope="col" class="usage-secondary" data-sort="text">Harness and account</th><th scope="col" class="usage-secondary" data-sort="text">Quota monitoring</th><th scope="col" class="usage-maintenance-column">Harness updates</th><th scope="col">Actions</th></tr></thead>
+    <thead><tr><th scope="col" data-sort="text">Session</th><th scope="col" class="usage-secondary" data-sort="text">Harness and account</th><th scope="col" class="usage-secondary" data-sort="text">Quota checks</th><th scope="col" class="usage-maintenance-column">Harness updates</th><th scope="col">Actions</th></tr></thead>
     <tbody>{{range $p.SavedMonitors}}{{template "usage_monitor_row" ($p.MonitorForm .)}}{{end}}</tbody>
   </table></div>
   {{else}}<p class="muted usage-empty">No sessions are monitored. {{if $p.CandidateMonitors}}Choose one below to start.{{else}}Open a signed-in Claude Code or Codex session on a connected Worker, then choose Refresh.{{end}}</p>{{end}}
@@ -589,24 +613,38 @@
 {{$p := .Page}}{{$m := .Monitor}}
 <tr data-key="monitor-{{$m.WorkerID}}-{{$m.SessionID}}"{{if $m.Revision}} id="usage-monitor-{{$m.SessionID}}"{{end}} tabindex="-1"{{if $m.CanMark}} data-usage-candidate="{{$m.Name}} {{$m.WorkerName}} {{$p.Harness $m.Harness}} {{$m.NativeLabel}}"{{end}}>
   <th scope="row">
-    <span class="usage-primary">{{$m.Name}}</span><small class="usage-dim">{{$m.WorkerName}}</small>
+    <span class="usage-monitor-identity"><span class="usage-primary">{{$m.Name}}</span>
+      {{if $m.Revision}}<span class="usage-monitor-state" data-selected="{{$m.Selected}}">{{if $m.Selected}}Active{{else}}Paused{{end}}</span>{{end}}
+    </span><small class="usage-dim">{{$m.WorkerName}}</small>
     <span class="usage-mobile-identity">{{$p.Harness $m.Harness}}<span class="usage-identity">{{$p.NativeAccount $m.NativeLabel}}</span>
-      {{if $m.Revision}}<small class="usage-dim">{{$m.StatusLabel}}</small>{{with $m.StatusHint}}<small class="usage-dim">{{.}}</small>{{end}}{{end}}
+      {{if $m.Revision}}<small class="usage-dim">{{if and $m.Retired $m.ResumeBinding (not $m.FirstAccount)}}Ready to resume{{else}}{{$m.StatusLabel}}{{end}}</small>{{if $m.Selected}}<small class="usage-dim">{{$m.Method}}</small>{{end}}{{with $m.StatusHint}}<small class="usage-dim">{{.}}</small>{{end}}{{end}}
     </span>
     {{if $m.CanMark}}<small class="usage-tablet-identity">{{$m.ShortMode}}</small>{{end}}
   </th>
   <td class="usage-secondary"><span class="usage-primary">{{$p.Harness $m.Harness}}</span><span class="usage-identity">{{$p.NativeAccount $m.NativeLabel}}</span></td>
   {{if $m.Revision}}
-  <td class="usage-secondary">{{$m.StatusLabel}}{{with $m.StatusHint}}<small class="usage-dim">{{.}}</small>{{end}}</td>
+  <td class="usage-secondary">
+    <span class="usage-primary">{{if and $m.Retired $m.ResumeBinding (not $m.FirstAccount)}}Ready to resume{{else}}{{$m.StatusLabel}}{{end}}</span>
+    {{if $m.Selected}}<small class="usage-dim">{{$m.Method}}</small>
+      {{if and $m.NextCheck (ne $m.ProcessHint "Worker offline")}}<small class="usage-dim">{{if gt $m.NextCheck $p.Rows.AsOf}}Next · {{$p.ShortTime $m.NextCheck}}{{else}}Check due{{end}}</small>{{end}}
+    {{else}}{{with $m.StatusHint}}<small class="usage-dim">{{.}}</small>{{end}}{{end}}
+  </td>
   <td class="usage-maintenance-column">
-    {{if or $m.CanMaintain $m.AutoUpdate}}
+    {{if $m.ResumeUpdateTarget}}
+    <form class="usage-auto-inline" method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-trigger="change" hx-target="#usage-result" hx-disabled-elt="find input[type=checkbox]">
+      {{template "usage_form_state" $p}}
+      <input type="hidden" name="monitor_action" value="saved">
+      <label class="usage-check"><input type="checkbox" name="monitor_target" value="{{$m.ResumeUpdateTarget}}" data-control="quick-update">Resume and auto-update<span class="sr-only"> {{$m.Name}} when idle, without granting private refresh</span></label>
+    </form>
+    <small class="usage-dim">{{if eq $m.Harness "codex"}}Only dedicated readers restart automatically.{{else}}Restarts when idle.{{end}}</small>
+    {{else if or $m.CanMaintain $m.AutoUpdate}}
     <form class="usage-auto-inline" method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-trigger="change" hx-target="#usage-result" hx-disabled-elt="find input[type=checkbox]">
       {{template "usage_form_state" $p}}{{template "usage_monitor_target" $m}}
       <input type="hidden" name="monitor_action" value="maintenance">
       <label class="usage-check"><input type="checkbox" name="monitor_auto_update" value="yes" data-control="quick-update"{{if $m.AutoUpdate}} checked{{end}}>Auto-update and restart<span class="sr-only"> when idle for {{$m.Name}} on {{$m.WorkerName}}</span></label>
     </form>
     {{if and (eq $m.Harness "codex") (not $m.AutoUpdate)}}<small class="usage-dim">Only dedicated readers restart automatically.</small>{{end}}
-    {{if $m.AutoUpdate}}<small class="usage-dim">{{$m.MaintenanceLabel}}</small>
+    {{if $m.AutoUpdate}}<small class="usage-dim{{if $m.UpdateBlocked}} usage-blocked{{end}}" title="{{$m.MaintenanceHelp}}">{{if $m.UpdateBlocked}}Blocked · {{end}}{{$m.MaintenanceLabel}}</small>
     {{if $m.RunningVersion}}<small class="usage-dim">Running {{$m.RunningVersion}}{{if and $m.AvailableVersion (ne $m.AvailableVersion $m.RunningVersion)}} · Available {{$m.AvailableVersion}}{{end}}</small>{{end}}{{end}}
     {{else}}<span class="usage-update-hint">{{$m.UpdateHint}}</span>{{end}}
   </td>
@@ -622,7 +660,8 @@
       <header class="usage-detail-head"><h3 id="title-{{$id}}">{{$m.Name}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="{{$id}}" popovertargetaction="hide">Close</button></header>
       <p class="muted">{{$m.WorkerName}} · {{$p.Harness $m.Harness}} · {{$p.NativeAccount $m.NativeLabel}}</p>
       {{if $m.Revision}}
-      <p><strong>Quota monitoring</strong> · {{$m.StatusLabel}}</p>
+      <p><strong>{{if $m.Selected}}Active{{else}}Paused{{end}}</strong> · {{$m.StatusLabel}}</p>
+      <p class="help">{{$m.Method}}</p>
       {{with $m.StatusHelp}}<p class="help">{{.}}</p>{{end}}
       {{if or $m.LastCheck $m.LastEvidence $m.LastPrompt $m.NextCheck}}
       <dl class="usage-facts">
@@ -634,8 +673,10 @@
       {{end}}
       <section class="usage-window" aria-labelledby="maintenance-{{$id}}">
         <h4 id="maintenance-{{$id}}">Harness maintenance</h4>
-        <p>{{$m.MaintenanceLabel}}</p>
-        {{if and $m.AutoUpdate (eq $m.UpdateStatus "not_shared")}}<p class="help">Private maintenance needs Linux Worker v0.35.19 or later, a current access map, and an active Worker that allows changes. Leave console sharing off if it is private.</p>{{end}}
+        <p>{{if $m.AutoUpdate}}Updates enabled · {{end}}{{$m.MaintenanceLabel}}</p>
+        {{with $m.MaintenanceHelp}}<p class="help">{{.}}</p>{{end}}
+        {{if and $m.AutoUpdate $m.NextUpdate}}<p class="help">Next update check · {{$p.At $m.NextUpdate}}</p>{{end}}
+
         {{if and $m.AutoUpdate (eq $m.UpdateStatus "unsupported")}}<p class="help">{{if eq $m.Harness "claude"}}The Worker needs a verified native Claude Code installation. It will not replace a custom launcher or change a managed installation.{{else}}The Worker needs a supported user-local npm or signed standalone Codex installation. It cannot change a pinned, managed or shared package.{{end}}</p>{{end}}
         {{if or $m.RunningVersion $m.AvailableVersion $m.LastUpdateCheck}}
         <dl class="usage-facts">{{if $m.RunningVersion}}<div><dt>Running version</dt><dd>{{$m.RunningVersion}}</dd></div>{{end}}{{if $m.AvailableVersion}}<div><dt>Available version</dt><dd>{{$m.AvailableVersion}}</dd></div>{{end}}{{if $m.LastUpdateCheck}}<div><dt>Last maintenance check</dt><dd>{{$p.At $m.LastUpdateCheck}}</dd></div>{{end}}</dl>
@@ -676,7 +717,7 @@
   <input type="hidden" name="monitor_account" value="{{$m.AccountID}}">
   <input type="hidden" name="monitor_binding" value="{{$m.ResumeBinding}}">
   {{if not $m.Retired}}
-  <button type="submit" class="btn btn-secondary usage-compact" data-control="allow-refresh">Allow refresh<span class="sr-only"> when {{$m.Name}} is idle, even when private</span></button>
+  <button type="submit" class="btn btn-secondary usage-compact" data-control="allow-refresh" title="Allow one short Haiku fallback on this private account when eligible">Allow Haiku<span class="sr-only"> refresh when {{$m.Name}} is idle, even when private</span></button>
   {{else}}
   <button type="submit" class="btn usage-compact" data-control="resume-monitor">{{if $m.FirstAccount}}Select account{{else}}Resume monitoring{{end}}<span class="sr-only"> {{$m.NativeLabel}} for {{$m.Name}}</span></button>
   {{end}}

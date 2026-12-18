@@ -29,10 +29,8 @@ import (
 
 type monitorChangingHost struct {
 	*tmux.Host
-	listUsage    func(context.Context) ([]term.Session, error)
-	beforePaste  func(term.PaneRef)
-	afterPaste   func(context.Context)
-	beforeSubmit func(term.PaneRef)
+	listUsage     func(context.Context) ([]term.Session, error)
+	beforeConfirm func(context.Context, term.PaneRef)
 }
 
 func (h *monitorChangingHost) ListUsageSessions(ctx context.Context) ([]term.Session, error) {
@@ -42,22 +40,11 @@ func (h *monitorChangingHost) ListUsageSessions(ctx context.Context) ([]term.Ses
 	return h.Host.ListUsageSessions(ctx)
 }
 
-func (h *monitorChangingHost) PasteUsageMonitor(ctx context.Context, p term.PaneRef, sid string, c ops.Cursor, row string) error {
-	if h.beforePaste != nil {
-		h.beforePaste(p)
+func (h *monitorChangingHost) ConfirmUsageMonitorIdle(ctx context.Context, p term.PaneRef, sid string, c ops.Cursor, row string) bool {
+	if h.beforeConfirm != nil {
+		h.beforeConfirm(ctx, p)
 	}
-	err := h.Host.PasteUsageMonitor(ctx, p, sid, c, row)
-	if err == nil && h.afterPaste != nil {
-		h.afterPaste(ctx)
-	}
-	return err
-}
-
-func (h *monitorChangingHost) SubmitUsageMonitor(ctx context.Context, p term.PaneRef, sid string, c ops.Cursor, row string) error {
-	if h.beforeSubmit != nil {
-		h.beforeSubmit(p)
-	}
-	return h.Host.SubmitUsageMonitor(ctx, p, sid, c, row)
+	return h.Host.ConfirmUsageMonitorIdle(ctx, p, sid, c, row)
 }
 
 // A process umask of 0002 otherwise leaves the test home writable by
@@ -154,12 +141,6 @@ func TestUsageMonitorConsoleFixture(t *testing.T) {
 		} else if b >= ' ' && b <= '~' {
 			draft += string(b)
 		}
-		if os.Getenv("MINION_TEST_MONITOR_CHANGE") == "1" && draft == ops.UsageMonitorPrompt {
-			draft = "x" + draft[1:]
-		}
-		if os.Getenv("MINION_TEST_MONITOR_CHANGE") == "account" && draft == ops.UsageMonitorPrompt {
-			writeMonitorFixture(t, filepath.Join(os.Getenv("CLAUDE_CONFIG_DIR"), "auth-fixture"), `{"loggedIn":true,"authMethod":"claude.ai","accountId":"new"}`, 0o600)
-		}
 		paint(draft)
 	}
 }
@@ -175,21 +156,42 @@ func TestUsageMonitorTmux(t *testing.T) {
 	cases := []monitorCase{
 		{name: "verified_and_once", outcome: ops.OutcomeDelivered},
 		{name: "private_link", action: "private", outcome: ops.OutcomeDelivered},
-		{name: "private_stream_reset", action: "private_stream_reset", outcome: ops.OutcomePartial, reason: "monitor_unavailable"},
-		{name: "private_pause_after_paste", action: "private_pause_after_paste", outcome: ops.OutcomePartial, reason: "monitor_not_shared"},
+		{name: "private_stream_reset", action: "private_stream_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
+		{name: "shared_stream_reset", action: "shared_stream_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
+		{name: "shared_pause_before_turn", action: "shared_pause", outcome: ops.OutcomeFailedNotSent, reason: "monitor_not_shared"},
+		{name: "private_pause_before_turn", action: "private_pause", outcome: ops.OutcomeFailedNotSent, reason: "monitor_not_shared"},
 		{name: "private_draft", action: "private", draft: "do not send", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
 		{name: "private_wrong_account", action: "private", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"other"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_changed"},
 		{name: "private_direct", action: "private_direct"},
 		{name: "private_preview", action: "private_preview"},
 		{name: "verified_wrap", action: "wrapped", outcome: ops.OutcomeDelivered},
+		{name: "verified_xdg_install", action: "xdg", outcome: ops.OutcomeDelivered},
 		{name: "painted_caret", change: "painted", outcome: ops.OutcomeDelivered},
 		{name: "painted_draft", change: "painted", draft: "draft", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
 		{name: "draft", draft: "unfinished owner text", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
-		{name: "changed_after_paste", change: "1", outcome: ops.OutcomePartial, reason: "monitor_busy"},
-		{name: "duplicate_staged_row", change: "duplicate", outcome: ops.OutcomePartial, reason: "monitor_editor_unavailable"},
-		{name: "empty_row_changed_in_tmux_queue", action: "race_paste", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
-		{name: "same_length_staged_row_changed_in_tmux_queue", action: "race_enter", outcome: ops.OutcomePartial, reason: "monitor_busy"},
-		{name: "account_changed_after_paste", change: "account", outcome: ops.OutcomePartial, reason: "monitor_changed"},
+		{name: "editor_changes_before_turn", action: "race_editor", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
+		{name: "account_changes_during_preflight", action: "account_changed", outcome: ops.OutcomeFailedNotSent, reason: "monitor_changed"},
+		{name: "harness_replaced_during_preflight", action: "replace_cli", outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
+		{name: "supported_after_upgrade", action: "updated_cli", outcome: ops.OutcomeDelivered},
+		{name: "unknown_plugin_after_upgrade", action: "updated_plugin", outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
+		{name: "active_model_substitution", action: "updated_model", outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
+		{name: "unexpected_mcp_server", action: "mcp", outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
+		{name: "unexpected_tool_request", action: "tool", outcome: ops.OutcomeUnknown, reason: "monitor_unavailable"},
+		{name: "unknown_quota_response", action: "quota_missing", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_unknown_window", action: "quota_unknown_window", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_duplicate_limit", action: "quota_duplicate_limit", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_invalid_value", action: "quota_invalid_value", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_invalid_reset", action: "quota_invalid_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_missing_value", action: "quota_missing_value", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_model_window_invalid", action: "quota_model_window_invalid", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_expired_and_unrecognized", action: "quota_expired_and_unrecognized", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_missing_windows", action: "quota_missing_windows", outcome: ops.OutcomeDelivered},
+		{name: "team_subscription_native_only", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
+		{name: "enterprise_subscription_native_only", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"enterprise"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
+		{name: "unsupported_detached_protocol", action: "unsupported_detached_protocol", outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
+		{name: "different_model_in_turn_receipt", action: "bad_receipt", outcome: ops.OutcomeUnknown, reason: "monitor_unavailable"},
+		{name: "native_quota_avoids_turn", action: "native", outcome: ops.OutcomeFailedNotSent, reason: "monitor_native"},
+		{name: "stale_native_quota_allows_check", action: "stale_native", outcome: ops.OutcomeDelivered},
 		{name: "wrong_account", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"other"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_changed"},
 		{name: "signed_out", login: `{"loggedIn":false,"authMethod":"none"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_signed_out"},
 		{name: "ambiguous_auth", login: `{"authMethod":"none"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
@@ -235,18 +237,6 @@ func TestUsageMonitorTmux(t *testing.T) {
 			ex, srv := realExecutorWith(t, func(srv *tmuxtest.Server, host term.SessionHost) term.SessionHost {
 				h := &monitorChangingHost{Host: host.(*tmux.Host)}
 				syntheticHost = h
-				switch tc.action {
-				case "race_paste":
-					h.beforePaste = func(p term.PaneRef) {
-						srv.SendKeys(p.ID, "!")
-						srv.WaitFor(p.ID, "\nx\n", 3*time.Second)
-					}
-				case "race_enter":
-					h.beforeSubmit = func(p term.PaneRef) {
-						srv.SendKeys(p.ID, "!")
-						srv.WaitFor(p.ID, "xeply OK only. No tools.", 3*time.Second)
-					}
-				}
 				return h
 			})
 			st := ex.state.(*store.Store)
@@ -280,10 +270,34 @@ func TestUsageMonitorTmux(t *testing.T) {
 			if login == "" {
 				login = `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test"}`
 			}
-			writeMonitorFixture(t, filepath.Join(profile, "auth-fixture"), login, 0o600)
-			writeMonitorFixture(t, filepath.Join(dir, "claude"), "#!/bin/sh\n[ \"$*\" = 'auth status' ] || exit 2\ncat -- \"$CLAUDE_CONFIG_DIR/auth-fixture\"\n", 0o700)
+			var auth map[string]any
+			if err := json.Unmarshal([]byte(login), &auth); err != nil {
+				t.Fatal(err)
+			}
+			auth["apiProvider"], auth["email"] = "firstParty", "monitor@example.invalid"
+			if auth["subscriptionType"] == nil {
+				auth["subscriptionType"] = "max"
+			}
+			authFixture, _ := json.Marshal(auth)
+			writeMonitorFixture(t, filepath.Join(profile, "auth-fixture"), string(authFixture), 0o600)
+			writeMonitorFixture(t, filepath.Join(dir, "claude"), `#!/bin/sh
+[ "$*" = 'auth status' ] || exit 2
+cat -- "$CLAUDE_CONFIG_DIR/auth-fixture"
+`, 0o700)
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("CLAUDE_CONFIG_DIR", "")
+			writeMonitorFixture(t, filepath.Join(profile, "scenario"), tc.action, 0o600)
+			var dataHome string
+			if tc.action == "xdg" {
+				dataHome = filepath.Join(profile, "data")
+			}
+			launcher := installClaudeMonitorFixture(t, dir, dataHome, claudeMonitorMinVersion)
+			if strings.HasPrefix(tc.action, "updated_") {
+				next := installClaudeMonitorFixture(t, dir, dataHome, "2.1.352")
+				if next != launcher {
+					t.Fatal("fixture launcher changed paths")
+				}
+			}
 			file := filepath.Join(dir, "submitted")
 			exe, err := os.Executable()
 			if err != nil {
@@ -293,10 +307,13 @@ func TestUsageMonitorTmux(t *testing.T) {
 			if err := os.Symlink(exe, child); err != nil {
 				t.Fatal(err)
 			}
-			fixture := []string{"env", "ANTHROPIC_API_KEY=", "ANTHROPIC_AUTH_TOKEN=", "ANTHROPIC_BASE_URL=", "CLAUDE_CODE_OAUTH_TOKEN=",
+			fixture := []string{"env", "-i", "PATH=/usr/bin:/bin", "TERM=xterm-256color", "HOME=" + dir, "ANTHROPIC_API_KEY=", "ANTHROPIC_AUTH_TOKEN=", "ANTHROPIC_BASE_URL=", "CLAUDE_CODE_OAUTH_TOKEN=",
 				"CLAUDE_CODE_USE_BEDROCK=", "CLAUDE_CODE_USE_VERTEX=", "CLAUDE_CODE_USE_FOUNDRY=", "CLAUDE_CONFIG_DIR=" + profile,
-				"MINION_TEST_MONITOR_CONSOLE=" + file, "MINION_TEST_MONITOR_DRAFT=" + tc.draft, "MINION_TEST_MONITOR_CHANGE=" + tc.change,
-				child, "-test.run=^TestUsageMonitorConsoleFixture$"}
+				"MINION_TEST_MONITOR_CONSOLE=" + file, "MINION_TEST_MONITOR_DRAFT=" + tc.draft, "MINION_TEST_MONITOR_CHANGE=" + tc.change}
+			if dataHome != "" {
+				fixture = append(fixture, "XDG_DATA_HOME="+dataHome)
+			}
+			fixture = append(fixture, child, "-test.run=^TestUsageMonitorConsoleFixture$")
 			if tc.action == "wrapped" {
 				fixture = append([]string{"sh", "-c", `"$@"; :`, "monitor-wrapper"}, fixture...)
 			}
@@ -399,6 +416,26 @@ func TestUsageMonitorTmux(t *testing.T) {
 				}
 			}
 			m.PrivatePrompt = strings.HasPrefix(tc.action, "private")
+			preflightReached := func() bool {
+				_, err := os.Stat(filepath.Join(profile, "preflight"))
+				return err == nil
+			}
+			switch tc.action {
+			case "race_editor":
+				syntheticHost.beforeConfirm = func(_ context.Context, p term.PaneRef) {
+					if preflightReached() {
+						srv.SendKeys(p.ID, "!")
+						srv.WaitFor(p.ID, "\nx\n", 3*time.Second)
+					}
+				}
+			case "replace_cli":
+				syntheticHost.beforeConfirm = func(context.Context, term.PaneRef) {
+					if preflightReached() {
+						installClaudeMonitorFixture(t, dir, dataHome, "2.1.352")
+					}
+				}
+			}
+
 			if tc.action == "unshared" || tc.action == "auth_unshared" || m.PrivatePrompt {
 				if err := st.SaveShare(store.ShareSelection{Mode: store.ShareSelect}); err != nil {
 					t.Fatal(err)
@@ -461,13 +498,15 @@ func TestUsageMonitorTmux(t *testing.T) {
 			}
 			write := func() ops.WriteResult {
 				t.Helper()
-				if tc.action == "private" || tc.action == "private_stream_reset" || tc.action == "private_pause_after_paste" {
+				if tc.action == "private" || strings.HasSuffix(tc.action, "_stream_reset") || strings.HasSuffix(tc.action, "_pause") {
 					var onStream func(*fakeOpStream)
 					var workPaused func() bool
-					if tc.action == "private_stream_reset" {
+					if strings.HasSuffix(tc.action, "_stream_reset") {
 						onStream = func(st *fakeOpStream) {
-							syntheticHost.afterPaste = func(ctx context.Context) {
-								srv.WaitFor(socketTarget, ops.UsageMonitorPrompt, 3*time.Second)
+							syntheticHost.beforeConfirm = func(ctx context.Context, _ term.PaneRef) {
+								if !preflightReached() {
+									return
+								}
 								st.abandon()
 								select {
 								case <-ctx.Done():
@@ -476,12 +515,10 @@ func TestUsageMonitorTmux(t *testing.T) {
 							}
 						}
 					}
-					if tc.action == "private_pause_after_paste" {
-						paused := false
-						syntheticHost.afterPaste = func(context.Context) { paused = true }
-						workPaused = func() bool { return paused }
+					if strings.HasSuffix(tc.action, "_pause") {
+						workPaused = preflightReached
 					}
-					return privateMonitorCall(t, ex, owner, args, onStream, workPaused)
+					return usageMonitorStreamCall(t, ex, owner, args, onStream, workPaused)
 				}
 				got, err := ex.Execute(ctx, request)
 				var res ops.WriteResult
@@ -499,27 +536,22 @@ func TestUsageMonitorTmux(t *testing.T) {
 			if res := write(); res.Outcome != tc.outcome || res.Reason != tc.reason || res.Forceable || res.Pane != nil {
 				t.Fatalf("write result = %+v, want %s/%s", res, tc.outcome, tc.reason)
 			}
-			if tc.outcome == ops.OutcomeFailedNotSent && tc.action != "shell" && tc.action != "race_paste" && srv.Capture(socketTarget) != before {
-				t.Fatal("a no-send result changed the pane")
-			}
-			if tc.outcome == ops.OutcomePartial {
-				after := srv.Capture(socketTarget)
-				if res := write(); res.Outcome != ops.OutcomePartial || res.Reason != tc.reason || srv.Capture(socketTarget) != after {
-					t.Fatalf("a repeat of partial delivery affected the pane or changed its result: %+v", res)
-				}
+			if tc.action != "shell" && tc.action != "race_editor" && srv.Capture(socketTarget) != before {
+				t.Fatal("the isolated refresh changed the interactive pane")
 			}
 			if tc.outcome == ops.OutcomeDelivered {
 				if res := write(); res.Outcome != ops.OutcomeDelivered {
 					t.Fatalf("changed cached outcome = %+v", res)
 				}
-				eventually(t, func() bool {
-					out, _ := os.ReadFile(file)
-					return string(out) == ops.UsageMonitorPrompt+"\n"
-				})
 			}
-			out, _ := os.ReadFile(file)
-			if (tc.outcome == ops.OutcomeDelivered && string(out) != ops.UsageMonitorPrompt+"\n") || (tc.outcome != ops.OutcomeDelivered && len(out) > 0) {
-				t.Fatalf("unexpected submitted bytes: %q", out)
+			out, _ := os.ReadFile(filepath.Join(profile, "isolated-turn"))
+			if (tc.outcome == ops.OutcomeDelivered && string(out) != ops.UsageMonitorPrompt+"\n") ||
+				(tc.outcome == ops.OutcomeFailedNotSent && len(out) > 0) ||
+				(tc.outcome == ops.OutcomeUnknown && string(out) != ops.UsageMonitorPrompt+"\n") {
+				t.Fatalf("unexpected isolated submissions: %q", out)
+			}
+			if out, _ := os.ReadFile(file); len(out) > 0 {
+				t.Fatalf("monitor typed into the conversation: %q", out)
 			}
 		})
 	}
@@ -582,7 +614,7 @@ func TestUsageMonitorPaintedCaretRequiresExactPosition(t *testing.T) {
 
 // Use the authenticated operation stream, including its access map. A bare
 // Executor call carrying the same monitor body cannot open a private console.
-func privateMonitorCall(t *testing.T, ex *Executor, owner string, a ops.SendTextArgs, onStream func(*fakeOpStream), paused func() bool) ops.WriteResult {
+func usageMonitorStreamCall(t *testing.T, ex *Executor, owner string, a ops.SendTextArgs, onStream func(*fakeOpStream), paused func() bool) ops.WriteResult {
 	t.Helper()
 	server, err := NewOpServer(OpServerConfig{Executor: ex, Policy: ex.policy, WorkPaused: paused})
 	if err != nil {
@@ -599,15 +631,123 @@ func privateMonitorCall(t *testing.T, ex *Executor, owner string, a ops.SendText
 	}
 	server.ServeStream(withLink(t.Context(), link), stream)
 	if got := stream.types(t); !slices.Equal(got, []string{proto.TypeOpResult}) {
-		t.Fatalf("private refresh refused by authenticated Worker: %v", stream.errorFrame(t).Code)
+		t.Fatalf("refresh refused by authenticated Worker: %v", stream.errorFrame(t).Code)
 	}
 	var frame OpResultFrame
 	var result ops.WriteResult
 	if json.Unmarshal(stream.frame(0), &frame) != nil || json.Unmarshal(frame.Result, &result) != nil {
 		t.Fatal("invalid monitor result")
 	}
-	if err := ex.checkPolicy(t.Context(), a.Target, true); err == nil {
-		t.Fatal("private monitor opened console access")
+	if err := ex.checkPolicy(t.Context(), a.Target, true); (err != nil) != a.Monitor.PrivatePrompt {
+		t.Fatal("monitor changed console access")
 	}
 	return result
 }
+
+func installClaudeMonitorFixture(t *testing.T, home, dataHome, version string) string {
+	t.Helper()
+	if dataHome == "" {
+		dataHome = filepath.Join(home, ".local", "share")
+	}
+	versions := filepath.Join(dataHome, "claude", "versions")
+	bin := filepath.Join(home, ".local", "bin", "claude")
+	for _, dir := range []string{versions, filepath.Dir(bin)} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := filepath.Join(versions, version)
+	script := strings.ReplaceAll(claudeMonitorFixtureScript, "FIXTURE_VERSION", version)
+	writeMonitorFixture(t, file, script, 0o700)
+	if err := os.Remove(bin); err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(file, bin); err != nil {
+		t.Fatal(err)
+	}
+	return bin
+}
+
+const claudeMonitorFixtureScript = `#!/bin/sh
+case "$*" in
+  *"auth status") cat "$CLAUDE_CONFIG_DIR/auth-fixture"; exit ;;
+esac
+test -n "$CLAUDE_CONFIG_DIR" && test "$CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK" = 1 || exit 2
+test "$CLAUDE_CODE_MAX_RETRIES" = 0 && test "$CLAUDE_CODE_MAX_OUTPUT_TOKENS" = 16 || exit 2
+case "$*" in
+  *"--no-session-persistence --system-prompt-snapshot off --safe-mode --restricted --setting-sources "*) ;;
+  *) exit 2 ;;
+esac
+case "$*" in
+  *"--tools  --disallowed-tools * --strict-mcp-config --mcp-config "*) ;;
+  *) exit 2 ;;
+esac
+case "$*" in
+  *"--model claude-haiku-5-5 --effort low") ;;
+  *) exit 2 ;;
+esac
+mode=$(cat "$CLAUDE_CONFIG_DIR/scenario")
+session=00000000-0000-4000-8000-000000000003
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"subtype":"initialize"'*)
+      capabilities='["get_usage_detached_v1"]'
+      [ "$mode" != unsupported_detached_protocol ] || capabilities='[]'
+      response='{"capabilities":'"$capabilities"',"account":{"email":"monitor@example.invalid","apiProvider":"firstParty","subscriptionType":"Claude Max"},"claude_code_version":"FIXTURE_VERSION","current_permission_mode":"dontAsk","session_state":"idle","fast_mode_state":"off","work_in_flight":{"busy":false,"background_tasks":0,"session_crons":0},"models":[{"value":"haiku","resolvedModel":"claude-haiku-5-5","supportedEffortLevels":["low"]}]}'
+      ;;
+    *'"subtype":"get_settings"'*)
+      active=claude-haiku-5-5
+      [ "$mode" != updated_model ] || active=claude-opus-5-5
+      response='{"effective":` + claudeMonitorSettings + `,"sources":[{"source":"flagSettings"}],"served_settings_state":"ineligible","applied":{"model":"'"$active"'","effort":"low","apiProvider":"firstParty"}}'
+      ;;
+    *'"subtype":"mcp_status"'*)
+      response='{"mcpServers":[]}'
+      [ "$mode" != mcp ] || response='{"mcpServers":[{"name":"unverified"}]}'
+      ;;
+    *'"subtype":"reload_plugins"'*)
+      active='[]'
+      [ "$mode" != updated_plugin ] || active='[{"name":"new-vendor-plugin"}]'
+      response='{"commands":[],"agents":[],"plugins":'"$active"',"mcpServers":[],"error_count":0,"held":false}'
+      ;;
+    *'"subtype":"get_usage"'*)
+      touch "$CLAUDE_CONFIG_DIR/preflight"
+      case "$mode" in
+        account_changed)
+          printf '%s' '{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","accountId":"other","email":"other@example.invalid","subscriptionType":"max"}' > "$CLAUDE_CONFIG_DIR/auth-fixture"
+          ;;
+      esac
+      limits='null'
+      [ "$mode" != native ] || limits='{"five_hour":{"utilization":3,"resets_at":"2099-12-01T04:30:00Z"}}'
+      [ "$mode" != stale_native ] || limits='{"five_hour":{"utilization":3,"resets_at":"2000-12-01T04:30:00Z"}}'
+      case "$mode" in
+        quota_unknown_window) limits='{"new_cycle":{"utilization":90,"resets_at":"2099-12-01T04:30:00Z"}}' ;;
+        quota_duplicate_limit) limits='{"five_hour":{"utilization":90,"resets_at":"2099-12-01T04:30:00Z"},"five_hour":null}' ;;
+        quota_invalid_value) limits='{"five_hour":{"utilization":101,"resets_at":"2000-12-01T04:30:00Z"}}' ;;
+        quota_invalid_reset) limits='{"five_hour":{"utilization":10,"resets_at":"invalid"}}' ;;
+        quota_missing_value) limits='{"five_hour":{"resets_at":"2000-12-01T04:30:00Z"}}' ;;
+        quota_model_window_invalid) limits='{"model_scoped":[{"utilization":30,"resets_at":"2000-12-01T04:30:00Z"}]}' ;;
+        quota_expired_and_unrecognized) limits='{"five_hour":{"utilization":81,"resets_at":"2000-12-01T04:30:00Z"},"new_cycle":{}}' ;;
+        quota_missing_windows) limits='{"five_hour":null,"model_scoped":[]}' ;;
+      esac
+      response='{"subscription_type":"max","rate_limits_available":true,"rate_limits":'"$limits"'}'
+      [ "$mode" != quota_missing ] || response='{"subscription_type":"max","rate_limits_available":true}'
+      ;;
+    *'"type":"user"'*)
+      printf '%s\n' "$line" | sed -n 's/.*"content":"\([^"]*\)".*/\1/p' >> "$CLAUDE_CONFIG_DIR/isolated-turn"
+      printf '%s\n' '{"type":"system","subtype":"init","session_id":"'"$session"'","cwd":"'"$PWD"'","model":"claude-haiku-5-5","claude_code_version":"FIXTURE_VERSION","permissionMode":"dontAsk","apiKeySource":"none","tools":[],"mcp_servers":[],"skills":[],"plugins":[]}'
+      if [ "$mode" = tool ]; then
+        printf '%s\n' '{"type":"control_request","request":{"subtype":"can_use_tool","tool_name":"Bash"}}'
+        continue
+      fi
+      printf '%s\n' '{"type":"assistant","session_id":"'"$session"'","parent_tool_use_id":null,"message":{"model":"claude-haiku-5-5","content":[{"type":"text","text":"OK"}]}}'
+      model=claude-haiku-5-5
+      [ "$mode" != bad_receipt ] || model=claude-opus-5-5
+      printf '%s\n' '{"type":"result","subtype":"success","session_id":"'"$session"'","is_error":false,"num_turns":1,"modelUsage":{"'"$model"'":{"inputTokens":12,"outputTokens":2}}}'
+      continue
+      ;;
+    *) exit 2 ;;
+  esac
+  printf '%s\n' '{"type":"control_response","response":{"request_id":"'"$id"'","subtype":"success","response":'"$response"'}}'
+done
+`

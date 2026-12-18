@@ -132,3 +132,44 @@ func TestPrivateMonitorScope(t *testing.T) {
 		t.Fatal("removal granted input")
 	}
 }
+
+func TestSavedUsageMonitorStrictChoices(t *testing.T) {
+	base := UsageMonitorSetArgs{Enabled: true, WorkerID: NewUUIDv7(), SessionID: UsageID("saved-session"),
+		AccountID: UsageID("verified-account"), Binding: UsageID("displayed-binding"), Revision: NewUUIDv7()}
+	for _, tt := range []struct {
+		action  string
+		updates *bool
+		want    bool
+	}{
+		{"resume", nil, true},
+		{"resume", new(true), false},
+		{"updates_on", new(true), true},
+		{"updates_on", nil, false},
+		{"updates_on", new(false), false},
+		{"resume_and_update", new(true), true},
+		{"resume_and_update", nil, false},
+		{"resume_and_update", new(false), false},
+		{"updates_off", new(false), false},
+		{"start", nil, false},
+	} {
+		a := base
+		a.SavedAction, a.AutoUpdate = tt.action, tt.updates
+		if err := a.Validate(); (err == nil) != tt.want {
+			t.Errorf("%s with updates %v: %v, want valid=%t", tt.action, tt.updates, err, tt.want)
+		}
+	}
+	for name, alter := range map[string]func(*UsageMonitorSetArgs){
+		"enable required":    func(a *UsageMonitorSetArgs) { a.Enabled = false },
+		"existing revision":  func(a *UsageMonitorSetArgs) { a.Revision = "" },
+		"displayed binding":  func(a *UsageMonitorSetArgs) { a.Binding = "" },
+		"verified account":   func(a *UsageMonitorSetArgs) { a.AccountID = "" },
+		"no prompt approval": func(a *UsageMonitorSetArgs) { a.PrivatePrompt = true },
+	} {
+		a := base
+		a.SavedAction, a.AutoUpdate = "resume_and_update", new(true)
+		alter(&a)
+		if a.Validate() == nil {
+			t.Errorf("accepted saved action without %s", name)
+		}
+	}
+}

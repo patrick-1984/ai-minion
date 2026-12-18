@@ -48,9 +48,13 @@ func maintenanceSelection(ctx context.Context, tx *sql.Tx, job MonitorJob, now t
 		return false, err
 	}
 	provider := job.Harness == "claude" && job.Provider == "Anthropic" || job.Harness == "codex" && job.Provider == "OpenAI"
-	return provider && row.Provider == job.Provider && row.AuthMode == "subscription" && row.AuthMode == job.AuthMode &&
-		!row.CustomEndpoint && row.Endpoint == "" && row.AccountID != "" && row.AccountID == job.AccountID &&
-		row.MonitorBinding != "" && row.MonitorBinding == job.Binding, nil
+	return provider && sameMaintenanceSession(job, row) && row.MonitorBinding != "" && row.MonitorBinding == job.Binding, nil
+}
+
+func sameMaintenanceSession(job MonitorJob, row ops.UsageSession) bool {
+	return row.Name == job.Name && row.Harness == job.Harness && row.Provider == job.Provider &&
+		row.AuthMode == "subscription" && row.AuthMode == job.AuthMode &&
+		!row.CustomEndpoint && row.Endpoint == "" && row.AccountID != "" && row.AccountID == job.AccountID
 }
 
 // ClaimUsageMaintenance serializes this Worker and excludes its selected
@@ -69,7 +73,7 @@ func (s *Store) ClaimUsageMaintenance(ctx context.Context, now time.Time) (job M
 		}
 		job, e = scanMonitor(tx.QueryRowContext(ctx, `SELECT `+monitorColumns+` FROM usage_monitors m
 			WHERE m.auto_update=1 AND m.next_update>0 AND m.next_update<=? AND m.next_check>0
-			AND m.attempt_until<=? AND m.update_attempt=''
+			AND m.attempt_until<=? AND m.update_attempt='' AND m.handoff_previous_binding=''
 			AND NOT EXISTS(SELECT 1 FROM usage_monitors other WHERE other.worker_id=m.worker_id AND other.update_attempt<>'')
 			ORDER BY m.next_update,m.session_id LIMIT 1`, at, at))
 		if errors.Is(e, sql.ErrNoRows) {
@@ -101,7 +105,8 @@ func (s *Store) ClaimUsageMaintenance(ctx context.Context, now time.Time) (job M
 
 const maintenanceActive = `m.session_id=? AND m.worker_id=? AND m.owner_id=? AND m.revision=?
 	AND m.update_attempt=? AND m.update_attempt<>'' AND m.update_until>? AND m.binding=? AND m.account_id=?
- AND m.name=? AND m.harness=? AND m.provider=? AND m.auth_mode=? AND m.next_check>0 AND m.auto_update=1
+	AND m.name=? AND m.harness=? AND m.provider=? AND m.auth_mode=? AND m.next_check>0 AND m.auto_update=1
+	AND m.handoff_previous_binding=''
 	AND EXISTS(SELECT 1 FROM workers w WHERE w.id=m.worker_id AND w.owner_id=m.owner_id AND w.approval='approved')
 	AND ` + monitorOwnerEligible
 
@@ -175,31 +180,42 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 			return ErrMonitorConflict
 		}
 		binding, revision := j.Binding, j.Revision
+		var previousBinding string
+		var handoffUntil int64
 		if r.Status == "resumed" {
 			row, err := currentUsageMonitorSession(ctx, tx, j.WorkerID, j.SessionID)
 			if err != nil && !errors.Is(err, ErrNotFound) {
 				return err
 			}
-			if err != nil || row.Name != j.Name || row.Harness != j.Harness || row.Provider != j.Provider ||
-				row.AuthMode != j.AuthMode || row.CustomEndpoint || row.Endpoint != "" ||
-				row.AccountID != "" && row.AccountID != j.AccountID ||
-				row.MonitorBinding != "" && row.MonitorBinding != j.Binding && row.MonitorBinding != r.Binding {
+			if err != nil || !sameMaintenanceSession(j, row) ||
+				row.MonitorBinding != j.Binding && row.MonitorBinding != r.Binding {
 				r = ops.UsageMaintenanceResult{Status: "changed"}
 			} else {
 				binding, revision = r.Binding, NewID()
+				if row.MonitorBinding == j.Binding && binding != j.Binding {
+					previousBinding = j.Binding
+					handoffUntil = now.Add(usageHandoffGrace).UnixMilli()
+				}
 			}
 		}
 		next := int64(0)
 		if after := maintenanceRetry(r.Status); after > 0 {
 			next = now.Add(after).UnixMilli()
 		}
+		status := r.Status
+		if r.Status == "unsupported" && r.Detail != "" {
+			status = r.Detail
+		}
 		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_status=?,last_update_check=?,next_update=?,
 			running_version=?,available_version=?,update_attempt='',update_until=0,update_sent=0,
+			handoff_previous_binding=?,handoff_until=?,
+			status=CASE WHEN ?<>'' THEN 'handoff_pending' ELSE status END,
 			binding=?,revision=?,next_check=CASE WHEN ?='resumed' THEN ? ELSE next_check END,
 			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END
 			WHERE session_id=? AND revision=? AND update_attempt=?`,
-			r.Status, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion, binding, revision,
-			r.Status, now.Add(time.Minute).UnixMilli(), r.Status, j.SessionID, j.Revision, j.AttemptID)
+			status, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion,
+			previousBinding, handoffUntil, previousBinding, binding, revision,
+			r.Status, now.Add(usageHandoffRetry).UnixMilli(), r.Status, j.SessionID, j.Revision, j.AttemptID)
 		return err
 	})
 }

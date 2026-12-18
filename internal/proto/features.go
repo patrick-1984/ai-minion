@@ -84,6 +84,9 @@ const (
 	// FeatureUsagePrivateMonitorV1 supports a fixed owner-selected quota
 	// refresh without granting terminal access on an unshared session.
 	FeatureUsagePrivateMonitorV1 = "usage.monitor.private.v1"
+	// FeatureUsageMonitorModelV1 confines an optional monitor turn to
+	// an isolated low-cost harness. Older Workers may still report native data.
+	FeatureUsageMonitorModelV1 = "usage.monitor.model.v1"
 	// FeatureClaudeQuotaV1 qualifies the read-only Claude Code usage
 	// request. Older Workers only understand a Codex account lease.
 	FeatureClaudeQuotaV1 = "usage.claude_quota.v1"

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.35.22
+
+- [Subscription monitors](docs/guides/usage.md#monitor-a-subscription-from-a-session) distinguish active and paused selections, let an owner resume verified sessions together, and show why an update is blocked. A verified restart can wait for the matching inventory without losing both preferences.
+- Codex uses a native model-free check. The Linux Worker verifies the profile and model before any optional isolated Claude Haiku fallback, including after a harness change. It keeps interactive model selection and chat history intact.
+- [Harness updates](docs/guides/usage.md#automatically-update-a-monitored-harness) support verified user-local Claude data directories and report distinct installation and launch constraints.
+- This release updates the Hub image, Linux archives and Linux packages. Other components retain their prior signed builds.
+
 ## v0.35.21
 
 - [Usage](docs/guides/usage.md#read-your-budget-at-a-glance) compares each subscription with its own reset, marks the current point in the week and shows remaining time, recent spending and forecasts. The authenticated Hub API returns the same measures and running-session token coverage.

@@ -19,8 +19,7 @@ type usageMonitorHost interface {
 	UsageMonitorSupported() bool
 	UsageMonitorSnapshot(context.Context, term.PaneRef) (ops.Screen, error)
 	UsageMonitorInputSupported() bool
-	PasteUsageMonitor(context.Context, term.PaneRef, string, ops.Cursor, string) error
-	SubmitUsageMonitor(context.Context, term.PaneRef, string, ops.Cursor, string) error
+	ConfirmUsageMonitorIdle(context.Context, term.PaneRef, string, ops.Cursor, string) bool
 }
 
 type monitorGrantReader interface {
@@ -34,8 +33,8 @@ type monitorStateReader interface {
 
 // Set only by the authenticated operation server. A direct Executor
 // request, a console grant or a copied JSON body cannot supply this proof.
-type privatePromptLinkKey struct{}
-type privatePromptLink struct {
+type usageMonitorLinkKey struct{}
+type usageMonitorLink struct {
 	ctx           context.Context
 	owner, worker string
 	paused        func() bool
@@ -203,8 +202,8 @@ func (e *Executor) monitorIdle(ctx context.Context, current monitorSession) stri
 	return ""
 }
 
-// A local composer digest compares every visible row apart from the one
-// intentional text insertion. The digest never leaves a monitor request.
+// A local composer digest compares the editor before and after the CLI
+// preflight. The digest never leaves a monitor request.
 type monitorComposer struct {
 	cursor ops.Cursor
 	digest string
@@ -370,13 +369,13 @@ func (e *Executor) sendUsageMonitor(ctx context.Context, rq Request, op ops.Op, 
 			origin.Validate() != nil || e.usageRestricted.Load() != nil {
 			return apiErr(proto.CodeForbidden, "", "only the current Worker owner can authorize a monitor write")
 		}
-		if target.PrivatePrompt {
-			link, linked := ctx.Value(privatePromptLinkKey{}).(privatePromptLink)
-			if !linked || link.ctx == nil || link.ctx.Err() != nil || link.owner != owner || link.worker != workerID ||
-				link.paused != nil && link.paused() || rq.Map == nil || rq.FrameRequestID != args.RequestID ||
-				!target.Live(time.Now()) {
-				return apiErr(proto.CodeForbidden, "", "private refresh requires the current owner's live monitor")
-			}
+		link, linked := ctx.Value(usageMonitorLinkKey{}).(usageMonitorLink)
+		if !linked && (target.PrivatePrompt || rq.FrameRequestID != "") || target.PrivatePrompt && rq.Map == nil {
+			return apiErr(proto.CodeForbidden, "", "monitor refresh requires the current owner's live monitor")
+		}
+		if linked && (link.ctx == nil || link.ctx.Err() != nil || link.owner != owner || link.worker != workerID ||
+			link.paused != nil && link.paused() || rq.FrameRequestID != args.RequestID || !target.Live(time.Now())) {
+			return apiErr(proto.CodeForbidden, "", "monitor refresh requires the current owner's live monitor")
 		}
 		if err := e.checkPolicy(ctx, args.Target, !target.PrivatePrompt); err != nil {
 			return err
@@ -466,64 +465,23 @@ func (e *Executor) runUsageMonitor(ctx context.Context, rq Request, op ops.Op, d
 	if reason != "" {
 		return monitorOutcome(ops.OutcomeFailedNotSent, reason)
 	}
-	if reason := checkReady(); reason != "" {
-		return monitorOutcome(ops.OutcomeFailedNotSent, reason)
+	if !host.ConfirmUsageMonitorIdle(ctx, current.pane, current.session.HostID, empty.cursor, empty.row) {
+		return monitorOutcome(ops.OutcomeFailedNotSent, "busy")
 	}
-	if err := host.PasteUsageMonitor(ctx, current.pane, current.session.HostID, empty.cursor, empty.row); err != nil {
-		if errors.Is(err, term.ErrPaneChanged) || errors.Is(err, term.ErrNotFound) {
-			return monitorOutcome(ops.OutcomeFailedNotSent, "busy")
+	recheck := func() string {
+		if _, reason := verify(); reason != "" {
+			return reason
 		}
-		return monitorOutcome(ops.OutcomeUnknown, "unavailable")
-	}
-	// The native process may need a fraction of a second to draw the paste.
-	// Wait only for the exact bounded screen that we expect, before checking
-	// the account and all guards again. Never erase or submit an unproven draft.
-	paint, stop := context.WithTimeout(ctx, 600*time.Millisecond)
-	defer stop()
-	tick := time.NewTicker(30 * time.Millisecond)
-	defer tick.Stop()
-	lastReason := "editor_unavailable"
-	for {
-		staged, reason := e.monitorComposer(paint, current, ops.UsageMonitorPrompt)
-		if reason == "" && staged.digest == empty.digest {
-			break
+		composer, reason := e.monitorComposer(ctx, current, "")
+		if reason != "" {
+			return reason
 		}
-		if reason != "" && paint.Err() == nil {
-			lastReason = reason
+		if composer.digest != empty.digest ||
+			!host.ConfirmUsageMonitorIdle(ctx, current.pane, current.session.HostID, composer.cursor, composer.row) {
+			return "busy"
 		}
-		select {
-		case <-paint.Done():
-			if target.PrivatePrompt && ctx.Err() != nil {
-				return monitorOutcome(ops.OutcomePartial, "unavailable")
-			}
-			return monitorOutcome(ops.OutcomePartial, lastReason)
-		case <-tick.C:
-		}
+		return checkReady()
 	}
-	if _, reason := verify(); reason != "" {
-		return monitorOutcome(ops.OutcomePartial, reason)
-	}
-	if status := nativeMonitorStatus(ctx, target, current.process); status != "ready" {
-		return monitorOutcome(ops.OutcomePartial, status)
-	}
-	if _, reason := verify(); reason != "" {
-		return monitorOutcome(ops.OutcomePartial, reason)
-	}
-	staged, reason := e.monitorComposer(ctx, current, ops.UsageMonitorPrompt)
-	if reason != "" {
-		return monitorOutcome(ops.OutcomePartial, reason)
-	}
-	if staged.digest != empty.digest {
-		return monitorOutcome(ops.OutcomePartial, "editor_unavailable")
-	}
-	if reason := checkReady(); reason != "" {
-		return monitorOutcome(ops.OutcomePartial, reason)
-	}
-	if err := host.SubmitUsageMonitor(ctx, current.pane, current.session.HostID, staged.cursor, staged.row); err != nil {
-		if errors.Is(err, term.ErrPaneChanged) {
-			return monitorOutcome(ops.OutcomePartial, "busy")
-		}
-		return monitorOutcome(ops.OutcomeUnknown, "unavailable")
-	}
-	return monitorOutcome(ops.OutcomeDelivered, "")
+	outcome, reason := runClaudeMonitor(ctx, current.process, target, recheck)
+	return monitorOutcome(outcome, reason)
 }

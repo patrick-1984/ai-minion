@@ -59,7 +59,7 @@ hooks = true
 	if err := os.Remove(marker); err != nil {
 		t.Fatal(err)
 	}
-	if got := maintenanceTestCall(t, ex, owner, a); got.Status != "unsupported" || *transfers != 0 {
+	if got := maintenanceTestCall(t, ex, owner, a); got.Status != "unsupported" || got.Detail != "managed" || *transfers != 0 {
 		t.Fatalf("standalone pin was not respected: %+v", got)
 	}
 	maintenanceTestWrite(t, marker, []byte(filepath.Base(oldRelease)+"\n"), 0o600)
@@ -73,7 +73,7 @@ hooks = true
 		t.Fatalf("competing vendor install was not respected: %+v", blocked)
 	}
 	maintenanceTestWrite(t, configPath, []byte("model_provider = \"custom\"\n"+safeConfig), 0o600)
-	if got := maintenanceTestCall(t, ex, owner, a); got.Status != "unsupported" || *transfers != 0 {
+	if got := maintenanceTestCall(t, ex, owner, a); got.Status != "unsupported" || got.Detail != "launch_config" || *transfers != 0 {
 		t.Fatalf("custom routing was not refused: %+v", got)
 	}
 	maintenanceTestWrite(t, configPath, []byte(safeConfig), 0o600)
