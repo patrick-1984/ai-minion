@@ -165,6 +165,10 @@ func harnessUpdateText(h ops.HarnessUpdateState) string {
 		return "Update failed; retried at the next check"
 	case ops.HarnessUpdateTimeout:
 		return "Update timed out; retried at the next check"
+	case ops.HarnessUpdateCanceled:
+		return "Update interrupted by a Worker stop; retried at the next check"
+	case ops.HarnessUpdateNotStarted:
+		return "The updater could not be started; retried at the next check"
 	case ops.HarnessUpdateUnverified:
 		return "Updated, but the new version could not be verified"
 	case ops.HarnessUpdateSkipped:
@@ -177,6 +181,8 @@ func harnessUpdateText(h ops.HarnessUpdateState) string {
 			return "Skipped: a managed Codex background server would be restarted"
 		case ops.HarnessUpdateDetailUnsupported:
 			return "Skipped: no unattended updater"
+		case ops.HarnessUpdateDetailPinned:
+			return "Skipped: version pinned"
 		}
 		return "Skipped: installation not verified"
 	}
@@ -187,8 +193,12 @@ func harnessUpdateText(h ops.HarnessUpdateState) string {
 func harnessUpdatesLine(w ops.WorkerInfo, row *ops.UsageWorkerRow) (string, bool, bool) {
 	feature := slices.Contains(w.Features, proto.FeatureHarnessUpdatesV1)
 	switch {
+	case row != nil && row.HarnessUpdatesOff && row.HarnessUpdates != nil && row.HarnessUpdates.HubEnabled:
+		return "Turning automatic harness updates off; waiting for the Worker to confirm.", false, true
 	case row != nil && row.HarnessUpdatesOff:
 		return "Automatic harness updates are off for this Worker on the Hub.", false, true
+	case row != nil && row.HarnessUpdates != nil && !row.HarnessUpdates.HubEnabled:
+		return "Turning automatic harness updates on; waiting for the Worker to confirm.", true, true
 	case !feature && (row == nil || row.HarnessUpdates == nil):
 		if !w.Online {
 			return "Automatic harness updates: not reported yet (offline).", true, true

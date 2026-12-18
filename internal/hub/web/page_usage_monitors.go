@@ -511,7 +511,7 @@ func (m usageMonitorView) MaintenanceLabel() string {
 	case "current":
 		return "Running the latest supported version"
 	case "busy":
-		return "Update installed when due; the restart waits until the session is idle"
+		return "Updating, or waiting until the session is idle to restart"
 	case "installed":
 		if m.Harness == "codex" {
 			return "Update installed; restarts when the session is idle. Until then Codex keeps its current version until you restart it."

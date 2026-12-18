@@ -153,6 +153,7 @@ func TestHarnessesShowScheduledUpdates(t *testing.T) {
 		{ID: "new", Name: "Linux box", Owner: "alice", Online: true, Ops: usageOp, Features: []string{proto.FeatureHarnessUpdatesV1}},
 		{ID: "old", Name: "Old box", Owner: "alice", Online: true, Ops: usageOp},
 		{ID: "off", Name: "Quiet box", Owner: "alice", Online: true, Ops: usageOp, Features: []string{proto.FeatureHarnessUpdatesV1}},
+		{ID: "pending", Name: "Preview box", Owner: "alice", Online: true, Ops: usageOp, Features: []string{proto.FeatureHarnessUpdatesV1}},
 	}
 	report := &ops.HarnessUpdatesResult{Enabled: true, LocalEnabled: true, HubEnabled: true, IntervalSecs: 6 * 3600, NextCheckAt: &next,
 		Harnesses: []ops.HarnessUpdateState{
@@ -164,6 +165,8 @@ func TestHarnessesShowScheduledUpdates(t *testing.T) {
 			Inventory: []ops.UsageHarness{{Name: "claude", Version: "2.1.352", Status: "installed"}, {Name: "codex", Version: "0.179.0", Status: "installed"}}},
 		{ID: "old", InventoryAt: &at, Online: true, Inventory: []ops.UsageHarness{{Name: "codex", Version: "0.170.0", Status: "installed"}}},
 		{ID: "off", InventoryAt: &at, Online: true, HarnessUpdatesOff: true, Inventory: []ops.UsageHarness{{Name: "codex", Version: "0.179.0", Status: "installed"}}},
+		{ID: "pending", InventoryAt: &at, Online: true, HarnessUpdatesOff: true, HarnessUpdates: report, HarnessUpdatesAt: &at,
+			Inventory: []ops.UsageHarness{{Name: "codex", Version: "0.179.0", Status: "installed"}}},
 	}
 	f := newFakeOps().
 		reply(ops.OpAccountPrefs, ops.AccountPrefsResult{WantedHarnesses: []string{"claude", "codex"}}).
@@ -176,6 +179,7 @@ func TestHarnessesShowScheduledUpdates(t *testing.T) {
 	mustHave(t, body, "Updated 0.178.0 to 0.179.0", "Update failed (exit 3); retried at the next check",
 		"next check Nov 21 20:30 UTC", "Running sessions use the new version when they start again",
 		"Automatic harness updates need a newer Linux Worker.", "Automatic harness updates are off for this Worker on the Hub.",
+		"Turning automatic harness updates off; waiting for the Worker to confirm.",
 		"keep Claude Code and Codex current with the vendors", ">Turn off<", ">Turn on<")
 	res := onbPost(t, srv, "/harnesses/updates", url.Values{"for_user": {onbUserID}, "worker": {"new"}, "enabled": {"off"}})
 	if res.Code != 200 || res.Header().Get("HX-Refresh") != "true" && !strings.Contains(res.Body.String(), "off for this Worker") {

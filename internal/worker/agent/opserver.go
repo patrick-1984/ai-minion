@@ -1150,7 +1150,11 @@ func (s *OpServer) refuseOrigin(f OpRequestFrame, reason string, origin *proto.O
 // previewExempt reports whether an op stays open on a preview-only Worker
 // although it needs operate: worker_debug and worker_logs switch the Worker's
 // own log and read it, and reach no session (allow_debug_remote guards them).
-func previewExempt(op string) bool { return op == ops.OpWorkerDebug || op == ops.OpWorkerLogs }
+// harness_updates carries the Hub's switch of the scheduled harness updates
+// and reaches no session either, so a preview-only Worker still gets Off.
+func previewExempt(op string) bool {
+	return op == ops.OpWorkerDebug || op == ops.OpWorkerLogs || op == ops.OpHarnessUpdates
+}
 
 // IntersectActions intersects the actions a caller holds with the local
 // policy (AD-12: the local policy wins whatever the Hub sends). Unknown
