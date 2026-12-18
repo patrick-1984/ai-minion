@@ -230,7 +230,7 @@
 {{end}}
 
 {{define "usage_reset_forecast"}}
-<span class="usage-reset-forecast" data-status="{{.Status}}" data-evidence="{{.Evidence}}" data-risk="{{.Risk}}" title="{{.Description}}">
+<span class="usage-reset-forecast" data-status="{{.Status}}" data-evidence="{{.Evidence}}" data-basis="{{.Basis}}" data-risk="{{.Risk}}" title="{{.Description}}">
   <span class="usage-horizon" aria-hidden="true">At reset</span>
   <span class="usage-reset-value" aria-hidden="true">{{if eq .Evidence "if_unchanged"}}≈{{end}}{{.Value}}{{if .Partial}}<sup>*</sup>{{end}}{{with .Qualifier}} <span class="usage-reset-qualifier">{{.}}</span>{{end}}</span>
   <span class="sr-only">{{.Description}}</span>
@@ -351,7 +351,7 @@
   </div>
   {{end}}
   {{if .ForecastBasis}}<p class="help">Estimated usage · {{.ForecastBasis}}</p><span class="usage-prognosis">{{template "usage_forecasts" .}}</span>{{end}}
-  {{with .ResetForecast}}<div class="usage-reset-forecast-details" data-status="{{.Status}}" data-evidence="{{.Evidence}}" data-risk="{{.Risk}}">
+  {{with .ResetForecast}}<div class="usage-reset-forecast-details" data-status="{{.Status}}" data-evidence="{{.Evidence}}" data-basis="{{.Basis}}" data-risk="{{.Risk}}">
     <strong>At reset</strong> · {{.Result}}
     {{with .Note}}<p class="help">{{.}}</p>{{end}}
     {{with .Interval}}<p class="help">{{.}}</p>{{end}}

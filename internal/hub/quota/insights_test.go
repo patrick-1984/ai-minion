@@ -88,7 +88,7 @@ func TestResetForecastMeasured(t *testing.T) {
 			}
 			for _, now := range []int64{instant, instant + spacing} {
 				got := ResolveResetForecast(w, instant, now, Trend{Points: points}, NativeMatch{})
-				if got.Status != status || got.Evidence != "measured" || got.LookbackHours != 6 || got.Partial ||
+				if got.Status != status || got.Evidence != "measured" || got.LookbackHours != 6 || got.Partial || got.Basis != ResetBasisSixHours ||
 					got.From != points[0].At || got.To != instant || got.CoveredMS != tc.span || got.Risk != tc.risk ||
 					got.UsedPoints == nil || *got.UsedPoints != tc.spent || got.UsedPercent == nil || *got.UsedPercent != tc.capped ||
 					got.DemandPercent == nil || *got.DemandPercent != tc.demand {
@@ -103,19 +103,21 @@ func TestResetForecastBoundaries(t *testing.T) {
 	reset := instant + hourMS
 	const fifteenMinutes = hourMS / 4
 	for _, tc := range []struct {
-		name, status        string
+		name, status, basis string
 		duration, from, now int64
 		used                float64
 		change              func(*ops.UsageWindow)
 	}{
-		{name: "first balance", status: "insufficient_history", duration: weekMS, now: instant, used: 30},
-		{name: "outside tolerance", status: "insufficient_history", duration: weekMS, from: instant - 6*hourMS - spacing - 1, now: instant, used: 30},
-		{name: "weekly interval too short", status: "insufficient_history", duration: weekMS, from: instant - hourMS + 1, now: instant, used: 30},
-		{name: "five-hour minimum", status: "estimated", duration: 5 * hourMS, from: instant - fifteenMinutes, now: instant, used: 30},
-		{name: "five-hour interval too short", status: "insufficient_history", duration: 5 * hourMS, from: instant - fifteenMinutes + 1, now: instant, used: 30},
-		{name: "oldest eligible within five-hour cycle", status: "estimated", duration: 5 * hourMS, from: instant - 4*hourMS, now: instant, used: 30},
-		{name: "cross-cycle point", status: "insufficient_history", duration: 5 * hourMS, from: instant - 4*hourMS - 1, now: instant, used: 30},
-		{name: "earlier amount regressed", status: "insufficient_history", duration: weekMS, from: instant - 6*hourMS, now: instant, used: 10},
+		{name: "first balance uses the cycle average", status: "estimated", basis: ResetBasisCycleAverage, duration: weekMS, now: instant, used: 30},
+		{name: "first balance early in the cycle", status: "insufficient_history", duration: weekMS, now: instant, used: 30,
+			change: func(w *ops.UsageWindow) { w.ResetsAt = new(instant + weekMS - hourMS + 1) }},
+		{name: "longer interval outside tolerance", status: "estimated", basis: ResetBasisNearest, duration: weekMS, from: instant - 6*hourMS - spacing - 1, now: instant, used: 30},
+		{name: "weekly interval too short", status: "estimated", basis: ResetBasisCycleAverage, duration: weekMS, from: instant - hourMS + 1, now: instant, used: 30},
+		{name: "five-hour minimum", status: "estimated", basis: ResetBasisNearest, duration: 5 * hourMS, from: instant - fifteenMinutes, now: instant, used: 30},
+		{name: "five-hour interval too short", status: "estimated", basis: ResetBasisCycleAverage, duration: 5 * hourMS, from: instant - fifteenMinutes + 1, now: instant, used: 30},
+		{name: "oldest eligible within five-hour cycle", status: "estimated", basis: ResetBasisNearest, duration: 5 * hourMS, from: instant - 4*hourMS, now: instant, used: 30},
+		{name: "cross-cycle point", status: "estimated", basis: ResetBasisCycleAverage, duration: 5 * hourMS, from: instant - 4*hourMS - 1, now: instant, used: 30},
+		{name: "earlier amount regressed", status: "estimated", basis: ResetBasisCycleAverage, duration: weekMS, from: instant - 6*hourMS, now: instant, used: 10},
 		{name: "expired", status: "reset", duration: weekMS, from: instant - 6*hourMS, now: reset, used: 30},
 		{name: "stale", status: "stale", duration: weekMS, from: instant - 6*hourMS, now: instant + ops.UsageMeterMaxAge.Milliseconds() + 1, used: 30},
 		{name: "future measurement", status: "unknown", duration: weekMS, from: instant - 6*hourMS, now: instant - 1, used: 30},
@@ -136,7 +138,7 @@ func TestResetForecastBoundaries(t *testing.T) {
 			var points []Point
 			if tc.from != 0 {
 				points = append(points, Point{At: tc.from, Used: 20})
-				if tc.status == "estimated" && tc.from < instant-hourMS {
+				if tc.basis == ResetBasisNearest && tc.from < instant-hourMS {
 					points = append(points, Point{At: instant - hourMS, Used: 28})
 				}
 			}
@@ -147,9 +149,19 @@ func TestResetForecastBoundaries(t *testing.T) {
 			}
 			switch tc.status {
 			case "estimated":
-				if !got.Partial || got.From != tc.from || got.To != instant || got.CoveredMS != instant-tc.from ||
+				if start := *w.ResetsAt - *w.DurationMS; tc.basis == ResetBasisCycleAverage {
+					// The whole balance over the time since the cycle started, never a rejected point.
+					demand := round(tc.used + tc.used*float64(*w.ResetsAt-instant)/float64(instant-start))
+					if got.Basis != tc.basis || !got.Partial || got.Evidence != "measured" || got.From != start || got.To != instant ||
+						got.CoveredMS != instant-start || got.UsedPoints == nil || *got.UsedPoints != tc.used ||
+						got.DemandPercent == nil || *got.DemandPercent != demand || got.UsedPercent == nil || *got.UsedPercent != demand {
+						t.Fatalf("cycle average = %+v, want %g%% from the cycle start", got, demand)
+					}
+					break
+				}
+				if got.Basis != tc.basis || !got.Partial || got.From != tc.from || got.To != instant || got.CoveredMS != instant-tc.from ||
 					got.UsedPoints == nil || *got.UsedPoints != 10 {
-					t.Fatalf("short interval did not retain the oldest eligible observation: %+v", got)
+					t.Fatalf("another interval did not retain the observation nearest to six hours: %+v", got)
 				}
 			case "exhausted":
 				if got.Evidence != "measured" || got.Risk != "red" || got.UsedPercent == nil || *got.UsedPercent != 100 ||
@@ -161,6 +173,41 @@ func TestResetForecastBoundaries(t *testing.T) {
 					got.To != 0 || got.CoveredMS != 0 || got.UsedPoints != nil || got.Partial {
 					t.Fatalf("unavailable evidence produced a forecast or interval: %+v", got)
 				}
+			}
+		})
+	}
+}
+
+// A gap in reporting must not hide a usable longer interval, and the interval
+// nearest to six hours wins over both a very short and a very long one.
+func TestResetForecastNearestInterval(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		offset []int64 // hours before the endpoint, oldest first
+		want   int64
+	}{
+		{"only an older reading after a gap", []int64{9}, 9},
+		{"longer beats a much shorter one", []int64{7, 1}, 7},
+		{"shorter beats a much longer one", []int64{20, 5}, 5},
+		{"equal ratio prefers the longer", []int64{12, 3}, 12},
+		{"six hours beats every other interval", []int64{12, 6, 3}, 6},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := weekly(40, 48)
+			var points []Point
+			for _, h := range tc.offset {
+				points = append(points, Point{At: instant - h*hourMS, Used: 40 - float64(h)})
+			}
+			points = append(points, Point{At: instant, Used: 40})
+			got := ResolveResetForecast(w, instant, instant, Trend{Points: points}, NativeMatch{})
+			basis := ResetBasisNearest
+			if tc.want == 6 {
+				basis = ResetBasisSixHours
+			}
+			// One point an hour over any interval gives 40 + 48 at reset.
+			if got.Status != "estimated" || got.Basis != basis || got.Partial != (tc.want != 6) || got.From != instant-tc.want*hourMS ||
+				got.CoveredMS != tc.want*hourMS || got.UsedPercent == nil || *got.UsedPercent != 88 {
+				t.Fatalf("reset forecast = %+v, want the %d-hour interval", got, tc.want)
 			}
 		})
 	}

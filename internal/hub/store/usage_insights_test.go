@@ -367,7 +367,7 @@ func TestUsageInsightsCarriedWindowCannotSeedAnotherSession(t *testing.T) {
 			t.Errorf("%dh: B's forecast or history differs from an independent account given only B's samples", i+1)
 		}
 		if f := got.ResetForecast; !reflect.DeepEqual(f, want.ResetForecast) || f == nil ||
-			i == 0 && f.Status != "insufficient_history" || i == 1 && (f.Evidence != "measured" || !f.Partial || f.From != at.Add(-time.Hour).UnixMilli()) {
+			i == 0 && (f.Basis != "cycle_average" || f.From != reset.Add(-week).UnixMilli()) || i == 1 && (f.Evidence != "measured" || !f.Partial || f.From != at.Add(-time.Hour).UnixMilli()) {
 			t.Errorf("%dh: reset forecast borrowed the carried endpoint or missed measured history: %+v", i+1, f)
 		}
 	}

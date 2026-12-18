@@ -87,11 +87,13 @@ type UsageForecast struct {
 }
 
 // UsageResetForecast projects an allowance's usage immediately before its
-// current reset using up to six hours of comparable balance history.
+// current reset. It prefers six hours of comparable balance history, then
+// the retained interval nearest to six hours, then the cycle average.
 type UsageResetForecast struct {
 	Status        string   `json:"status"`             // estimated, exhausted, insufficient_history, stale, reset, unknown
 	Evidence      string   `json:"evidence,omitempty"` // measured, native_reported, if_unchanged
 	LookbackHours int      `json:"lookback_hours"`
+	Basis         string   `json:"basis,omitempty"` // six_hours, nearest_interval, cycle_average
 	From          int64    `json:"from,omitempty"`
 	To            int64    `json:"to,omitempty"`
 	CoveredMS     int64    `json:"covered_ms,omitempty"`

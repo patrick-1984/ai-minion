@@ -1651,6 +1651,7 @@ internal/hub/web/testdata/workbench_ui_test.js	fixture	hub-interface-shell
 internal/hub/web/usage_disclosure.go	runtime	hub-usage
 internal/hub/web/usage_display_order_test.go	test	hub-usage
 internal/hub/web/usage_forecast.go	runtime	hub-usage
+internal/hub/web/usage_forecast_basis_test.go	test	hub-usage
 internal/hub/web/usage_limit_rows_test.go	test	hub-usage
 internal/hub/web/usage_monitor_group.go	runtime	subscription-monitors
 internal/hub/web/usage_monitor_group_test.go	test	subscription-monitors

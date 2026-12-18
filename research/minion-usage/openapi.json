@@ -1493,6 +1493,9 @@
                           "lookback_hours": {
                             "type": "integer"
                           },
+                          "basis": {
+                            "type": "string"
+                          },
                           "from": {
                             "type": "integer"
                           },

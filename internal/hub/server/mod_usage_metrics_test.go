@@ -349,6 +349,7 @@ func TestHubUsageMetricsOTLPResetForecast(t *testing.T) {
 		{measuredID, "codex.secondary"}:          {19, 1, 7200, new(19.0), "measured"},
 		{measuredID, "private-exhausted-window"}: {100, 3, 0, nil, "measured"},
 		{measuredID, "private-full-history"}:     {100, 3, 21600, new(105.0), "measured"},
+		{measuredID, "private-missing-history"}:  {21.19, 1, 599400, new(21.19), "measured"}, // cycle average
 		{nativeID, "general"}:                    {45, 1, 21600, new(45.0), "if_unchanged"},
 	}
 	series := map[[2]string]forecast{}

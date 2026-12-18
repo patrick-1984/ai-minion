@@ -17,6 +17,7 @@ type usageForecastView struct {
 
 type usageResetForecastView struct {
 	Status, Evidence, Risk      string
+	Basis                       string
 	Value, Qualifier, Result    string
 	Note, Interval, Description string
 	Partial                     bool
@@ -44,7 +45,7 @@ func describeUsageResetForecast(f *ops.UsageResetForecast) usageResetForecastVie
 
 func formatUsageResetEstimate(f *ops.UsageResetForecast) usageResetForecastView {
 	percent := func(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64) + "%" }
-	v := usageResetForecastView{Status: f.Status, Evidence: f.Evidence, Risk: f.Risk, Value: percent(*f.UsedPercent), Partial: f.Partial}
+	v := usageResetForecastView{Status: f.Status, Evidence: f.Evidence, Risk: f.Risk, Value: percent(*f.UsedPercent), Partial: f.Partial, Basis: f.Basis}
 	used := v.Value
 	v.Result = used + " used"
 	exhausted := f.Status == "exhausted"
@@ -83,10 +84,17 @@ func formatUsageResetEstimate(f *ops.UsageResetForecast) usageResetForecastView 
 	if f.From > 0 && f.To > f.From && f.CoveredMS > 0 {
 		span := strings.TrimPrefix(usageCountdown(&f.CoveredMS), "in ")
 		v.Interval = fmt.Sprintf("%s covered · %s to %s", span, usagePage{}.ShortTime(f.From), usagePage{}.ShortTime(f.To))
-		if f.Partial {
+		switch {
+		case f.Basis == "cycle_average":
+			// The start is the provider's cycle boundary, not a reading.
+			v.Interval = fmt.Sprintf("Average since this allowance started · no comparable earlier reading yet · %s covered · %s to %s",
+				span, usagePage{}.ShortTime(f.From), usagePage{}.ShortTime(f.To))
+		case f.Partial && f.CoveredMS > int64(f.LookbackHours)*time.Hour.Milliseconds():
+			v.Interval = "Longer interval · no reading near six hours back · " + v.Interval
+		case f.Partial:
 			v.Interval = "Short history · " + v.Interval
 		}
-		if f.UsedPoints != nil {
+		if f.UsedPoints != nil && f.Basis != "cycle_average" {
 			change := strconv.FormatFloat(*f.UsedPoints, 'f', -1, 64)
 			switch {
 			case f.Evidence == "if_unchanged" && *f.UsedPoints == 0:

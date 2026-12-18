@@ -7221,6 +7221,9 @@
       },
       "UsageResetForecast": {
         "properties": {
+          "basis": {
+            "type": "string"
+          },
           "covered_ms": {
             "type": "integer"
           },

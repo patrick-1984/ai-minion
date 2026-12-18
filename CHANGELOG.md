@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.35.29
+
+- [At reset](docs/guides/usage.md#estimate-at-reset) no longer stays blank when an allowance has a current balance and no reading six hours back. The Hub then uses the reading nearest to six hours, shorter or longer, and otherwise the average since the allowance started. Details and the API field `basis` name what was used. This release updates only the Hub image.
+
 ## v0.35.28
 
 - [At reset](docs/guides/usage.md#estimate-at-reset) projects where each allowance will finish at the last six hours' rate. Subscriptions, Accounts, the Hub API and configured OpenTelemetry metrics share the same calculation. Shorter histories and conditional estimates are marked.
