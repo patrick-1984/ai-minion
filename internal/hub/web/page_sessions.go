@@ -1284,7 +1284,7 @@ type sessionsBody struct {
 func (s *handlerSource) Snapshot(r *http.Request, all bool) (Dashboard, error) {
 	var d Dashboard
 	var wl ops.WorkersListResult
-	if err := s.c.CallOp(r, ops.OpWorkersList, ops.WorkersListArgs{All: all}, &wl); err != nil {
+	if err := s.c.CallOp(r.WithContext(withDesktops(r.Context())), ops.OpWorkersList, ops.WorkersListArgs{All: all}, &wl); err != nil {
 		if !notServed(err) {
 			return Dashboard{}, err
 		}

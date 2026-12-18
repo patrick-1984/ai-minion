@@ -452,8 +452,23 @@ func TestRDPDesktopWorkersLoopback(t *testing.T) {
 		}
 		return *res.Desktop
 	}
-	d1, d2 := save(first), save(second)
-	live1, live2 := signIn(d1, first), signIn(d2, second)
+	// The first desktop is opened ad hoc and saved while live: its child
+	// keeps its private ID behind the new public one.
+	adhoc := rdpConnectFixture(t, h, first, false)
+	promoted := rdpRequest[ops.RDPManageResult](t, h, h.admin, ops.OpRDPManage, ops.RDPManageArgs{Action: "save", DesktopID: adhoc.DesktopID, SaveKey: ops.NewUUIDv7()})
+	if promoted.Saved == nil || promoted.Desktop == nil || promoted.Desktop.DesktopID == adhoc.DesktopID || promoted.Desktop.WorkerID != promoted.Saved.WorkerID {
+		t.Fatal("saving the live desktop did not transfer it to its desktop Worker")
+	}
+	d1, live1 := *promoted.Saved, *promoted.Desktop
+	full := ops.RDPObserveArgs{DesktopID: live1.DesktopID}
+	before := rdpObserve(t, h, full)
+	click := rdpCursor(full, before)
+	rdpDelivered(t, rdpRequest[ops.WriteResult](t, h, h.admin, ops.OpRDPInput, ops.RDPInputArgs{DesktopID: live1.DesktopID, Layout: before.Layout,
+		Kind: "click", X: 36, Y: 36, Button: "left", WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}}))
+	rdpDamage(t, rdpObserve(t, h, click), click, 36, 36, color.RGBA{R: 0xeb, G: 0xa1, B: 0x34, A: 255})
+	time.Sleep(2 * time.Second) // the browser's writer hold ends before the Workers write
+	d2 := save(second)
+	live2 := signIn(d2, second)
 
 	operator, err := h.st.UserByIdentifier(context.Background(), "root")
 	if err != nil {

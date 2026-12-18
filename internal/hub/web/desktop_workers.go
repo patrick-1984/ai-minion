@@ -1,7 +1,9 @@
 package web
 
 import (
+	"context"
 	"net/url"
+	"slices"
 	"strings"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -58,4 +60,25 @@ func (f ListFilter) matchDesktop(x DesktopRow) bool {
 		return x.State != ops.RDPDesktopOnline
 	}
 	return strings.TrimSpace(x.ID) != ""
+}
+
+// Hub pages build their views of enrolled Workers from workers_list. The
+// in-process caller leaves the desktop Workers out of that list (Usage
+// filters, Harnesses, update queues, key bindings, the Worker page), except
+// for the Workers and Sessions lists, which ask for them with
+// [withDesktops] and list them apart.
+type desktopListKey struct{}
+
+func withDesktops(ctx context.Context) context.Context {
+	return context.WithValue(ctx, desktopListKey{}, true)
+}
+
+func withDesktopWorkers(ctx context.Context) bool {
+	v, _ := ctx.Value(desktopListKey{}).(bool)
+	return v
+}
+
+// enrolledWorkers drops the desktop Workers of a workers_list result.
+func enrolledWorkers(list []ops.WorkerInfo) []ops.WorkerInfo {
+	return slices.DeleteFunc(list, func(w ops.WorkerInfo) bool { return w.Desktop != nil || w.Kind == ops.WorkerKindDesktop })
 }
