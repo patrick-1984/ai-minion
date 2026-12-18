@@ -259,7 +259,9 @@ func (g usageGauges) observeResetForecast(o metric.Observer, attrs []attribute.K
 	obs := newUsageObserver(o, usageEvidence(attrs, f.Evidence))
 	obs.emit(g.resetConsumed, f.UsedPercent)
 	obs.emit(g.resetDemand, f.DemandPercent)
-	if f.CoveredMS > 0 {
+	// Coverage is the time between two comparable readings. A cycle average
+	// has one reading, so it exports the estimate without a coverage.
+	if f.CoveredMS > 0 && f.Basis != "cycle_average" {
 		obs.emit(g.resetCoverage, seconds(f.CoveredMS))
 	}
 	switch f.Risk {

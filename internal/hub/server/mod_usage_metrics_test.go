@@ -349,7 +349,7 @@ func TestHubUsageMetricsOTLPResetForecast(t *testing.T) {
 		{measuredID, "codex.secondary"}:          {19, 1, 7200, new(19.0), "measured"},
 		{measuredID, "private-exhausted-window"}: {100, 3, 0, nil, "measured"},
 		{measuredID, "private-full-history"}:     {100, 3, 21600, new(105.0), "measured"},
-		{measuredID, "private-missing-history"}:  {21.19, 1, 599400, new(21.19), "measured"}, // cycle average
+		{measuredID, "private-missing-history"}:  {21.19, 1, 0, new(21.19), "measured"}, // cycle average: one reading, no coverage
 		{nativeID, "general"}:                    {45, 1, 21600, new(45.0), "if_unchanged"},
 	}
 	series := map[[2]string]forecast{}
@@ -364,7 +364,7 @@ func TestHubUsageMetricsOTLPResetForecast(t *testing.T) {
 			f := insight.ResetForecast
 			if f == nil || f.UsedPercent == nil || *f.UsedPercent != want.used ||
 				(f.DemandPercent == nil) != (want.demand == nil) || want.demand != nil && *f.DemandPercent != *want.demand ||
-				f.CoveredMS != int64(want.coverage*1000) || f.Evidence != want.evidence {
+				f.CoveredMS != int64(want.coverage*1000) && f.Basis != "cycle_average" || f.Evidence != want.evidence {
 				t.Fatalf("API allowance %s %s did not resolve to the expected forecast: %+v", a.Provider, w.Scope, f)
 			}
 			if a.MetricAccount == "" || insight.MetricWindow == "" {

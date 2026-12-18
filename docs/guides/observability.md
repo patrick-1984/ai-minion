@@ -163,7 +163,7 @@ All instruments below are gauges with prefix `minion.usage.`. Data can be absent
 | `reading_age`, `native_check_age` | Seconds since measurement and since the matching native reply |
 | `forecast_consumed`, `forecast_risk` | Predicted percent used in 6, 12 or 24 hours. Risk 1 means green, 2 amber and 3 red. A reset at or before a horizon suppresses its projection |
 | `reset_forecast_consumed`, `reset_forecast_demand` | Projected percent used immediately before reset at the recent six-hour rate, using a shorter qualifying interval when needed. Consumption stops at 100%, and uncapped demand can exceed it |
-| `reset_forecast_risk`, `reset_forecast_coverage` | Exhaustion risk at reset (1 green, 3 red) and the actual seconds between readings used in the estimate. An exhausted allowance with no qualifying pair reports 100% and red. Demand and coverage are omitted |
+| `reset_forecast_risk`, `reset_forecast_coverage` | Exhaustion risk at reset (1 green, 3 red) and the actual seconds between readings used in the estimate. An exhausted allowance with no qualifying pair reports 100% and red. Demand and coverage are omitted. An estimate from the average since the allowance started has one reading, so it reports no coverage |
 | `lookback_consumed`, `lookback_expected`, `lookback_budget_gap` | Points spent, budgeted and ahead or behind over the actual interval for a 1, 6, 12 or 24 hour comparison |
 | `lookback_relative_rate`, `lookback_coverage` | Change against the interval's budget in percent and the actual time between observations in seconds |
 | `lookback_compared_age` | Seconds since an earlier native check that returned the same balance. Actual spending remains unknown |
