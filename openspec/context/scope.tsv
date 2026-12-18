@@ -1645,6 +1645,8 @@ internal/hub/web/testdata/rdp_test.js	test	rdp-desktops
 internal/hub/web/testdata/session_live_test.js	fixture	hub-session-console
 internal/hub/web/testdata/session_screen.golden	fixture	hub-session-console
 internal/hub/web/testdata/signed_in_page.golden	fixture	hub-accounts
+internal/hub/web/testdata/usage_previous_script.js	fixture	hub-usage
+internal/hub/web/testdata/usage_previous_script_test.js	test	hub-usage
 internal/hub/web/testdata/usage_saved_order_test.js	test	hub-usage
 internal/hub/web/testdata/usage_table_test.js	test	hub-usage
 internal/hub/web/testdata/workbench_ui_test.js	fixture	hub-interface-shell
