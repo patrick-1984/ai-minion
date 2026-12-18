@@ -811,6 +811,18 @@ func (s *CallServer) serveRequest(ctx context.Context, workerID string, st Frame
 	if res == nil {
 		res = struct{}{}
 	}
+	// Content admitted under a grant that can be withdrawn (a desktop
+	// observation or clipboard text) is released here, at the reply
+	// boundary: the hold rechecks the exact grant and keeps withdrawal
+	// waiting until the frame was written, or the content is dropped.
+	if h, ok := res.(interface{ HoldReply() (func(), error) }); ok {
+		release, herr := h.HoldReply()
+		if herr != nil {
+			fail(herr)
+			return
+		}
+		defer release()
+	}
 	body, err := resultJSON(res)
 	if err != nil {
 		fail(err)

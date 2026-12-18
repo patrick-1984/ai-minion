@@ -53,7 +53,12 @@ func (f *deskFixture) signIn(id string) *rdpLease {
 
 func (f *deskFixture) grantTo(id string, w rdpActor, access string, read, write bool) error {
 	f.t.Helper()
-	_, err := f.manage(f.t.Context(), f.owner, ops.RDPManageArgs{Action: "grant", DesktopWorkerID: id, WorkerID: w.worker, Access: access, ClipboardRead: read, ClipboardWrite: write})
+	// The Access form sends the enrollment generation it shows.
+	var epoch *int64
+	if row, err := f.db.RDPWorker(f.t.Context(), w.worker); err == nil {
+		epoch = &row.Epoch
+	}
+	_, err := f.manage(f.t.Context(), f.owner, ops.RDPManageArgs{Action: "grant", DesktopWorkerID: id, WorkerID: w.worker, Access: access, ClipboardRead: read, ClipboardWrite: write, WorkerEpoch: epoch})
 	return err
 }
 

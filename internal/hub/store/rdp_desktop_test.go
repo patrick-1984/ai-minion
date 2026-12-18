@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"os"
 	"path/filepath"
@@ -69,11 +70,19 @@ func (f *desktopStoreFixture) worker(name, owner, approval string) string {
 	return id
 }
 
+// epoch is the current enrollment generation of a Worker, as the Access
+// form shows it.
+func (f *desktopStoreFixture) epoch(worker string) *int64 {
+	var e int64
+	_ = f.st.db.QueryRowContext(f.ctx, "SELECT rdp_epoch FROM workers WHERE id=?", worker).Scan(&e)
+	return &e
+}
+
 func (f *desktopStoreFixture) save(address string) RDPDesktop {
 	f.t.Helper()
 	def := f.sampleDefinition
 	def.Address = address
-	d, created, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, NewID(), def, f.noAudit)
+	d, created, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, NewID(), "", def, f.noAudit)
 	if err != nil || !created {
 		f.t.Fatalf("save %s: %v", address, err)
 	}
@@ -85,17 +94,17 @@ func TestRDPDesktopSaveIsIdempotentAndNamed(t *testing.T) {
 	key := NewID()
 	audits := 0
 	audit := func(Execer, RDPDesktop) error { audits++; return nil }
-	first, created, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, key, f.sampleDefinition, audit)
+	first, created, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, key, "", f.sampleDefinition, audit)
 	if err != nil || !created || audits != 1 {
 		t.Fatalf("first save: %v", err)
 	}
-	again, created, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, key, f.sampleDefinition, audit)
+	again, created, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, key, "", f.sampleDefinition, audit)
 	if err != nil || created || again.ID != first.ID || audits != 1 {
 		t.Fatal("a retried save created a second registration")
 	}
 	changed := f.sampleDefinition
 	changed.Username = "someone-else"
-	if _, _, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, key, changed, audit); !errors.Is(err, ErrRDPDesktopSaveConflict) {
+	if _, _, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, key, "", changed, audit); !errors.Is(err, ErrRDPDesktopSaveConflict) {
 		t.Fatal("one save key named two definitions")
 	}
 	second := f.save("desktop.example:3389")
@@ -160,10 +169,10 @@ func TestRDPDesktopOwnerAuthorityIsFenced(t *testing.T) {
 		t.Fatal("a foreign administrator paused the desktop")
 	}
 	f.exec("INSERT INTO act_as_sessions(session_id,actor_id,target_id,started_at,expires_at) VALUES (?,?,?,?,?)", f.session, f.owner, f.member, time.Now().UnixMilli(), time.Now().Add(time.Hour).UnixMilli())
-	if _, _, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, NewID(), f.sampleDefinition, f.noAudit); !errors.Is(err, ErrRDPAccess) {
+	if _, _, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, NewID(), "", f.sampleDefinition, f.noAudit); !errors.Is(err, ErrRDPAccess) {
 		t.Fatal("an act-as browser saved a desktop")
 	}
-	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, "view", false, false, f.noGrantAudit); !errors.Is(err, ErrRDPAccess) {
+	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, f.epoch(f.source), "view", false, false, f.noGrantAudit); !errors.Is(err, ErrRDPAccess) {
 		t.Fatal("an act-as browser widened desktop access")
 	}
 	f.exec("DELETE FROM act_as_sessions WHERE session_id=?", f.session)
@@ -202,26 +211,26 @@ func TestRDPDesktopOwnerAuthorityIsFenced(t *testing.T) {
 func TestRDPDesktopGrantRules(t *testing.T) {
 	f := newDesktopStoreFixture(t)
 	d := f.save("desktop.example")
-	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, "view", false, true, f.noGrantAudit); err == nil {
+	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, f.epoch(f.source), "view", false, true, f.noGrantAudit); err == nil {
 		t.Fatal("clipboard write without control")
 	}
 	pending := f.worker("pending", f.member, "pending")
 	for _, source := range []string{pending, d.ID, NewID()} {
-		if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, source, "view", false, false, f.noGrantAudit); !errors.Is(err, ErrRDPDesktopSource) {
+		if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, source, f.epoch(source), "view", false, false, f.noGrantAudit); !errors.Is(err, ErrRDPDesktopSource) {
 			t.Fatalf("source %s was accepted: %v", source, err)
 		}
 	}
-	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.other, f.otherSess, d.ID, f.source, "view", false, false, f.noGrantAudit); !errors.Is(err, ErrRDPAccess) {
+	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.other, f.otherSess, d.ID, f.source, f.epoch(f.source), "view", false, false, f.noGrantAudit); !errors.Is(err, ErrRDPAccess) {
 		t.Fatal("a foreign administrator granted access")
 	}
-	g, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, "control", false, false, f.noGrantAudit)
+	g, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, f.epoch(f.source), "control", false, false, f.noGrantAudit)
 	if err != nil || g.ClipboardRead || g.ClipboardWrite {
 		t.Fatalf("grant: %v", err)
 	}
 	if cur, err := f.st.CurrentRDPDesktopGrant(f.ctx, d.ID, f.source); err != nil || cur != g {
 		t.Fatal("current grant differs")
 	}
-	upd, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, "control", true, true, f.noGrantAudit)
+	upd, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, f.epoch(f.source), "control", true, true, f.noGrantAudit)
 	if err != nil || upd.ID == g.ID || upd.Revision == g.Revision {
 		t.Fatal("a change kept the old grant identity")
 	}
@@ -234,18 +243,18 @@ func TestRDPDesktopGrantRules(t *testing.T) {
 	if _, err := f.st.CurrentRDPDesktopGrant(f.ctx, d.ID, f.source); !errors.Is(err, ErrRDPAccess) {
 		t.Fatal("grant revived after the reassignment was undone")
 	}
-	regrant, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, "view", true, false, f.noGrantAudit)
+	regrant, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, f.epoch(f.source), "view", true, false, f.noGrantAudit)
 	if err != nil {
 		t.Fatal(err)
 	}
 	// A backup taken now still holds the grant and the desktop.
 	backup := filepath.Join(t.TempDir(), "backup.db")
 	f.exec("VACUUM INTO ?", backup)
-	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, "remove", false, false, f.noGrantAudit); err != nil {
+	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, f.epoch(f.source), "remove", false, false, f.noGrantAudit); err != nil {
 		t.Fatal(err)
 	}
 	other := f.save("other.example")
-	og, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, other.ID, f.source, "view", false, false, f.noGrantAudit)
+	og, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, other.ID, f.source, f.epoch(f.source), "view", false, false, f.noGrantAudit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -297,7 +306,7 @@ func TestRDPDesktopGrantRules(t *testing.T) {
 func TestRDPDesktopsStayOutOfWorkerBoundaries(t *testing.T) {
 	f := newDesktopStoreFixture(t)
 	d := f.save("desktop.example")
-	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, "control", true, true, f.noGrantAudit); err != nil {
+	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, f.epoch(f.source), "control", true, true, f.noGrantAudit); err != nil {
 		t.Fatal(err)
 	}
 	workers, err := f.st.ListWorkers(f.ctx)
@@ -337,11 +346,11 @@ func TestRDPDesktopGrantEndedBySourceReassignmentStaysEnded(t *testing.T) {
 	d := f.save("desktop.example")
 	infra := f.worker("infra-source", f.member, "approved")
 	f.exec("UPDATE workers SET kind='infrastructure' WHERE id=?", infra)
-	g, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, infra, "control", false, false, f.noGrantAudit)
+	g, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, infra, f.epoch(infra), "control", false, false, f.noGrantAudit)
 	if err != nil {
 		t.Fatal(err)
 	}
-	other, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, "view", false, false, f.noGrantAudit)
+	other, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, f.epoch(f.source), "view", false, false, f.noGrantAudit)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -393,5 +402,135 @@ func TestRDPDesktopGrantEndedBySourceReassignmentStaysEnded(t *testing.T) {
 		if _, err := restored.CurrentRDPDesktopGrant(f.ctx, d.ID, source); !errors.Is(err, ErrRDPAccess) {
 			t.Fatalf("a restore revived the grant of %s ended by its enrollment change", source)
 		}
+	}
+}
+
+// Round 2, finding 6: a grant ended by its source owner's credential reset is
+// on the withdrawal list as soon as the reset commits; a restore from a stale
+// archive with the list as it is then keeps it ended (no start in between).
+func TestRDPDesktopGrantEndIsJournaledBeforeTheResetCommits(t *testing.T) {
+	f := newDesktopStoreFixture(t)
+	d := f.save("desktop.example")
+	g, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, f.epoch(f.source), "control", false, false, f.noGrantAudit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	f.exec("VACUUM INTO ?", backup)
+	if err := f.st.Tx(f.ctx, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(f.ctx, "UPDATE users SET credential_version=credential_version+1 WHERE id=?", f.member)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ReadWithdrawals(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	journaled := false
+	for _, w := range list {
+		journaled = journaled || w.Kind == WithdrawalRDPDesktopGrantRevoked && w.ID == g.ID
+	}
+	if !journaled {
+		t.Fatal("the grant end is not on the withdrawal list when the reset commits")
+	}
+	if err := f.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(filepath.Join(f.dir, DBFile+suffix))
+	}
+	if err := os.Rename(backup, filepath.Join(f.dir, DBFile)); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Open(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restored.Close() })
+	if _, err := restored.ApplyWithdrawals(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := restored.CurrentRDPDesktopGrant(f.ctx, d.ID, f.source); !errors.Is(err, ErrRDPAccess) {
+		t.Fatal("a stale archive revived a grant ended by a credential reset")
+	}
+}
+
+// Round 2, finding 2 and store point c: a save key's receipt names the live
+// desktop it was taken from and outlives a deleted desktop.
+func TestRDPDesktopSaveKeyReceiptIsBound(t *testing.T) {
+	f := newDesktopStoreFixture(t)
+	key, lease := NewID(), NewID()
+	first, created, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, key, lease, f.sampleDefinition, f.noAudit)
+	if err != nil || !created {
+		t.Fatal(err)
+	}
+	if again, created, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, key, lease, f.sampleDefinition, f.noAudit); err != nil || created || again.ID != first.ID {
+		t.Fatal("the same live save was not idempotent")
+	}
+	for _, other := range []string{NewID(), ""} {
+		if _, _, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, key, other, f.sampleDefinition, f.noAudit); !errors.Is(err, ErrRDPDesktopSaveConflict) {
+			t.Fatalf("the key acknowledged another desktop (lease %q): %v", other, err)
+		}
+	}
+	if _, err := f.st.ChangeRDPDesktop(f.ctx, f.owner, f.session, first.ID, true, f.noAudit); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := f.st.SaveRDPDesktop(f.ctx, f.owner, f.session, key, lease, f.sampleDefinition, f.noAudit); !errors.Is(err, ErrRDPDesktopSaveConflict) {
+		t.Fatalf("a key whose desktop was deleted saved again: %v", err)
+	}
+	if _, _, err := f.st.RDPDesktopBySaveKey(f.ctx, f.owner, key); !errors.Is(err, ErrRDPDesktopSaveConflict) {
+		t.Fatal("the receipt of a deleted desktop's key is not a conflict")
+	}
+}
+
+// Round 2, finding 4: a grant names the enrollment the owner chose; a source
+// reassigned since is refused.
+func TestRDPDesktopGrantRefusesAChangedEnrollment(t *testing.T) {
+	f := newDesktopStoreFixture(t)
+	d := f.save("desktop.example")
+	chosen := f.epoch(f.source)
+	f.exec("UPDATE workers SET owner_id=? WHERE id=?", f.other, f.source)
+	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, chosen, "control", false, false, f.noGrantAudit); !errors.Is(err, ErrRDPDesktopSourceChanged) {
+		t.Fatalf("a grant reached a reassigned enrollment: %v", err)
+	}
+	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, nil, "view", false, false, f.noGrantAudit); !errors.Is(err, ErrRDPDesktopSourceChanged) {
+		t.Fatal("a grant without the chosen enrollment was accepted")
+	}
+	if _, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, f.epoch(f.source), "view", false, false, f.noGrantAudit); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Round 2, finding 9: an enrolled Worker cannot take, be renamed to or be
+// reassigned into a desktop Worker's name; enrollment takes the next name.
+func TestRDPDesktopNameStaysReserved(t *testing.T) {
+	f := newDesktopStoreFixture(t)
+	d := f.save("desktop.example")
+	key, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.st.InsertWorker(f.ctx, nil, WorkerRow{ID: NewID(), Pub: key.Public(), Name: d.Name, OwnerID: f.owner, Kind: WorkerKindPrivate, CreatedAt: 1}); !errors.Is(err, ErrWorkerNameTaken) {
+		t.Fatalf("an enrolled Worker took a desktop's name: %v", err)
+	}
+	var named WorkerRow
+	if err := f.st.Tx(f.ctx, func(tx *sql.Tx) error {
+		var err error
+		named, err = f.st.insertWorkerNamed(f.ctx, tx, WorkerRow{ID: NewID(), Pub: key.Public(), Name: d.Name, OwnerID: f.owner, Kind: WorkerKindInfrastructure, CreatedAt: 1})
+		return err
+	}); err != nil || named.Name == d.Name {
+		t.Fatalf("enrollment did not skip the desktop's name: %q %v", named.Name, err)
+	}
+	if _, err := f.st.RenameWorker(f.ctx, named.ID, d.Name); !errors.Is(err, ErrWorkerNameTaken) {
+		t.Fatalf("a rename took a desktop's name: %v", err)
+	}
+	f.exec("UPDATE workers SET name=? WHERE id=?", strings.Replace(d.Name, "operator-", "member-", 1), f.source)
+	if _, err := f.st.ReassignWorker(f.ctx, ReassignParams{WorkerID: named.ID, NewOwnerID: f.member, AtMS: 1}); err != nil {
+		t.Fatal(err)
+	}
+	f.exec("UPDATE workers SET kind='infrastructure' WHERE id=?", f.source)
+	if _, err := f.st.ReassignWorker(f.ctx, ReassignParams{WorkerID: f.source, NewOwnerID: f.owner, AtMS: 1}); !errors.Is(err, ErrWorkerNameTaken) {
+		t.Fatalf("a reassignment took a desktop's name: %v", err)
 	}
 }

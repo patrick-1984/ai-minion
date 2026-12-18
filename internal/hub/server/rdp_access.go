@@ -118,6 +118,9 @@ type rdpBroker struct {
 	// promoteWait bounds the wait for an admitted effect before a live
 	// desktop is transferred to its saved desktop Worker.
 	promoteWait time.Duration
+	// displaced holds leases a sign-in replaced: closed (no call admits on
+	// them) while their admitted work drains (protected by mu).
+	displaced map[*rdpLease]bool
 	// Test hooks at the publication, promotion and content-release points.
 	hookPublish, hookPromote, hookRelease func()
 }

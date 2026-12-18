@@ -2,7 +2,7 @@
 
 ### Requirement: Save a desktop as a Hub-hosted desktop Worker
 
-The owner's direct browser session SHALL save a desktop definition (address, user name, domain, size, generated name) as a desktop Worker with a fixed owner, also while unreachable, idempotently under the client's save key. The Hub MUST NOT store any password or credential digest. A live save SHALL commit only together with the transfer of its lease to a fresh lease ID without live shares or receipts.
+The owner's direct browser session SHALL save a desktop definition (address, user name, domain, size, generated name) as a desktop Worker with a fixed owner, also while unreachable, idempotently under the client's save key. The Hub MUST NOT store any password or credential digest. A live save SHALL commit only with the transfer of the live desktop its key names, under a fresh lease ID without its shares or receipts.
 
 #### Scenario: Save an unreachable desktop without a connection attempt
 
@@ -51,7 +51,7 @@ The owner's direct browser session SHALL save a desktop definition (address, use
 
 ### Requirement: Run a saved desktop under its own lease and lifecycle
 
-A saved desktop's lease SHALL belong to the desktop, not the signing browser, and MUST stay valid only while its definition revision and owner authority generation are unchanged and the owner is an active administrator. Demotion, deactivation or a credential change SHALL advance the generation for good. Publication, promotion, pause, delete and trust changes SHALL be ordered by one fence that rechecks slot, revision, authority and pin. Nothing SHALL reconnect automatically.
+A saved desktop's lease SHALL belong to the desktop, not the signing browser, valid only while its definition revision and owner authority generation are unchanged and the owner is an active administrator. Demotion, deactivation or a credential change SHALL advance the generation for good. Publication (replacing the old lease at once), promotion, pause, delete and trust changes SHALL share one fence rechecking review, slot, revision, authority and pin. Nothing SHALL reconnect automatically.
 
 #### Scenario: Fence the lease on owner demotion with a surviving user role
 
@@ -91,7 +91,7 @@ A saved desktop's lease SHALL belong to the desktop, not the signing browser, an
 
 ### Requirement: Grant durable desktop access to one approved Worker
 
-The owner's direct browser session, rechecked in the write transaction, SHALL grant one approved Worker View or Control with separate clipboard read and write choices that default off. Other authorities, session scope, Everyone and desktop sources MUST be refused. Grants SHALL survive reconnects. Admission MUST bind to the exact grant (both for a copy), source generation, owner authority and lease, rechecked at dispatch and release and audited; revocation MUST stop pending work.
+The owner's direct browser session, rechecked in the write transaction, SHALL grant one approved Worker View or Control with separate clipboard read and write choices that default off. Other authorities, session scope, Everyone and desktop sources MUST be refused. Grants SHALL survive reconnects. Admission MUST bind to the exact grant (both for a copy), the chosen source enrollment, owner authority and lease, rechecked at dispatch and reply and audited; revocation MUST stop pending work.
 
 #### Scenario: Drive two saved desktops from two Workers at once
 

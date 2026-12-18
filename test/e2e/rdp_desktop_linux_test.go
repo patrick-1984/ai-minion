@@ -479,7 +479,15 @@ func TestRDPDesktopWorkersLoopback(t *testing.T) {
 	two := startControllerPanes(t, h, operator.ID, "rdp-desk-second", "none", "", bin, true, nil)
 	grant := func(worker *controller, s ops.RDPSavedDesktop, access string) {
 		t.Helper()
-		rdpRequest[ops.RDPManageResult](t, h, h.admin, ops.OpRDPManage, ops.RDPManageArgs{Action: "grant", DesktopWorkerID: s.WorkerID, WorkerID: worker.wid, Access: access})
+		// The Access form sends the enrollment generation it showed.
+		var epoch *int64
+		for _, x := range rdpRequest[ops.RDPListResult](t, h, h.admin, ops.OpRDPList, ops.RDPListArgs{}).Sources {
+			if x.WorkerID == worker.wid {
+				e := x.Epoch
+				epoch = &e
+			}
+		}
+		rdpRequest[ops.RDPManageResult](t, h, h.admin, ops.OpRDPManage, ops.RDPManageArgs{Action: "grant", DesktopWorkerID: s.WorkerID, WorkerID: worker.wid, Access: access, WorkerEpoch: epoch})
 	}
 	grant(one, d1, "control")
 	grant(two, d2, "control")

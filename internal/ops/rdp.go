@@ -61,6 +61,10 @@ type RDPManageArgs struct {
 	// a desktop grant. Both default off; write needs control.
 	ClipboardRead  bool `json:"clipboard_read,omitempty"`
 	ClipboardWrite bool `json:"clipboard_write,omitempty"`
+	// WorkerEpoch is the enrollment generation of the Worker the owner
+	// chose (rdp_list sources): a grant to a Worker reassigned, re-keyed
+	// or disabled since is refused.
+	WorkerEpoch *int64 `json:"worker_epoch,omitempty"`
 }
 
 type RDPManageResult struct {
@@ -136,6 +140,16 @@ type RDPListResult struct {
 	CanConnect bool         `json:"can_connect"`
 	// Saved are the owner's saved desktop Workers (owner browser only).
 	Saved []RDPSavedDesktop `json:"saved,omitempty"`
+	// Sources are the Workers that can receive desktop access now, with
+	// their enrollment generation (owner browser only).
+	Sources []RDPSourceWorker `json:"sources,omitempty"`
+}
+
+// RDPSourceWorker is a Worker that can receive desktop access and its
+// current enrollment generation, which a grant names.
+type RDPSourceWorker struct {
+	WorkerID string `json:"worker_id"`
+	Epoch    int64  `json:"epoch"`
 }
 
 type RDPDesktop struct {
@@ -336,7 +350,10 @@ func (a RDPManageArgs) Validate() error {
 			a.Access == "remove" && (a.ClipboardRead || a.ClipboardWrite) || a.ClipboardWrite && a.Access != "control" {
 			return invalid("worker_id", "select an approved Worker, view or control, and clipboard write only with control")
 		}
-		left.WorkerID, left.Access, left.ClipboardRead, left.ClipboardWrite = "", "", false, false
+		if a.Access != "remove" && (a.WorkerEpoch == nil || *a.WorkerEpoch < 0) {
+			return invalid("worker_epoch", "choose the Worker again: send its enrollment generation from rdp_list")
+		}
+		left.WorkerID, left.Access, left.ClipboardRead, left.ClipboardWrite, left.WorkerEpoch = "", "", false, false, nil
 	case "disconnect", "share":
 		if err := desktopID(a.DesktopID); err != nil {
 			return err

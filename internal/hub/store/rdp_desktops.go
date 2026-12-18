@@ -46,6 +46,10 @@ var ErrRDPDesktopSaveConflict = errors.New("store: the save key names another de
 // enrolled Worker.
 var ErrRDPDesktopSource = errors.New("store: the grant source is not an approved Worker")
 
+// ErrRDPDesktopSourceChanged is a grant for a source whose enrollment changed
+// since the owner chose it.
+var ErrRDPDesktopSourceChanged = errors.New("store: the grant source changed since it was chosen")
+
 const rdpDesktopColumns = `id,owner_id,name,address,username,domain,width,height,revision,authority,created_at,save_key`
 
 func scanRDPDesktop(scan func(...any) error) (RDPDesktop, error) {
@@ -128,11 +132,13 @@ func rdpDesktopName(ctx context.Context, tx *sql.Tx, owner, address string) (str
 
 // SaveRDPDesktop stores the definition d for the administrator user, whose
 // direct browser session is checked in the same transaction. The save is
-// idempotent under key: a repeated save of the same definition returns the
-// first desktop (created false); a different definition under the same key
-// is ErrRDPDesktopSaveConflict. record writes the audit row of a new desktop
-// in the same transaction.
-func (s *Store) SaveRDPDesktop(ctx context.Context, user, session, key string, d RDPDesktop, record func(Execer, RDPDesktop) error) (RDPDesktop, bool, error) {
+// idempotent under key: the key's receipt names the desktop it saved and, for
+// a live save, the live desktop (lease) it was taken from. A repeat with the
+// same definition and lease returns that desktop (created false); a repeat
+// with another definition or lease, or of a key whose desktop was deleted, is
+// ErrRDPDesktopSaveConflict. record writes the audit row of a new desktop in
+// the same transaction.
+func (s *Store) SaveRDPDesktop(ctx context.Context, user, session, key, lease string, d RDPDesktop, record func(Execer, RDPDesktop) error) (RDPDesktop, bool, error) {
 	if record == nil || key == "" || d.Address == "" || d.Username == "" {
 		return RDPDesktop{}, false, ErrRDPAccess
 	}
@@ -141,15 +147,15 @@ func (s *Store) SaveRDPDesktop(ctx context.Context, user, session, key string, d
 		if err := rdpOwnerSession(ctx, tx, user, session); err != nil {
 			return err
 		}
-		prior, err := scanRDPDesktop(tx.QueryRowContext(ctx, `SELECT `+rdpDesktopColumns+` FROM rdp_desktops WHERE owner_id=? AND save_key=?`, user, key).Scan)
+		prior, priorLease, err := rdpDesktopOfKey(ctx, tx, user, key)
 		switch {
 		case err == nil:
-			if prior.Address != d.Address || prior.Username != d.Username || prior.Domain != d.Domain || prior.Width != d.Width || prior.Height != d.Height {
+			if priorLease != lease || prior.Address != d.Address || prior.Username != d.Username || prior.Domain != d.Domain || prior.Width != d.Width || prior.Height != d.Height {
 				return ErrRDPDesktopSaveConflict
 			}
 			d = prior
 			return nil
-		case !errors.Is(err, sql.ErrNoRows):
+		case !errors.Is(err, ErrRDPAccess):
 			return err
 		}
 		name, err := rdpDesktopName(ctx, tx, user, d.Address)
@@ -161,6 +167,9 @@ func (s *Store) SaveRDPDesktop(ctx context.Context, user, session, key string, d
 			d.ID, d.OwnerID, d.Name, d.Address, d.Username, d.Domain, d.Width, d.Height, d.Revision, d.Authority, d.CreatedAt, d.saveKey); err != nil {
 			return err
 		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO rdp_desktop_keys(owner_id,save_key,desktop_id,save_lease) VALUES (?,?,?,?)`, user, key, d.ID, lease); err != nil {
+			return err
+		}
 		created = true
 		return record(tx, d)
 	})
@@ -168,6 +177,26 @@ func (s *Store) SaveRDPDesktop(ctx context.Context, user, session, key string, d
 		return RDPDesktop{}, false, err
 	}
 	return d, created, nil
+}
+
+// rdpDesktopOfKey reads the receipt of a save key: ErrRDPAccess when the key
+// was never used, ErrRDPDesktopSaveConflict when its desktop was deleted.
+func rdpDesktopOfKey(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, owner, key string) (RDPDesktop, string, error) {
+	var id, lease string
+	err := q.QueryRowContext(ctx, `SELECT desktop_id, save_lease FROM rdp_desktop_keys WHERE owner_id=? AND save_key=?`, owner, key).Scan(&id, &lease)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RDPDesktop{}, "", ErrRDPAccess
+	}
+	if err != nil {
+		return RDPDesktop{}, "", err
+	}
+	d, err := scanRDPDesktop(q.QueryRowContext(ctx, `SELECT `+rdpDesktopColumns+` FROM rdp_desktops WHERE id=? AND owner_id=?`, id, owner).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RDPDesktop{}, "", ErrRDPDesktopSaveConflict
+	}
+	return d, lease, err
 }
 
 // RDPDesktops lists the saved desktops of owner by name.
@@ -275,7 +304,7 @@ func scanRDPGrant(scan func(...any) error) (RDPDesktopGrant, error) {
 // previous grant of the pair (its ID goes to the withdrawal list) and, unless
 // it removes access, creates a new grant with a new ID and revision bound to
 // the source's current enrollment generation.
-func (s *Store) SetRDPDesktopGrant(ctx context.Context, user, session, desktopID, source, access string, read, write bool, record func(Execer, RDPDesktopGrant) error) (RDPDesktopGrant, error) {
+func (s *Store) SetRDPDesktopGrant(ctx context.Context, user, session, desktopID, source string, epoch *int64, access string, read, write bool, record func(Execer, RDPDesktopGrant) error) (RDPDesktopGrant, error) {
 	if record == nil || (access != "view" && access != "control" && access != "remove") || write && access != "control" {
 		return RDPDesktopGrant{}, ErrRDPAccess
 	}
@@ -309,17 +338,22 @@ func (s *Store) SetRDPDesktopGrant(ctx context.Context, user, session, desktopID
 			g = prior
 			g.Access = "remove"
 		} else {
-			var epoch int64
+			var current int64
 			err := tx.QueryRowContext(ctx, `SELECT w.rdp_epoch FROM workers w JOIN users u ON u.id=w.owner_id
 				WHERE w.id=? AND w.approval='approved' AND u.active=1 AND u.must_change_password=0
-				AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id)`, source).Scan(&epoch)
+				AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id)`, source).Scan(&current)
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrRDPDesktopSource
 			}
 			if err != nil {
 				return err
 			}
-			g = RDPDesktopGrant{ID: NewID(), DesktopID: desktopID, SourceWorkerID: source, SourceEpoch: epoch, Access: access,
+			// The owner chose the enrollment shown in the form: a source
+			// reassigned, re-keyed or disabled since is another enrollment.
+			if epoch == nil || *epoch != current {
+				return ErrRDPDesktopSourceChanged
+			}
+			g = RDPDesktopGrant{ID: NewID(), DesktopID: desktopID, SourceWorkerID: source, SourceEpoch: current, Access: access,
 				ClipboardRead: read, ClipboardWrite: write, Revision: NewID()}
 			if _, err := tx.ExecContext(ctx, `INSERT INTO rdp_desktop_grants(id,desktop_id,source_worker_id,source_epoch,access,clipboard_read,clipboard_write,revision,created_by,created_at)
 				VALUES (?,?,?,?,?,?,?,?,?,?)`, g.ID, g.DesktopID, g.SourceWorkerID, g.SourceEpoch, g.Access, g.ClipboardRead, g.ClipboardWrite, g.Revision, user, time.Now().UnixMilli()); err != nil {
@@ -368,12 +402,79 @@ func (s *Store) RDPDesktopGrants(ctx context.Context, desktopID string) ([]RDPDe
 	return out, rows.Err()
 }
 
-// RDPDesktopBySaveKey returns the desktop that owner saved under key;
-// ErrRDPAccess when there is none.
-func (s *Store) RDPDesktopBySaveKey(ctx context.Context, owner, key string) (RDPDesktop, error) {
-	d, err := scanRDPDesktop(s.db.QueryRowContext(ctx, `SELECT `+rdpDesktopColumns+` FROM rdp_desktops WHERE owner_id=? AND save_key=?`, owner, key).Scan)
-	if errors.Is(err, sql.ErrNoRows) {
-		return RDPDesktop{}, ErrRDPAccess
+// RDPDesktopBySaveKey returns the desktop that owner saved under key and the
+// live desktop (lease) a live save took it from; ErrRDPAccess when the key was
+// never used, ErrRDPDesktopSaveConflict when its desktop was deleted.
+func (s *Store) RDPDesktopBySaveKey(ctx context.Context, owner, key string) (RDPDesktop, string, error) {
+	return rdpDesktopOfKey(ctx, s.db, owner, key)
+}
+
+// RDPDesktopSource is an approved Worker that can receive desktop access,
+// with its current enrollment generation.
+type RDPDesktopSource struct {
+	WorkerID string
+	Epoch    int64
+}
+
+// RDPDesktopSources lists the Workers that can receive desktop access now.
+func (s *Store) RDPDesktopSources(ctx context.Context) ([]RDPDesktopSource, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT w.id, w.rdp_epoch FROM workers w JOIN users u ON u.id=w.owner_id
+		WHERE w.approval='approved' AND u.active=1 AND u.must_change_password=0
+		AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id) ORDER BY w.id`)
+	if err != nil {
+		return nil, err
 	}
-	return d, err
+	defer func() { _ = rows.Close() }()
+	var out []RDPDesktopSource
+	for rows.Next() {
+		var x RDPDesktopSource
+		if err := rows.Scan(&x.WorkerID, &x.Epoch); err != nil {
+			return nil, err
+		}
+		out = append(out, x)
+	}
+	return out, rows.Err()
+}
+
+// journalRDPGrantEnds writes the desktop grant ends that triggers recorded in
+// tx (an enrollment change of a source: reassignment, new key, approval,
+// owner disabled, password changed or reset, roles lost) to the withdrawal
+// list before tx commits, and clears them. A schema without the table has
+// nothing to write.
+func (s *Store) journalRDPGrantEnds(ctx context.Context, tx *sql.Tx) error {
+	rows, err := tx.QueryContext(ctx, `SELECT grant_id, ended_at FROM rdp_grant_ends ORDER BY ended_at, grant_id`)
+	if err != nil {
+		if strings.Contains(err.Error(), "no such table") {
+			return nil
+		}
+		return err
+	}
+	var ended []Withdrawal
+	for rows.Next() {
+		var id string
+		var at int64
+		if err := rows.Scan(&id, &at); err != nil {
+			_ = rows.Close()
+			return err
+		}
+		ended = append(ended, Withdrawal{Kind: WithdrawalRDPDesktopGrantRevoked, ID: id, At: withdrawalAt(at)})
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	if len(ended) == 0 {
+		return nil
+	}
+	if err := s.appendWithdrawals(ended...); err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `DELETE FROM rdp_grant_ends`)
+	return err
+}
+
+// RDPDesktopNamed reports whether owner has a saved desktop called name.
+func (s *Store) RDPDesktopNamed(ctx context.Context, owner, name string) (bool, error) {
+	var ok bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM rdp_desktops WHERE owner_id=? AND name=?)`, owner, name).Scan(&ok)
+	return ok, err
 }

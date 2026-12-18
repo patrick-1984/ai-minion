@@ -848,29 +848,6 @@ const (
 	AuditActionRDPDelete   = "rdp.delete"
 )
 
-// rdpDesktopGrantsEnded returns the withdrawal lines of the desktop grants
-// whose source is the Worker id, read in tx before a change that ends them.
-func rdpDesktopGrantsEnded(ctx context.Context, tx *sql.Tx, id string, atMS int64) ([]Withdrawal, error) {
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'rdp_desktop_grants'`).Scan(&n); err != nil || n == 0 {
-		return nil, err
-	}
-	rows, err := tx.QueryContext(ctx, `SELECT id FROM rdp_desktop_grants WHERE source_worker_id = ? ORDER BY id`, id)
-	if err != nil {
-		return nil, err
-	}
-	defer func() { _ = rows.Close() }()
-	var out []Withdrawal
-	for rows.Next() {
-		var g string
-		if err := rows.Scan(&g); err != nil {
-			return nil, err
-		}
-		out = append(out, Withdrawal{Kind: WithdrawalRDPDesktopGrantRevoked, ID: g, At: withdrawalAt(atMS)})
-	}
-	return out, rows.Err()
-}
-
 // auditGrantPair is the pair of a converted grant from the source
 // ("<worker>:<session>") and the target ("<worker>:<session>", or
 // "<worker>:*" for the whole Worker) of its revoke audit row, read with the

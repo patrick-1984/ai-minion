@@ -25,17 +25,24 @@ func (s *rdpBroker) still(ctx context.Context, d *rdpLease, g rdpGrant) bool {
 }
 
 func (s *rdpBroker) observe(ctx context.Context, a rdpActor, args ops.RDPObserveArgs) (ops.RDPObserveResult, error) {
+	frame, _, _, err := s.observeLease(ctx, a, args)
+	return frame, err
+}
+
+// observeLease observes and returns the lease and grant the frame was
+// admitted under, for the recheck at the reply boundary.
+func (s *rdpBroker) observeLease(ctx context.Context, a rdpActor, args ops.RDPObserveArgs) (ops.RDPObserveResult, *rdpLease, rdpGrant, error) {
 	var empty ops.RDPObserveResult
 	d, g, err := s.resolve(ctx, a, args.DesktopID)
 	if err != nil {
-		return empty, err
+		return empty, nil, g, err
 	}
 	// The child knows only its own private desktop ID.
 	child := args
 	child.DesktopID = d.procID
 	frame, err := d.process.Observe(ctx, child)
 	if err != nil {
-		return empty, rdpFailure(err)
+		return empty, nil, g, rdpFailure(err)
 	}
 	// A long poll does not keep its original authorization alive. The
 	// final check and the release of the pixels hold the desktop's
@@ -43,30 +50,37 @@ func (s *rdpBroker) observe(ctx context.Context, a rdpActor, args ops.RDPObserve
 	d.offers.RLock()
 	defer d.offers.RUnlock()
 	if !s.still(ctx, d, g) {
-		return empty, rdpDenied()
+		return empty, nil, g, rdpDenied()
 	}
 	if frame.DesktopID != d.procID || frame.Layout != d.process.Info().Layout {
-		return empty, rdpError("stale_layout")
+		return empty, nil, g, rdpError("stale_layout")
 	}
 	if s.hookRelease != nil {
 		s.hookRelease()
 	}
 	// A saved live desktop has a public ID of its own.
 	frame.DesktopID = d.id
-	return frame, nil
+	return frame, d, g, nil
 }
 
 func (s *rdpBroker) clipboard(ctx context.Context, a rdpActor, id string) (string, error) {
+	text, _, _, err := s.clipboardLease(ctx, a, id)
+	return text, err
+}
+
+// clipboardLease reads the clipboard and returns the lease and grant the
+// text was admitted under, for the recheck at the reply boundary.
+func (s *rdpBroker) clipboardLease(ctx context.Context, a rdpActor, id string) (string, *rdpLease, rdpGrant, error) {
 	d, g, err := s.resolve(ctx, a, id)
 	if err != nil {
-		return "", err
+		return "", nil, g, err
 	}
 	if !g.clipRead {
-		return "", rdpDenied()
+		return "", nil, g, rdpDenied()
 	}
 	text, err := d.process.ReadClipboard(ctx)
 	if err != nil {
-		return "", rdpFailure(err)
+		return "", nil, g, rdpFailure(err)
 	}
 	// The admitted grant is checked again and the text released under the
 	// revocation barrier, so a revocation that completes has no reply of
@@ -74,13 +88,13 @@ func (s *rdpBroker) clipboard(ctx context.Context, a rdpActor, id string) (strin
 	d.offers.RLock()
 	defer d.offers.RUnlock()
 	if !s.still(ctx, d, g) {
-		return "", rdpDenied()
+		return "", nil, g, rdpDenied()
 	}
 	s.recordGrant(ctx, a, ops.OpRDPClipboardGet, d, g, "success")
 	if s.hookRelease != nil {
 		s.hookRelease()
 	}
-	return text, nil
+	return text, d, g, nil
 }
 
 func rdpRefused(reason string) ops.WriteResult {

@@ -376,7 +376,9 @@ function rdpPage(answer) {
     async fetch(url, request) {
       const args = JSON.parse(request.body);
       requests.push({url, args});
-      return {ok: true, json: async () => answer(url, args)};
+      const value = answer(url, args);
+      if (value === null) return {ok: false, status: 401, headers: {get: () => null}, json: async () => ({error: {code: 'unauthenticated'}})};
+      return {ok: true, json: async () => value};
     },
   });
   const manage = () => requests.filter(({url}) => url === '/api/v1/ops/rdp_manage').map(({args}) => args);
@@ -426,7 +428,8 @@ async function accessFormDefaultsTest() {
   const first = {worker_id: 'desk-1', worker_name: 'one', address: 'one.example:3389', username: 'u', state: 'sign_in_needed',
     grants: [{worker_id: 'w-a', access: 'control', clipboard_read: true, clipboard_write: true, current: true}]};
   const second = {worker_id: 'desk-2', worker_name: 'two', address: 'two.example:3389', username: 'u', state: 'sign_in_needed', grants: []};
-  const page = rdpPage((url) => url.endsWith('/workers_list') ? {workers} : {desktops: [], can_connect: true, saved: [first, second]});
+  const sources = [{worker_id: 'w-a', epoch: 1}, {worker_id: 'w-b', epoch: 4}];
+  const page = rdpPage((url) => url.endsWith('/workers_list') ? {workers} : {desktops: [], can_connect: true, saved: [first, second], sources});
   const {el} = page;
   await new Promise(setImmediate);
   const access = (row) => el('rdp-saved-list').children[row].children[1].children[1];
@@ -446,8 +449,68 @@ async function accessFormDefaultsTest() {
   assert.equal(el('rdp-access-level').value, 'view', 'another desktop inherited clipboard permissions');
 }
 
+// Round 2, findings 4 and 7: a grant names the enrollment the owner chose; a
+// Worker whose enrollment changed must be chosen again; a grant that ended
+// (also revoked from another browser) does not leave its clipboard
+// permissions selected.
+async function accessEnrollmentAndRevocationTest() {
+  const workers = [{id: 'w-a', name: 'a', online: true, features: ['rdp.forward.v1']}, {id: 'w-b', name: 'b', online: true, features: ['rdp.forward.v1']}];
+  let epochB = 4;
+  let grants = [{worker_id: 'w-a', access: 'control', clipboard_read: true, clipboard_write: true, current: true}];
+  const desk = () => ({worker_id: 'desk-1', worker_name: 'one', address: 'one.example:3389', username: 'u', state: 'sign_in_needed', grants});
+  const page = rdpPage((url, args) => {
+    if (url.endsWith('/workers_list')) return {workers};
+    if (args.action === 'grant') return {state: 'granted', saved: desk()};
+    return {desktops: [], can_connect: true, saved: [desk()], sources: [{worker_id: 'w-a', epoch: 1}, {worker_id: 'w-b', epoch: epochB}]};
+  });
+  const {el, manage} = page;
+  await new Promise(setImmediate);
+  await el('rdp-saved-list').children[0].children[1].children[1].fire('click');
+  await new Promise(setImmediate);
+  el('rdp-access-worker').value = 'w-b';
+  el('rdp-access-worker').fire('change');
+  epochB = 5; // reassigned while the form is open
+  await el('rdp-retry').fire('click');
+  await new Promise(setImmediate);
+  assert.equal(el('rdp-access-worker').value, '', 'a reassigned Worker stayed selected');
+  el('rdp-access-worker').value = 'w-b';
+  el('rdp-access-worker').fire('change');
+  await el('rdp-access-form').fire('submit');
+  await new Promise(setImmediate);
+  const grant = manage().find((args) => args.action === 'grant');
+  assert.equal(grant.worker_epoch, 5, 'the grant did not name the chosen enrollment');
+  // The selected grant is revoked from another browser.
+  el('rdp-access-worker').value = 'w-a';
+  el('rdp-access-worker').fire('change');
+  assert.equal(el('rdp-access-level').value, 'control-read-write');
+  grants = [];
+  await el('rdp-retry').fire('click');
+  await new Promise(setImmediate);
+  assert.equal(el('rdp-access-level').value, 'view', 'a revoked grant left its clipboard permissions selected');
+}
+
+// Round 2, follow-up: sign-out leaves no saved sign-in draft or inventory.
+async function signOutClearsSavedTest() {
+  const item = {worker_id: 'desk-1', worker_name: 'one', address: 'one.example:3389', username: 'u', state: 'sign_in_needed'};
+  let signedIn = true;
+  const page = rdpPage(() => signedIn ? {desktops: [], can_connect: true, saved: [item]} : null);
+  const {el} = page;
+  await new Promise(setImmediate);
+  await el('rdp-saved-list').children[0].children[1].children[0].fire('click');
+  assert.equal(el('rdp-signin-dialog').open, true);
+  el('rdp-signin-password').value = 'typed-secret';
+  signedIn = false;
+  await el('rdp-retry').fire('click');
+  await new Promise(setImmediate);
+  assert.equal(el('rdp-signin-dialog').open, false, 'the saved sign-in dialog stayed open');
+  assert.equal(el('rdp-signin-password').value, '', 'the saved sign-in password stayed');
+  assert.equal(el('rdp-saved-list').children.length, 0, 'the saved inventory stayed rendered');
+}
+
 (async () => {
   coordinateAndKeyTests();
+  await accessEnrollmentAndRevocationTest();
+  await signOutClearsSavedTest();
   await abandonedSavedPasswordTest();
   await accessFormDefaultsTest();
   await saveWorkerTest('ready');
