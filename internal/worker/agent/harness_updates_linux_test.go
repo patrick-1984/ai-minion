@@ -5,9 +5,11 @@ package agent
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -409,5 +411,52 @@ func TestHarnessUpdatesScheduledInstallTypesNothing(t *testing.T) {
 		if _, err := os.Stat(filepath.Join(home, f)); err == nil {
 			t.Fatalf("input reached a session (%s)", f)
 		}
+	}
+}
+
+// Claude Code: the native launcher's own updater installs a new version
+// beside the running one; the Worker counts it as updated only when the
+// installed binary matches the published release checksum.
+func TestHarnessUpdatesClaudeVendorUpdater(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	home := maintenanceFixtureHome(t, "")
+	maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+	versions := filepath.Join(home, ".local", "share", "claude", "versions")
+	maintenanceTestWrite(t, filepath.Join(versions, "2.1.300"), maintenanceFixtureVersion(binary, "2.1.300"), 0o700)
+	if err := os.MkdirAll(filepath.Join(home, ".local", "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(versions, "2.1.300"), filepath.Join(home, ".local", "bin", "claude")); err != nil {
+		t.Fatal(err)
+	}
+	withHarnessHome(t, home)
+	maintenanceTestWrite(t, filepath.Join(home, "claude-update.fixture"), []byte("2.1.400"), 0o600)
+	published := sha256.Sum256(maintenanceFixtureVersion(binary, "2.1.400"))
+	platform := "linux-x64"
+	if strings.Contains(codexArchTriple(), "aarch64") {
+		platform = "linux-arm64"
+	}
+	maintenanceTestClient(t, func(req *http.Request) (string, bool) {
+		if req.URL.String() != claudeReleaseOrigin+"2.1.400/manifest.json" {
+			return "", false
+		}
+		return `{"version":"2.1.400","platforms":{"` + platform + `":{"checksum":"` + hex.EncodeToString(published[:]) + `"}}}`, true
+	})
+	u := testHarnessUpdater(&memHarnessStore{}, func() bool { return true })
+	u.CheckAll(t.Context())
+	var claude ops.HarnessUpdateState
+	for _, h := range u.Status(t.Context()).Harnesses {
+		if h.Name == "claude" {
+			claude = h
+		}
+	}
+	if claude.Outcome != ops.HarnessUpdateUpdated || claude.Previous != "2.1.300" || claude.Installed != "2.1.400" || claude.Install != "native" {
+		t.Fatalf("claude check = %+v", claude)
+	}
+	if env, err := os.ReadFile(filepath.Join(home, "update-env.fixture")); err != nil || string(env) != "HOME,LANG,NO_COLOR,PATH,TERM\n" {
+		t.Fatalf("the updater got the environment %q, %v", env, err)
+	}
+	if _, err := os.Stat(filepath.Join(versions, "2.1.300")); err != nil {
+		t.Fatal("the previous version was removed")
 	}
 }

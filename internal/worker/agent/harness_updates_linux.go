@@ -16,6 +16,9 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
+// harnessUpdateVersionTimeout bounds one --version probe.
+const harnessUpdateVersionTimeout = 15 * time.Second
+
 // harnessUpdatesSupported: the scheduled vendor updates run on a Linux
 // Worker of an ordinary user (not root, no changed identity).
 func harnessUpdatesSupported() bool {
@@ -345,4 +348,17 @@ func harnessLauncherVersion(ctx context.Context, inst harnessInstallation) strin
 		}
 	}
 	return ""
+}
+
+// harnessUpdaterFor returns the Worker's updater, or a private one for an
+// executor without the module (it records nothing and has no switch).
+func (e *Executor) harnessUpdaterFor() *harnessUpdater {
+	if u := e.harnessUpdates.Load(); u != nil {
+		return u
+	}
+	u := newHarnessUpdater(nil, e.log, func() bool { return true })
+	if e.harnessUpdates.CompareAndSwap(nil, u) {
+		return u
+	}
+	return e.harnessUpdates.Load()
 }

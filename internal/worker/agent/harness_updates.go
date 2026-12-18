@@ -31,8 +31,6 @@ const (
 	// harnessUpdateTimeout bounds one vendor updater run (download and
 	// install). A run that takes longer is stopped and reported.
 	harnessUpdateTimeout = 10 * time.Minute
-	// harnessUpdateVersionTimeout bounds one --version probe.
-	harnessUpdateVersionTimeout = 15 * time.Second
 	// harnessUpdatePoll is how often a switched-off Worker looks at its
 	// switches again; it runs nothing while off.
 	harnessUpdatePoll = time.Minute
@@ -360,17 +358,4 @@ func (u *harnessUpdater) Status(ctx context.Context) ops.HarnessUpdatesResult {
 		}
 	}
 	return r
-}
-
-// harnessUpdaterFor returns the Worker's updater, or a private one for an
-// executor without the module (it records nothing and has no switch).
-func (e *Executor) harnessUpdaterFor() *harnessUpdater {
-	if u := e.harnessUpdates.Load(); u != nil {
-		return u
-	}
-	u := newHarnessUpdater(nil, e.log, func() bool { return true })
-	if e.harnessUpdates.CompareAndSwap(nil, u) {
-		return u
-	}
-	return e.harnessUpdates.Load()
 }

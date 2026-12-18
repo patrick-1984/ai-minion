@@ -1103,7 +1103,7 @@ func TestUsageMaintenanceCodexPackagesStayOnTheirRunningThread(t *testing.T) {
 	}
 	_, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-maintenance")
 	updates, err := os.ReadFile(filepath.Join(home, "update.fixture"))
-	if before.process != after.process || !before.pane.Same(after.pane) || string(updates) != maintenanceCodexNew+"\n" {
+	if err != nil || before.process != after.process || !before.pane.Same(after.pane) || string(updates) != maintenanceCodexNew+"\n" {
 		t.Fatalf("Codex running thread changed or the vendor updater ran %q", updates)
 	}
 	if env, err := os.ReadFile(filepath.Join(home, "update-env.fixture")); err != nil ||
