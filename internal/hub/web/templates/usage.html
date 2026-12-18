@@ -904,6 +904,11 @@
 {{define "usage_select_all"}}<input type="checkbox" id="usage-select-all" data-usage-select-all aria-label="Select all rows on this page">{{end}}
 
 {{define "usage_selection_bar"}}
+{{/* Never shown by the current usage.js. A tab still running the previous
+     script after a Hub upgrade receives this fragment through its automatic
+     refresh; that script needs the opener to fall back to its Move to bucket
+     mode. */}}
+<button type="button" class="btn btn-secondary usage-compact" id="usage-batch-open" aria-expanded="false" aria-controls="usage-batch" hidden>Move to bucket</button>
 <div class="usage-batch notice notice-info" id="usage-batch" hidden>
   <h3>Move to bucket</h3>
   <form id="usage-selected" class="usage-fields" method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">

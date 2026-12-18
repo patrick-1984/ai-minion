@@ -16,6 +16,8 @@ const node = (extra = {}) => ({
   hasAttribute(name) { return Boolean(this[name]); },
   closest() { return null; },
   focus() { document.activeElement = this; },
+  isConnected: true,
+  getClientRects() { return this.hidden ? [] : [{}]; },
   ...extra,
 });
 const names = new Map();
@@ -60,9 +62,11 @@ const document = {
   getElementById(id) { return names.get(id) || null; },
 };
 const el = (name) => names.get('usage-' + name);
-const tray = ['page', 'batch', 'batch-submit', 'batch-cancel', 'selected', 'selected-count', 'candidate-filter',
+const tray = ['page', 'batch-open', 'batch', 'batch-submit', 'batch-cancel', 'selected', 'selected-count', 'candidate-filter',
   'candidate-search', 'search-count', 'candidates-no-match', 'refresh-progress'];
 for (const name of tray) names.set('usage-' + name, node());
+// Rendered hidden only for a tab still running the previous script.
+names.get('usage-batch-open').hidden = true;
 names.set('usage-page', page);
 names.set('usage-selected', form);
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/usage.js'), 'utf8'), {
@@ -312,7 +316,7 @@ const box = node({click() { this.checked = !this.checked; page.fire('change', {t
 rows.push(box);
 const choiceCell = node({querySelector: (q) => q.includes('checkbox') ? box : null});
 const inChoice = (onInput) => node({closest: (q) => {
-  if (q === '[data-usage-choice]') return choiceCell;
+  if (q.includes('[data-usage-choice]')) return choiceCell;
   if (q.includes('tbody') && q.includes('tr')) return {querySelector: () => replacement.button};
   return onInput && q.includes('input') ? box : null;
 }});
@@ -364,3 +368,53 @@ assert.equal(opened.length, 2, 'cross-cell drag is not an activation');
 page.fire('pointerdown', {button: 0, clientX: 34, clientY: 117});
 activate(replacement, '', {clientX: 36, clientY: 118});
 assert.equal(opened.length, 3, 'a slight movement still allows a single tap');
+
+// The select-all header cell never toggles anything by itself: a drag or a
+// modified click in its padding leaves the rows alone. Body cells apply the
+// same drag and modifier guards. The select-all checkbox still works.
+const headerCell = node({querySelector: () => ({click() { all.checked = !all.checked; page.fire('change', {target: all}); }})});
+const inHeader = node({closest: (q) => q === '[data-usage-choice]' ? headerCell : null});
+const bodyBox = node({name: 'member', matches: () => true, click() { this.checked = !this.checked; page.fire('change', {target: this}); }});
+const bodyCell = node({querySelector: () => bodyBox});
+const inBody = node({closest: (q) => q.includes('[data-usage-choice]') ? bodyCell : null});
+rows.push(bodyBox);
+const ticked = () => rows.map((row) => row.checked).join();
+const untouched = ticked();
+page.fire('pointerdown', {button: 0, clientX: 10, clientY: 10});
+page.fire('click', {target: inHeader, button: 0, detail: 1, clientX: 120, clientY: 12});
+page.fire('click', {target: inHeader, button: 0, detail: 1, ctrlKey: true});
+page.fire('click', {target: inHeader, button: 0, detail: 1});
+assert.equal(ticked(), untouched, 'header padding never selects rows');
+page.fire('pointerdown', {button: 0, clientX: 10, clientY: 40});
+page.fire('click', {target: inBody, button: 0, detail: 1, clientX: 90, clientY: 41});
+page.fire('click', {target: inBody, button: 0, detail: 1, metaKey: true});
+page.fire('click', {target: inBody, button: 1, detail: 1});
+assert.equal(bodyBox.checked, false, 'a drag or modified click in a row cell does not tick it');
+all.checked = true;
+page.fire('change', {target: all});
+assert.ok(rows.every((row) => row.checked), 'the select-all checkbox selects every row');
+click('batch-cancel');
+assert.ok(rows.every((row) => !row.checked));
+
+// Narrow layouts hide the column header with select-all. Cancel then returns
+// focus to the last ticked checkbox, else the table heading, else the first
+// row checkbox: never to the hidden header.
+const heading = node({tagName: 'H2'});
+const table = node({closest: (q) => q === 'section' ? {querySelector: (h) => h === 'h2' ? heading : null} : null});
+for (const row of rows) row.closest = (q) => q === '.usage-table' ? table : null;
+all.hidden = true;
+bodyBox.click();
+document.activeElement = el('batch-cancel');
+click('batch-cancel');
+assert.equal(document.activeElement, bodyBox, 'focus returns to the last ticked checkbox');
+bodyBox.click();
+bodyBox.hidden = true;
+page.fire('keydown', {key: 'Escape', preventDefault() {}});
+assert.equal(document.activeElement, heading, 'a hidden checkbox and header leave the table heading');
+assert.equal(heading.tabindex, '-1', 'the heading can take focus');
+heading.hidden = true;
+rows[0].checked = true;
+page.fire('change', {target: node({matches: () => true})});
+click('batch-cancel');
+assert.equal(document.activeElement, rows[0], 'or the first row checkbox');
+assert.equal(el('batch-open').hidden, true, 'the current script never shows the previous opener');

@@ -20,6 +20,7 @@
   let openReadOnly = [];
   let restore = null;
   let pointerStart = null;
+  let lastTicked = null;
 
   function text(node, value) {
     if (node.textContent !== value) node.textContent = value;
@@ -48,12 +49,24 @@
     if (was && !moving) resume();
   }
 
+  // Cancel hides itself, so focus moves to a control that is still shown:
+  // the last ticked checkbox, select-all, the table heading (narrow layouts
+  // hide the column header) or the first row checkbox.
+  function selectionFocus() {
+    const shown = (node) => node?.isConnected && node.getClientRects().length > 0;
+    const table = lastTicked?.closest('.usage-table') || members()[0]?.closest('.usage-table');
+    const heading = table?.closest('section')?.querySelector('h2');
+    if (heading && !heading.hasAttribute('tabindex')) heading.setAttribute('tabindex', '-1');
+    return [lastTicked, page.querySelector('[data-usage-select-all]'), heading, members()[0]].find(shown);
+  }
+
   function clearSelection(focus = false) {
     const form = el('selected');
     if (!form) return;
     form.reset();
     selectionCount();
-    if (focus) page.querySelector('[data-usage-select-all]')?.focus({preventScroll: true});
+    if (focus) selectionFocus()?.focus({preventScroll: true});
+    lastTicked = null;
   }
 
   function filterCandidates() {
@@ -178,22 +191,23 @@
     pointerStart = null;
     const target = event.target;
     if (target.closest('#usage-batch-cancel')) return clearSelection(true);
-    // The whole selection cell toggles its checkbox: a comfortable target on
-    // touch screens that never opens Details.
-    const choice = target.closest('[data-usage-choice]');
-    if (choice) {
-      if (!event.defaultPrevented && !target.closest('input, label')) {
-        choice.querySelector('input[type="checkbox"]')?.click();
-      }
+
+    // Only a plain primary click acts for the row: no drag, no modifier.
+    if (event.defaultPrevented || event.button !== 0 || event.detail > 1 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (start && event.detail && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
+    // The whole selection cell of a row toggles its checkbox: a comfortable
+    // target on touch screens that never opens Details. The select-all
+    // header cell reacts only to its own checkbox.
+    if (target.closest('[data-usage-choice]')) {
+      const cell = target.closest('.usage-table > tbody > tr > [data-usage-choice]');
+      if (cell && !target.closest('input, label')) cell.querySelector('input[type="checkbox"]')?.click();
       return;
     }
 
     // Keep the table semantics and the native popover button. Resolve it on
     // each click so a sort or HTMX replacement cannot leave stale targets.
     // Ticked rows still open their Details; the ticks stay.
-    if (event.defaultPrevented || event.button !== 0 || event.detail > 1 ||
-        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    if (start && event.detail && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
     const row = target.closest('.usage-table > tbody > tr');
     if (!row || target.closest('a, button, input, select, textarea, label, form, details, summary, [popover], [data-control], [data-usage-choice], [contenteditable], [data-no-row]')) return;
     if (document.getSelection()?.isCollapsed === false) return;
@@ -203,6 +217,8 @@
     if (!event.target.matches(selector)) return;
     if (event.target.hasAttribute('data-usage-select-all')) {
       for (const row of members()) row.checked = event.target.checked;
+    } else if (event.target.name === 'member' && event.target.checked) {
+      lastTicked = event.target;
     }
     selectionCount();
   });
