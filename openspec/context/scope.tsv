@@ -3183,6 +3183,7 @@ internal/worker/term/tmux/managed_test.go	test	worker-session-host
 internal/worker/term/tmux/master.go	runtime	worker-prepared-terminal
 internal/worker/term/tmux/monitor_linux.go	runtime	worker-session-operations
 internal/worker/term/tmux/monitor_linux_test.go	test	worker-session-operations
+internal/worker/term/tmux/monitor_unattended_tmux_test.go	test	worker-session-operations
 internal/worker/term/tmux/options.go	runtime	worker-session-host
 internal/worker/term/tmux/owner_unix.go	runtime	worker-session-host
 internal/worker/term/tmux/owner_windows.go	runtime	worker-session-host

@@ -505,7 +505,7 @@ func (m *usageMaintenanceRun) confirmClaudeResume(ctx context.Context) ops.Usage
 func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes []string) string {
 	current, status := m.locate(ctx, false)
 	r := m.receipt
-	if status != "" || maintenancePane(current) != r.Pane || current.session.Attached {
+	if status != "" || maintenancePane(current) != r.Pane || !m.executor.monitorUnattended(ctx, current) {
 		return ""
 	}
 	install, detail := readClaudeMaintenance(ctx, current)

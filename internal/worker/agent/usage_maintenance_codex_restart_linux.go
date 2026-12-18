@@ -277,7 +277,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	holder, holds := m.state.(interface {
 		HoldWrites(context.Context) (func(), error)
 	})
-	if !ok || !holds || original.session.Attached || !host.UsageMonitorInputSupported() {
+	if !ok || !holds || !m.executor.monitorUnattended(ctx, original) || !host.UsageMonitorInputSupported() {
 		return result
 	}
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < codexRestartExit+codexRestartConfirm+5*time.Second {
@@ -303,7 +303,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	defer unlock()
 	verify := func() (monitorSession, monitorComposer, bool) {
 		current, reason := m.locate(ctx, true)
-		if reason != "" || current.process != original.process || !current.pane.Same(original.pane) || current.session.Attached ||
+		if reason != "" || current.process != original.process || !current.pane.Same(original.pane) || !m.executor.monitorUnattended(ctx, current) ||
 			current.session.Name != original.session.Name || !shared(ctx, current.session.Name) {
 			return monitorSession{}, monitorComposer{}, false
 		}

@@ -1027,11 +1027,11 @@ The maintenance of a managed Codex monitor SHALL install a newer release with th
 
 ### Requirement: Restart an idle managed Codex on the installed version
 
-A managed Codex on an older release SHALL be restarted only when provably idle in a detached, shared, single-pane session started from an interactive shell, with an empty editor and lifecycle evidence of the same conversation, holding the store write lock across the last checks and keys. It leaves with /quit and the verified launcher resumes the same conversation with accepted options only. Without a known conversation nothing is typed; an unconfirmed restart is uncertain.
+A managed Codex on an older release SHALL be restarted only when provably idle in an unattended, shared, single-pane session started from an interactive shell, with an empty editor and lifecycle evidence of the same conversation, holding the store write lock across the last checks and keys. It leaves with /quit and the verified launcher resumes the same conversation with accepted options only. Without a known conversation nothing is typed; an unconfirmed restart is uncertain.
 
 #### Scenario: Resume the same conversation on the new version
 
-- **WHEN** a managed, idle Codex in a detached shared pane runs the older release after the install
+- **WHEN** a managed, idle Codex in an unattended shared pane runs the older release after the install
 - **THEN** Codex receives /quit once, the shell starts the same launcher with resume and the same conversation id, and the Worker reports resumed with the new release and binding
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartsIdleManagedSession](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
@@ -1055,3 +1055,16 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestCodexRestartOptionsRefuseUntypedLaunches](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
 
 <!-- transition {"id":"subscription-monitors.codex-restart-options","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"build-restart","outcome":"refused","stay":"The update stays installed.","expect":{"promptReplayed":false},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go"],"paths":["internal/worker/agent/usage_maintenance_standalone_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestCodexRestartOptionsRefuseUntypedLaunches","via":["test"],"logs":[],"noLog":"A pure function; the test reads its result."} -->
+
+### Requirement: Treat a quiet attached session as unattended for guarded monitor input
+
+Guarded monitor input (context clear, quota prompt, harness restart) SHALL treat a session as unattended when no client is attached or its clients sent no key input for 10 minutes, checked again in the terminal host's own command queue with the keys. A tmux that cannot compare formats SHALL keep the detached-only rule. All other evidence stays required.
+
+#### Scenario: Accept a quiet attached client and refuse recent typing
+
+- **WHEN** a client attached to the monitored session typed recently, stayed quiet for the period, or typed between the check and the send
+- **THEN** the send is refused, accepted, and refused in the same command queue, respectively; a refused line never reaches the pane
+
+[Source](../../../internal/worker/term/tmux/monitor_linux.go) · [TestUsageMonitorUnattendedFollowsClientInput](../../../internal/worker/term/tmux/monitor_unattended_tmux_test.go)
+
+<!-- transition {"id":"subscription-monitors.unattended-input","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"check-unattended","outcome":"guarded","stay":"Every guarded send repeats the rule in its own command queue.","expect":{"recentTypingRefused":true,"quietAttachedAccepted":true,"typingBeforeSendRefused":true},"source":["code:internal/worker/term/tmux/monitor_linux.go"],"paths":["internal/worker/agent/usage_monitor.go","internal/worker/term/host.go"],"test":"internal/worker/term/tmux/monitor_unattended_tmux_test.go::TestUsageMonitorUnattendedFollowsClientInput","via":["test"],"logs":[],"noLog":"The test reads the pane and the refusal."} -->

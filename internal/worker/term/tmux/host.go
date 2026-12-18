@@ -111,6 +111,9 @@ type Host struct {
 	userProbe bool
 	// oldWarned makes the old-tmux security warning appear once.
 	oldWarned atomic.Bool
+	// compare is 1 when this tmux evaluates the #{<:} and #{||:} format
+	// operators, 2 when it does not, 0 before the first probe.
+	compare atomic.Int32
 	// managed marks a server that a supervisor owns (the Android app): every
 	// invocation gets -N and -f configFile.
 	managed    bool

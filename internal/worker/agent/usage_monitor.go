@@ -175,7 +175,7 @@ func (e *Executor) monitorLocalReady(ctx context.Context, current monitorSession
 // monitorIdle checks the local activity and editor evidence after the caller
 // has verified its own authority. It does not grant access to the console.
 func (e *Executor) monitorIdle(ctx context.Context, current monitorSession) string {
-	if reason := e.monitorIdleHost(current); reason != "" {
+	if reason := e.monitorIdleHost(ctx, current); reason != "" {
 		return reason
 	}
 	reader := e.state.(monitorStateReader)
@@ -187,8 +187,8 @@ func (e *Executor) monitorIdle(ctx context.Context, current monitorSession) stri
 	return monitorIdleEvidence(current, s, found, now)
 }
 
-func (e *Executor) monitorIdleHost(current monitorSession) string {
-	if current.session.Attached {
+func (e *Executor) monitorIdleHost(ctx context.Context, current monitorSession) string {
+	if !e.monitorUnattended(ctx, current) {
 		return "busy"
 	}
 	if host, ok := e.monitorHost(); !ok || !host.UsageMonitorInputSupported() {
@@ -198,6 +198,22 @@ func (e *Executor) monitorIdleHost(current monitorSession) string {
 		return "no_exporter"
 	}
 	return ""
+}
+
+type monitorUnattendedHost interface {
+	UsageMonitorUnattended(context.Context, term.PaneRef, string) bool
+}
+
+// monitorUnattended reports whether nobody is typing in the session: no
+// client is attached, or the host confirms that the attached clients sent
+// no key input for term.MonitorUnattendedAfter. Every guarded send repeats
+// the same rule in the terminal host's own command queue.
+func (e *Executor) monitorUnattended(ctx context.Context, current monitorSession) bool {
+	if !current.session.Attached {
+		return true
+	}
+	h, ok := e.host.(monitorUnattendedHost)
+	return ok && h.UsageMonitorUnattended(ctx, current.pane, current.session.HostID)
 }
 
 func monitorIdleEvidence(current monitorSession, s store.HarnessState, found bool, now time.Time) string {

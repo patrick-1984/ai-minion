@@ -808,7 +808,7 @@ func (m *usageMaintenanceRun) finishReaderHandoff(monitor *codexOwnedMonitor, bi
 func (m *usageMaintenanceRun) dedicatedCodexReady(ctx context.Context, monitor *codexOwnedMonitor, original monitorSession) bool {
 	lease, now, status := m.executor.dedicatedMonitorTarget(ctx, m.args.Target.WorkerID, m.args.Monitor)
 	host, ok := m.host.(codexMaintenancePaneHost)
-	return ok && lease == monitor && status == "" && !now.session.Attached && now.pane.Same(original.pane) &&
+	return ok && lease == monitor && status == "" && m.executor.monitorUnattended(ctx, now) && now.pane.Same(original.pane) &&
 		monitor.child.live() && monitor.pkg.exclusive(ctx, monitor.child.process.Pid) && m.check(ctx) == "" &&
 		host.UsageMonitorDetached(ctx, now.pane, now.session.HostID) && monitor.standaloneLeaseInstallCurrent(now)
 }
