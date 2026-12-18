@@ -358,3 +358,56 @@ func TestHarnessUpdatesOpRefusesOtherCallers(t *testing.T) {
 		t.Fatalf("owner's scheduler = %+v, %v", got, err)
 	}
 }
+
+// The scheduled check in a terminal: a Codex with an attached client, a
+// second Codex with a draft in its editor (busy for input) and an ordinary
+// unmanaged session all keep running untouched while the update installs.
+// The scheduled check never types: the screens stay as they were.
+func TestHarnessUpdatesScheduledInstallTypesNothing(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	_, srv := realExecutor(t)
+	home, root, launcher, triple := harnessFixtureStandalone(t, binary, "0.178.0")
+	withHarnessHome(t, home)
+	maintenanceTestWrite(t, filepath.Join(home, "codex-tui.fixture"), nil, 0o600)
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte("0.179.0"), 0o600)
+	verifier := verifyCodexStandaloneAsset
+	verifyCodexStandaloneAsset = func(_ context.Context, version, name string, _ [sha256.Size]byte, file *os.File) bool {
+		return file != nil && name == "codex-"+triple
+	}
+	t.Cleanup(func() { verifyCodexStandaloneAsset = verifier })
+	env := []string{"env", "-i", "HOME=" + home, "PATH=" + filepath.Dir(launcher) + ":/usr/bin:/bin", "TERM=xterm-256color"}
+	attached := srv.NewSession("attached", append(env, launcher)...)
+	busy := srv.NewSession("busy", append(env, launcher)...)
+	for _, s := range []string{attached, busy} {
+		srv.WaitFor(s, "Codex fixture 0.178.0", 5*time.Second)
+	}
+	srv.AttachControlClient("attached")
+	srv.SendKeys(busy, "half a prompt")
+	srv.WaitFor(busy, "› half a prompt", 5*time.Second)
+	before := map[string]string{attached: srv.Capture(attached), busy: srv.Capture(busy)}
+	u := testHarnessUpdater(&memHarnessStore{}, func() bool { return true })
+	u.CheckAll(t.Context())
+	var codex ops.HarnessUpdateState
+	for _, h := range u.Status(t.Context()).Harnesses {
+		if h.Name == "codex" {
+			codex = h
+		}
+	}
+	if codex.Outcome != ops.HarnessUpdateUpdated || codex.Installed != "0.179.0" {
+		t.Fatalf("scheduled check = %+v", codex)
+	}
+	if link, err := os.Readlink(filepath.Join(root, "current")); err != nil || link != filepath.Join(root, "releases", "0.179.0-"+triple) {
+		t.Fatalf("not installed: %q", link)
+	}
+	time.Sleep(200 * time.Millisecond)
+	for target, screen := range before {
+		if now := srv.Capture(target); now != screen {
+			t.Fatalf("the scheduled check changed %s:\n%s\nwas:\n%s", target, now, screen)
+		}
+	}
+	for _, f := range []string{"quit.fixture", "prompt.fixture"} {
+		if _, err := os.Stat(filepath.Join(home, f)); err == nil {
+			t.Fatalf("input reached a session (%s)", f)
+		}
+	}
+}

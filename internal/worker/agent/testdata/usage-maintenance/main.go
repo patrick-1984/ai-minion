@@ -388,6 +388,10 @@ func codexConsole(home, profile, version string) {
 	if profile == "" {
 		profile = filepath.Join(home, ".codex")
 	}
+	if fileExists(filepath.Join(home, "codex-no-rollout.fixture")) {
+		// A conversation that is not recorded yet: no rollout file.
+		profile = filepath.Join(home, "unrecorded")
+	}
 	rollout := filepath.Join(profile, "sessions", "2026", "12", "18", "rollout-2026-12-18T00-00-00-"+id+".jsonl")
 	if os.MkdirAll(filepath.Dir(rollout), 0o700) != nil {
 		os.Exit(6)

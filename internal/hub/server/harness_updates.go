@@ -48,16 +48,8 @@ func registerHarnessUpdates(env *Env, st *store.Store, r *api.Registry, svc *wor
 		log: cfg.logger(), pending: map[string]bool{}, wake: make(chan struct{}, 1)}
 	err = api.HandleTyped(r, ops.OpWorkerHarnessUpdatesSet, func(ctx context.Context, c *api.Call, a ops.WorkerHarnessUpdatesSetArgs) (ops.WriteResult, error) {
 		p := c.Principal
-		refused := api.NewError(proto.CodeForbidden, "only the Worker's owner or an administrator, acting as themselves, can change its harness updates")
-		if c.Identity.Actor == "" || p.UserID == "" || p.Kind == authz.KindWorker || p.ActorID != "" {
-			return ops.WriteResult{}, refused
-		}
-		owner, err := az.DecideOwner(ctx, p, ops.MustActionSet(ops.ActionOperate, ops.ActionManage), authz.WorkerResource{ID: a.WorkerID})
-		if err != nil {
+		if err := allowHarnessUpdatesSet(ctx, az, p, c.Identity.Actor, a.WorkerID); err != nil {
 			return ops.WriteResult{}, err
-		}
-		if owner != p.UserID && az.Decide(ctx, p, ops.MustActionSet(ops.ActionManage), authz.WorkerResource{ID: a.WorkerID}) != nil {
-			return ops.WriteResult{}, refused
 		}
 		c.AuditDetail = "harness_updates=off"
 		if a.Enabled {
@@ -81,6 +73,30 @@ func registerHarnessUpdates(env *Env, st *store.Store, r *api.Registry, svc *wor
 		}
 	})
 	return s, nil
+}
+
+// harnessUpdatesDecider is the part of the authorizer the switch needs.
+type harnessUpdatesDecider interface {
+	DecideOwner(context.Context, authz.Principal, ops.ActionSet, authz.Resource) (string, error)
+	Decide(context.Context, authz.Principal, ops.ActionSet, authz.Resource) error
+}
+
+// allowHarnessUpdatesSet admits the Worker's owner and an administrator,
+// acting as themselves; a person with only a grant on the Worker, a Worker
+// identity and an act-as session are refused.
+func allowHarnessUpdatesSet(ctx context.Context, az harnessUpdatesDecider, p authz.Principal, actor, workerID string) error {
+	refused := api.NewError(proto.CodeForbidden, "only the Worker's owner or an administrator, acting as themselves, can change its harness updates")
+	if actor == "" || p.UserID == "" || p.Kind == authz.KindWorker || p.ActorID != "" {
+		return refused
+	}
+	owner, err := az.DecideOwner(ctx, p, ops.MustActionSet(ops.ActionOperate, ops.ActionManage), authz.WorkerResource{ID: workerID})
+	if err != nil {
+		return err
+	}
+	if owner != p.UserID && az.Decide(ctx, p, ops.MustActionSet(ops.ActionManage), authz.WorkerResource{ID: workerID}) != nil {
+		return refused
+	}
+	return nil
 }
 
 // soon marks a Worker for the next pass and wakes the loop.

@@ -100,10 +100,29 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	}
 	installed := ops.UsageMaintenanceResult{Status: "installed", RunningVersion: running, AvailableVersion: available}
 
+	// A Codex whose conversation cannot be established (not resumed by id,
+	// no recorded conversation open): the update installs, nothing is typed.
+	maintenanceTestWrite(t, filepath.Join(home, "codex-no-rollout.fixture"), nil, 0o600)
+	unknown := srv.NewSession("codex-unknown", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+	srv.WaitFor(unknown, "$", 5*time.Second)
+	srv.SendKeys(unknown, launcher, "Enter")
+	srv.WaitFor(unknown, "Codex fixture "+running, 5*time.Second)
+	if err := os.Remove(filepath.Join(home, "codex-no-rollout.fixture")); err != nil {
+		t.Fatal(err)
+	}
+	_, unknownBefore := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-unknown")
+	evidence("codex-unknown", unknownBefore, native, "session_start", time.Now())
+	time.Sleep(300 * time.Millisecond)
+	if got, _ := call("codex-unknown"); got != installed || quitRecorded() {
+		t.Fatalf("unknown conversation = %+v", got)
+	}
 	// No lifecycle evidence: the update installs (beside the running
 	// process), nothing is typed.
 	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
 		t.Fatalf("without evidence = %+v (quit typed %v)", got, quitRecorded())
+	}
+	if raw, _ := os.ReadFile(filepath.Join(home, "update.fixture")); string(raw) != available+"\n" {
+		t.Fatalf("the vendor updater ran %q, want once", raw)
 	}
 	if link, err := os.Readlink(filepath.Join(root, "current")); err != nil || link != filepath.Join(root, "releases", available+"-"+triple) {
 		t.Fatalf("the vendor updater did not install: %q", link)

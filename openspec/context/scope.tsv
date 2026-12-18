@@ -1007,6 +1007,7 @@ internal/hub/server/devctl_guard.go	runtime	hub-worker-routing
 internal/hub/server/devctl_guard_test.go	test	hub-worker-routing
 internal/hub/server/doc.go	reference	hub-runtime
 internal/hub/server/harness_updates.go	runtime	harness-updates
+internal/hub/server/harness_updates_test.go	test	harness-updates
 internal/hub/server/health.go	runtime	hub-runtime
 internal/hub/server/http2_timeout_test.go	test	hub-runtime
 internal/hub/server/inspector_context_native_test.go	test	hub-interface-inspector
@@ -2605,6 +2606,7 @@ internal/worker/agent/usage_enrollment_verification_test.go	test	worker-usage
 internal/worker/agent/usage_maintenance.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_restart_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_codex_restart_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_download_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_download_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_install_linux.go	runtime	worker-session-operations
