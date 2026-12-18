@@ -20,6 +20,8 @@ const (
 	HarnessUpdateCurrent      = "current"       // the vendor updater found nothing newer
 	HarnessUpdateFailed       = "failed"        // the vendor updater exited with an error
 	HarnessUpdateTimeout      = "timeout"       // the vendor updater did not finish in time
+	HarnessUpdateCanceled     = "canceled"      // the Worker stopped the run (shutdown)
+	HarnessUpdateNotStarted   = "not_started"   // the vendor updater could not be started
 	HarnessUpdateUnverified   = "unverified"    // the updater finished but the result could not be verified
 	HarnessUpdateSkipped      = "skipped"       // the installation is not one the Worker may update
 	HarnessUpdateNotInstalled = "not_installed" // no installation of the harness was found
@@ -32,6 +34,7 @@ const (
 	HarnessUpdateDetailLayout      = "installer_layout"  // the launcher is not a standard one the Worker verified
 	HarnessUpdateDetailServer      = "background_server" // a managed background server would be restarted
 	HarnessUpdateDetailUnsupported = "unsupported"       // the harness has no unattended updater
+	HarnessUpdateDetailPinned      = "pinned"            // the installation is pinned to a version
 )
 
 // HarnessUpdatesArgs are the arguments of harness_updates.
@@ -123,7 +126,7 @@ func (r HarnessUpdatesResult) Validate() error {
 		case HarnessUpdateSkipped:
 			switch h.Detail {
 			case HarnessUpdateDetailManaged, HarnessUpdateDetailProtected, HarnessUpdateDetailLayout,
-				HarnessUpdateDetailServer, HarnessUpdateDetailUnsupported:
+				HarnessUpdateDetailServer, HarnessUpdateDetailUnsupported, HarnessUpdateDetailPinned:
 			default:
 				return invalid("detail", "unknown skip reason")
 			}

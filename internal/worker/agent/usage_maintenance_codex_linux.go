@@ -547,11 +547,13 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 		return result
 	}
 	latest := c.latest(ctx)
+	inst := codexHarnessInstallation(c, "")
+	updater := m.executor.harnessUpdaterFor()
 	if latest != "" && compareHarnessVersions(latest, installed) > 0 {
 		// The vendor's own updater installs beside the running processes.
 		// An attached client, another process of the same installation or
-		// a busy session never holds the installation back.
-		inst := codexHarnessInstallation(c, "")
+		// a busy session never holds the installation back. It runs in the
+		// background with its own bound; a later pass restarts.
 		if inst.Skip != "" {
 			result.Status, result.Detail = "unsupported", maintenanceManaged
 			return result
@@ -560,13 +562,23 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 			result.Status = status
 			return result
 		}
-		state, ran := m.executor.harnessUpdaterFor().Install(ctx, inst, workerCodexInstallation(ctx, inst.Key))
-		installed = c.installedVersion(ctx)
-		if ran && (state.Outcome == ops.HarnessUpdateFailed || state.Outcome == ops.HarnessUpdateTimeout) &&
-			compareHarnessVersions(installed, result.RunningVersion) <= 0 {
-			result.Status = "failed"
+		workerID, owner, grant, e, state := m.args.Target.WorkerID, m.executor.policy.OwnerID(), m.grant, m.executor, m.state
+		allowed := func(ctx context.Context) bool {
+			if e.policy.WorkerID() != workerID || e.policy.OwnerID() != owner || e.usageRestricted.Load() != nil {
+				return false
+			}
+			current, err := state.UsageMonitorGrantID(ctx, workerID, owner)
+			return err == nil && current == grant
+		}
+		if updater.Request(inst, workerCodexInstallation(ctx, inst.Key), allowed) {
+			result.Status, result.AvailableVersion = "busy", latest
 			return result
 		}
+	}
+	if !updater.idle(inst.Key) {
+		// The updater is still installing: look again on a later pass.
+		result.Status, result.AvailableVersion = "busy", latest
+		return result
 	}
 	if installed != "" && compareHarnessVersions(installed, result.RunningVersion) > 0 {
 		result.Status, result.AvailableVersion = "installed", installed

@@ -241,6 +241,23 @@ func maintenanceTestCall(t *testing.T, ex *Executor, owner string, a ops.UsageMa
 	return result
 }
 
+// maintenanceAfterInstall repeats a maintenance call while the vendor
+// updater it asked for runs in the background (busy), as the Hub's next
+// passes would.
+func maintenanceAfterInstall(t *testing.T, ex *Executor, owner string, a ops.UsageMaintenanceArgs) ops.UsageMaintenanceResult {
+	t.Helper()
+	deadline := time.Now().Add(20 * time.Second)
+	for {
+		got := maintenanceTestCall(t, ex, owner, a)
+		if got.Status != "busy" || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(100 * time.Millisecond)
+		a.AttemptID = ops.NewUUIDv7()
+		a.Monitor.ExpiresAt = time.Now().Add(45 * time.Second).UnixMilli()
+	}
+}
+
 func maintenanceTestRequest(t *testing.T, owner string, a ops.UsageMaintenanceArgs) Request {
 	t.Helper()
 	raw, err := json.Marshal(a)
@@ -1095,7 +1112,7 @@ func TestUsageMaintenanceCodexPackagesStayOnTheirRunningThread(t *testing.T) {
 	_ = newer
 	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(maintenanceCodexNew), 0o600)
 	for range 2 {
-		got := maintenanceTestCall(t, ex, owner, a)
+		got := maintenanceAfterInstall(t, ex, owner, a)
 		if want := (ops.UsageMaintenanceResult{Status: "installed", RunningVersion: maintenanceCodexOld, AvailableVersion: maintenanceCodexNew}); got != want {
 			t.Fatalf("Codex maintenance result %+v, want %+v", got, want)
 		}
@@ -1107,7 +1124,7 @@ func TestUsageMaintenanceCodexPackagesStayOnTheirRunningThread(t *testing.T) {
 		t.Fatalf("Codex running thread changed or the vendor updater ran %q", updates)
 	}
 	if env, err := os.ReadFile(filepath.Join(home, "update-env.fixture")); err != nil ||
-		string(env) != "HOME,LANG,NO_COLOR,NO_UPDATE_NOTIFIER,PATH,TERM\n" {
+		string(env) != "HOME,LANG,NO_COLOR,NO_UPDATE_NOTIFIER,NPM_CONFIG_PREFIX,PATH,TERM\n" {
 		t.Fatalf("the vendor updater got the environment %q, %v", env, err)
 	}
 	// The vendor updater is atomic itself: no Worker staging receipt.

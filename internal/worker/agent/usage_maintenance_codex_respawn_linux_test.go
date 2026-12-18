@@ -117,7 +117,7 @@ func TestUsageMaintenanceCodexRespawnsWrappedPane(t *testing.T) {
 		t.Helper()
 		a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
 		a.InstalledDetail = true
-		return maintenanceTestCall(t, ex, owner, a)
+		return maintenanceAfterInstall(t, ex, owner, a)
 	}
 	quits := func() int {
 		raw, _ := os.ReadFile(filepath.Join(home, "quit.fixture"))

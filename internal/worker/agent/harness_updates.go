@@ -65,6 +65,8 @@ type harnessUpdaterRun struct {
 	OutputBytes int64
 	TimedOut    bool
 	Started     bool
+	// Canceled: the Worker stopped the run (shutdown), not the updater.
+	Canceled bool
 }
 
 type harnessUpdateStore interface {
@@ -95,6 +97,9 @@ type harnessUpdater struct {
 
 	mu      sync.Mutex
 	lastRun map[string]time.Time // installation key -> last monitor-requested run
+	running map[string]bool      // installation key -> a requested run in progress
+	// base bounds requested runs: the Worker's lifetime once Run started.
+	base atomic.Pointer[context.Context]
 }
 
 func newHarnessUpdater(st harnessUpdateStore, log *slog.Logger, local func() bool) *harnessUpdater {
@@ -102,7 +107,7 @@ func newHarnessUpdater(st harnessUpdateStore, log *slog.Logger, local func() boo
 		store: st, log: log, local: local,
 		find: findHarnessInstallations, update: runHarnessUpdater, version: harnessLauncherVersion,
 		now: time.Now, after: time.After, jitter: func(d time.Duration) time.Duration { return time.Duration(rand.Int64N(int64(2*d+1))) - d },
-		sem: make(chan struct{}, 1), wake: make(chan struct{}, 1), lastRun: map[string]time.Time{},
+		sem: make(chan struct{}, 1), wake: make(chan struct{}, 1), lastRun: map[string]time.Time{}, running: map[string]bool{},
 	}
 }
 
@@ -174,6 +179,7 @@ func (u *harnessUpdater) plan(last time.Time) time.Time {
 // switch is off it runs nothing and looks at the switches every
 // harnessUpdatePoll; turned on again, it plans from the last check.
 func (u *harnessUpdater) Run(ctx context.Context) {
+	u.base.Store(&ctx)
 	next := u.plan(u.lastCheck(ctx))
 	wasOn := true
 	for ctx.Err() == nil {
@@ -200,7 +206,10 @@ func (u *harnessUpdater) Run(ctx context.Context) {
 		if !u.enabled(ctx) || u.now().Before(next) {
 			continue
 		}
-		u.CheckAll(ctx)
+		if !u.CheckAll(ctx) {
+			// An interrupted sweep is not a completed check.
+			continue
+		}
 		body, _ := json.Marshal(harnessUpdateSchedule{Last: u.now().UnixMilli()})
 		if err := u.store.SetHarnessUpdateRecord(context.WithoutCancel(ctx), "schedule", string(body)); err != nil {
 			u.log.Warn("harness updates: could not record the check")
@@ -209,18 +218,23 @@ func (u *harnessUpdater) Run(ctx context.Context) {
 	}
 }
 
-// CheckAll runs one scheduled check of every installation.
-func (u *harnessUpdater) CheckAll(ctx context.Context) {
+// CheckAll runs one scheduled check of every installation. It reports
+// whether the sweep completed; a canceled sweep records nothing more.
+func (u *harnessUpdater) CheckAll(ctx context.Context) bool {
 	for _, inst := range u.find(ctx) {
 		if ctx.Err() != nil {
-			return
+			return false
 		}
-		state, ran := u.check(ctx, inst)
+		state, ran := u.check(ctx, inst, u.enabled)
+		if ctx.Err() != nil {
+			return false
+		}
 		if !ran && state.Outcome == "" {
 			continue
 		}
 		u.record(ctx, state)
 	}
+	return ctx.Err() == nil
 }
 
 func (u *harnessUpdater) record(ctx context.Context, state ops.HarnessUpdateState) {
@@ -244,8 +258,10 @@ func (u *harnessUpdater) record(ctx context.Context, state ops.HarnessUpdateStat
 }
 
 // check runs the vendor updater of one installation and judges the result.
-// It returns false when no updater ran.
-func (u *harnessUpdater) check(ctx context.Context, inst harnessInstallation) (ops.HarnessUpdateState, bool) {
+// allowed is asked again right before the updater starts, after waiting for
+// the running updater and the version probe. It returns false when no
+// updater ran.
+func (u *harnessUpdater) check(ctx context.Context, inst harnessInstallation, allowed func(context.Context) bool) (ops.HarnessUpdateState, bool) {
 	at := u.now().UnixMilli()
 	state := ops.HarnessUpdateState{Name: inst.Name, Install: inst.Kind, CheckedAt: &at}
 	switch {
@@ -264,12 +280,17 @@ func (u *harnessUpdater) check(ctx context.Context, inst harnessInstallation) (o
 	}
 	defer func() { <-u.sem }()
 	before := u.version(ctx, inst)
+	if ctx.Err() != nil || allowed != nil && !allowed(ctx) {
+		return ops.HarnessUpdateState{}, false
+	}
 	run := u.update(ctx, inst)
 	after := u.version(ctx, inst)
 	state.Installed = after
 	switch {
+	case run.Canceled:
+		state.Outcome = ops.HarnessUpdateCanceled
 	case !run.Started:
-		state.Outcome = ops.HarnessUpdateFailed
+		state.Outcome = ops.HarnessUpdateNotStarted
 	case run.TimedOut:
 		state.Outcome = ops.HarnessUpdateTimeout
 	case run.Exit != 0:
@@ -310,28 +331,42 @@ func validHarnessUpdateVersion(v string) bool {
 	return (ops.HarnessUpdatesResult{Harnesses: []ops.HarnessUpdateState{{Name: "codex", Installed: v, Outcome: ops.HarnessUpdateCurrent}}}).Validate() == nil
 }
 
-// Install runs the vendor updater of one installation for a monitor's
-// maintenance, whatever the state of its sessions. The local switch still
-// vetoes it. A second request for the same installation within
-// harnessUpdateMonitorGap runs nothing. record says whether the result is
-// the Worker-wide record of the harness.
-func (u *harnessUpdater) Install(ctx context.Context, inst harnessInstallation, record bool) (ops.HarnessUpdateState, bool) {
-	if !u.local() || inst.Missing || inst.Skip != "" {
-		return ops.HarnessUpdateState{}, false
+// Request asks for a run of the vendor updater of one installation for a
+// monitor's maintenance, whatever the state of its sessions. The run happens
+// in the background with its own bound (harnessUpdateTimeout), never inside
+// the caller's deadline; the caller looks at the installation on a later
+// pass. The local switch and allowed are asked again at dispatch. A second
+// request for the same installation within harnessUpdateMonitorGap, or
+// while one runs, starts nothing. record says whether the result is the
+// Worker-wide record of the harness. It reports whether a run started.
+func (u *harnessUpdater) Request(inst harnessInstallation, record bool, allowed func(context.Context) bool) bool {
+	if !u.local() || inst.Missing || inst.Skip != "" || inst.Key == "" {
+		return false
 	}
 	u.mu.Lock()
 	last, seen := u.lastRun[inst.Key]
-	if seen && u.now().Sub(last) < harnessUpdateMonitorGap {
+	if u.running[inst.Key] || seen && u.now().Sub(last) < harnessUpdateMonitorGap {
 		u.mu.Unlock()
-		return ops.HarnessUpdateState{}, false
+		return false
 	}
-	u.lastRun[inst.Key] = u.now()
+	u.lastRun[inst.Key], u.running[inst.Key] = u.now(), true
 	u.mu.Unlock()
-	state, ran := u.check(ctx, inst)
-	if ran && record && u.store != nil {
-		u.record(ctx, state)
+	ctx := context.Background()
+	if base := u.base.Load(); base != nil {
+		ctx = *base
 	}
-	return state, ran
+	go func() {
+		defer func() {
+			u.mu.Lock()
+			delete(u.running, inst.Key)
+			u.mu.Unlock()
+		}()
+		state, ran := u.check(ctx, inst, func(ctx context.Context) bool { return u.local() && (allowed == nil || allowed(ctx)) })
+		if ran && record && u.store != nil {
+			u.record(ctx, state)
+		}
+	}()
+	return true
 }
 
 // Status is the record of the checks as harness_updates returns it.

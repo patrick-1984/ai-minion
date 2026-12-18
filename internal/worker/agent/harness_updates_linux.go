@@ -158,7 +158,9 @@ func codexHarnessInstallation(c codexMaintenanceInstall, profile string) harness
 	inst := harnessInstallation{Name: "codex", Key: c.installID()}
 	if !c.standalone() {
 		inst.Kind, inst.Launcher, inst.Dir = "npm", filepath.Join(c.prefix, "bin", "codex"), c.home
-		inst.Env = harnessUpdateEnv(c.home, inst.Launcher, "NO_UPDATE_NOTIFIER=1")
+		// The npm prefix the eligibility check validated, also when it
+		// came from the environment rather than ~/.npmrc.
+		inst.Env = harnessUpdateEnv(c.home, inst.Launcher, "NO_UPDATE_NOTIFIER=1", "NPM_CONFIG_PREFIX="+c.prefix)
 		inst.Verify = func(ctx context.Context, version string) bool {
 			f, installed, ok := c.installedBinary(c.packageDir)
 			if !ok {
@@ -180,6 +182,11 @@ func codexHarnessInstallation(c codexMaintenanceInstall, profile string) harness
 		profile = filepath.Dir(filepath.Dir(c.packageDir))
 	}
 	inst.Kind, inst.Launcher, inst.Dir = "standalone", launcher, home
+	if c.standaloneMarker() == "" {
+		// Without the vendor's auto-update marker the release is pinned.
+		inst.Skip = ops.HarnessUpdateDetailPinned
+		return inst
+	}
 	if !standaloneDaemonInactive(profile) {
 		// codex update would restart the managed background server and
 		// could interrupt its queued work.
@@ -304,8 +311,14 @@ func runHarnessUpdater(ctx context.Context, inst harnessInstallation) harnessUpd
 	err := cmd.Run()
 	endProbeGroup(cmd)
 	r := harnessUpdaterRun{OutputBytes: out.n, Started: cmd.Process != nil}
-	if errors.Is(run.Err(), context.DeadlineExceeded) && ctx.Err() == nil {
+	switch {
+	case ctx.Err() != nil:
+		r.Canceled = true
+		return r
+	case errors.Is(run.Err(), context.DeadlineExceeded):
 		r.TimedOut = true
+		return r
+	case !r.Started:
 		return r
 	}
 	var exit *exec.ExitError
@@ -317,7 +330,8 @@ func runHarnessUpdater(ctx context.Context, inst harnessInstallation) harnessUpd
 			r.Exit = 1
 		}
 	default:
-		r.Exit = 1
+		// The updater started but its end could not be read: no status.
+		r.Exit = 255
 	}
 	return r
 }
@@ -361,4 +375,11 @@ func (e *Executor) harnessUpdaterFor() *harnessUpdater {
 		return u
 	}
 	return e.harnessUpdates.Load()
+}
+
+// idle reports whether no requested run of the installation is in progress.
+func (u *harnessUpdater) idle(key string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return !u.running[key]
 }

@@ -55,12 +55,29 @@ hooks = true
 		"PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/sh", "-c", `cd "$1" && exec "$2"`, "standalone-fixture", home, launcher)
 	srv.WaitFor(selected, "Codex fixture "+running, 5*time.Second)
 	a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "standalone-maintenance")
-	// The vendor updater installs whatever the state of the vendor's own
-	// lock or selection marker: it takes them itself. A withdrawal before
-	// it runs installs nothing.
+	// A standalone installation without the vendor's auto-update marker is
+	// pinned: no updater runs.
 	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	marker := filepath.Join(root, codexUpdateMarker)
+	pinned, err := os.ReadFile(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(marker); err != nil {
+		t.Fatal(err)
+	}
+	if got := maintenanceTestCall(t, ex, owner, a); got.Status != "unsupported" || got.Detail != "managed" || *transfers != 0 {
+		t.Fatalf("standalone pin was not respected: %+v", got)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if _, err := os.Stat(filepath.Join(home, "update.fixture")); err == nil {
+		t.Fatal("the vendor updater ran on a pinned installation")
+	}
+	maintenanceTestWrite(t, marker, pinned, 0o600)
+	// The vendor updater installs whatever the state of the vendor's own
+	// lock: it takes it itself. A withdrawal before it runs installs nothing.
 	maintenanceTestWrite(t, configPath, []byte("model_provider = \"custom\"\n"+safeConfig), 0o600)
-	if got := maintenanceTestCall(t, ex, owner, a); got.Status != "unsupported" || got.Detail != "launch_config" || *transfers != 0 {
+	if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "unsupported" || got.Detail != "launch_config" || *transfers != 0 {
 		t.Fatalf("custom routing was not refused: %+v", got)
 	}
 	maintenanceTestWrite(t, configPath, []byte(safeConfig), 0o600)
@@ -69,7 +86,7 @@ hooks = true
 		ex.policy.SetHubPreviewOnly(true)
 		return verifier(ctx, version, name, hash, file)
 	}
-	withdrawn := maintenanceTestCall(t, ex, owner, a)
+	withdrawn := maintenanceAfterInstall(t, ex, owner, a)
 	verifyCodexStandaloneAsset = verifier
 	ex.policy.SetHubPreviewOnly(false)
 	if withdrawn.Status != "not_shared" {
@@ -87,7 +104,7 @@ hooks = true
 	}
 	a.AttemptID = ops.NewUUIDv7()
 	want := ops.UsageMaintenanceResult{Status: "installed", RunningVersion: running, AvailableVersion: available}
-	got := maintenanceTestCall(t, ex, owner, a)
+	got := maintenanceAfterInstall(t, ex, owner, a)
 	locked()
 	if got != want || *transfers != 0 {
 		t.Fatalf("standalone maintenance = %+v after %d Worker downloads, want %+v by the vendor updater", got, *transfers, want)
@@ -113,7 +130,7 @@ hooks = true
 	}
 	// A later check finds the installed version and runs no second update.
 	a.AttemptID = ops.NewUUIDv7()
-	if got := maintenanceTestCall(t, ex, owner, a); got != want {
+	if got := maintenanceAfterInstall(t, ex, owner, a); got != want {
 		t.Fatalf("repeated check = %+v, want %+v", got, want)
 	}
 	if raw, err := os.ReadFile(filepath.Join(home, "update.fixture")); err != nil || string(raw) != available+"\n" {
@@ -196,15 +213,15 @@ enabled = true
 	peerConfig := filepath.Join(panes[1].profile, "config.toml")
 	maintenanceTestWrite(t, peerConfig, []byte("model_provider = \"custom\"\n"+panes[1].config), 0o600)
 	want := ops.UsageMaintenanceResult{Status: "installed", RunningVersion: running, AvailableVersion: available}
-	if got := maintenanceTestCall(t, ex, owner, first); got != want || *transfers != 0 {
+	if got := maintenanceAfterInstall(t, ex, owner, first); got != want || *transfers != 0 {
 		t.Fatalf("first shared update = %+v after %d Worker downloads, want %+v by the vendor updater", got, *transfers, want)
 	}
-	if got := maintenanceTestCall(t, ex, owner, second); got.Status != "unsupported" || got.Detail != "launch_config" {
+	if got := maintenanceAfterInstall(t, ex, owner, second); got.Status != "unsupported" || got.Detail != "launch_config" {
 		t.Fatalf("the peer with unsupported policy = %+v", got)
 	}
 	maintenanceTestWrite(t, peerConfig, []byte(panes[1].config), 0o600)
 	second.AttemptID = ops.NewUUIDv7()
-	if got := maintenanceTestCall(t, ex, owner, second); got != want {
+	if got := maintenanceAfterInstall(t, ex, owner, second); got != want {
 		t.Fatalf("second pane readback = %+v, want %+v without another update", got, want)
 	}
 	if raw, err := os.ReadFile(filepath.Join(common, "update.fixture")); err != nil || string(raw) != available+"\n" {
@@ -642,7 +659,7 @@ func TestUsageMaintenanceStandaloneCodexObservesVendorUpdate(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := ops.UsageMaintenanceResult{Status: "installed", RunningVersion: running, AvailableVersion: installed}
-	if got := maintenanceTestCall(t, ex, owner, a); got != want || *furtherDownloads != 0 {
+	if got := maintenanceAfterInstall(t, ex, owner, a); got != want || *furtherDownloads != 0 {
 		t.Fatalf("vendor update observation = %+v after %d downloads, want %+v", got, *furtherDownloads, want)
 	}
 	_, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "standalone-vendor-update")

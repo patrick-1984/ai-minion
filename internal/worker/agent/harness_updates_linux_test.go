@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -458,5 +459,104 @@ func TestHarnessUpdatesClaudeVendorUpdater(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(versions, "2.1.300")); err != nil {
 		t.Fatal("the previous version was removed")
+	}
+}
+
+// Review fixes of the scheduler: a pinned standalone Codex is skipped, a
+// switch turned off while a check waits for the running updater stops it
+// before the updater starts, an interrupted sweep records no completed
+// check, and a canceled, unstartable or failed run is told apart.
+func TestHarnessUpdatesPinnedQueuedInterruptedOutcomes(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	home, root, _, _ := harnessFixtureStandalone(t, binary, "0.178.0")
+	withHarnessHome(t, home)
+	if err := os.Remove(filepath.Join(root, codexUpdateMarker)); err != nil {
+		t.Fatal(err)
+	}
+	if inst := findCodexHarnessInstallation(t.Context(), home, nil); inst.Skip != ops.HarnessUpdateDetailPinned {
+		t.Fatalf("a pinned installation = %+v", inst)
+	}
+	pinned := testHarnessUpdater(&memHarnessStore{}, func() bool { return true })
+	pinned.CheckAll(t.Context())
+	if _, err := os.Stat(filepath.Join(home, "update.fixture")); err == nil {
+		t.Fatal("the updater ran on a pinned installation")
+	}
+
+	// Off while queued.
+	on := atomic.Bool{}
+	on.Store(true)
+	queued := testHarnessUpdater(&memHarnessStore{}, on.Load)
+	queued.find = func(context.Context) []harnessInstallation {
+		return []harnessInstallation{{Name: "codex", Kind: "standalone", Key: "k", Launcher: "/fixture/codex"}}
+	}
+	queued.version = func(context.Context, harnessInstallation) string { return "0.178.0" }
+	var runs atomic.Int32
+	queued.update = func(context.Context, harnessInstallation) harnessUpdaterRun {
+		runs.Add(1)
+		return harnessUpdaterRun{Started: true}
+	}
+	queued.sem <- struct{}{} // another updater is running
+	done := make(chan struct{})
+	go func() { defer close(done); queued.CheckAll(t.Context()) }()
+	time.Sleep(100 * time.Millisecond)
+	on.Store(false)
+	<-queued.sem
+	<-done
+	if runs.Load() != 0 {
+		t.Fatal("a check queued before the switch went off still ran the updater")
+	}
+
+	// An interrupted sweep: canceled between two harnesses.
+	st := &memHarnessStore{}
+	sweep := testHarnessUpdater(st, func() bool { return true })
+	ctx, cancel := context.WithCancel(t.Context())
+	sweep.find = func(context.Context) []harnessInstallation {
+		return []harnessInstallation{{Name: "claude", Kind: "native", Key: "a", Launcher: "/fixture/claude"},
+			{Name: "codex", Kind: "standalone", Key: "b", Launcher: "/fixture/codex"}}
+	}
+	sweep.version = func(context.Context, harnessInstallation) string { return "1.0.0" }
+	sweep.update = func(_ context.Context, inst harnessInstallation) harnessUpdaterRun {
+		if inst.Name == "codex" {
+			t.Error("the sweep went on after cancel")
+		}
+		cancel()
+		return harnessUpdaterRun{Started: true}
+	}
+	if sweep.CheckAll(ctx) {
+		t.Fatal("an interrupted sweep reported completion")
+	}
+	// The same through the schedule: Run starts the sweep, the sweep is
+	// canceled after the first harness, nothing is recorded as completed.
+	ctx, cancel = context.WithCancel(t.Context())
+	t.Cleanup(cancel)
+	var clockMu sync.Mutex
+	clock := time.Now()
+	sweep.now = func() time.Time { clockMu.Lock(); defer clockMu.Unlock(); return clock }
+	sweep.after = func(d time.Duration) <-chan time.Time {
+		clockMu.Lock()
+		clock = clock.Add(d)
+		clockMu.Unlock()
+		ch := make(chan time.Time, 1)
+		ch <- time.Now()
+		return ch
+	}
+	sweep.Run(ctx)
+	if _, found := st.rows["schedule"]; found {
+		t.Fatal("an interrupted sweep recorded a completed check")
+	}
+
+	// Outcomes of the runner.
+	canceled, stop := context.WithCancel(t.Context())
+	stop()
+	script := filepath.Join(home, "fail-update")
+	maintenanceTestWrite(t, script, []byte("#!/bin/sh\nexit 4\n"), 0o700)
+	if r := runHarnessUpdater(canceled, harnessInstallation{Launcher: script, Dir: home}); !r.Canceled {
+		t.Fatalf("canceled run = %+v", r)
+	}
+	if r := runHarnessUpdater(t.Context(), harnessInstallation{Launcher: filepath.Join(home, "missing"), Dir: home}); r.Started || r.Canceled {
+		t.Fatalf("unstartable run = %+v", r)
+	}
+	if r := runHarnessUpdater(t.Context(), harnessInstallation{Launcher: script, Dir: home, Env: []string{"PATH=/usr/bin:/bin"}}); !r.Started || r.Exit != 4 {
+		t.Fatalf("failed run = %+v", r)
 	}
 }
