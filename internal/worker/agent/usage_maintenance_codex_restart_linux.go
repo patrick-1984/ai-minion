@@ -508,7 +508,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	if err != nil {
 		return result
 	}
-	if !shared(ctx, checked.session.Name) || !plan.respawn && !shellWaiting(ctx, plan) {
+	if !shared(ctx, checked.session.Name) || !plan.respawn && !shellWaiting(ctx, plan) || plan.respawn && !paneStartFinished(ctx, plan.paneStart()) {
 		release()
 		return result
 	}
@@ -536,7 +536,7 @@ func (m *usageMaintenanceRun) awaitCodexExit(ctx context.Context, original monit
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if agentdetect.ProcessBirth(original.process.pid) != original.process.birth && (plan.respawn || shellWaiting(wait, plan)) {
+		if agentdetect.ProcessBirth(original.process.pid) != original.process.birth && (plan.respawn && paneStartFinished(wait, plan.paneStart()) || !plan.respawn && shellWaiting(wait, plan)) {
 			return true
 		}
 		select {
@@ -646,4 +646,9 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 		return ""
 	}
 	return current.process.binding(current.session, current.pane, "codex")
+}
+
+// paneStart is the pane process of a respawn plan.
+func (p codexRestartPlan) paneStart() paneRespawn {
+	return paneRespawn{pane: p.shell, paneBirth: p.shellBirth, start: p.start, dir: p.startDir, id: p.conversation}
 }

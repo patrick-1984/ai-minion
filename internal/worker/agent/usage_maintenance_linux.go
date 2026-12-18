@@ -380,6 +380,12 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if err != nil || !found || evidence.NativeID == "" || evidence.ProcessBirth != current.process.birth {
 		return result
 	}
+	if isWrapped && evidence.NativeID != ops.UsageID("claude-state-session", m.grant, wrapped.id) {
+		// The process holds another conversation than its start command
+		// names (after /clear). Only its exact id could be resumed, and the
+		// Worker knows it only as a digest: it updates at its next start.
+		return result
+	}
 	composer, view, ok := m.claudeComposer(ctx, current)
 	if !ok {
 		return result
@@ -418,6 +424,12 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if launcherVersion != result.AvailableVersion || !os.SameFile(launcherInfo, installedInfo) || m.check(ctx) != "" {
 		return m.claudeRestartRefused(ctx, result)
 	}
+	if isWrapped {
+		// The plan is fixed before the keys: Claude may leave at once.
+		if again, ok := claudeWrappedPane(ctx, checked); !ok || again != wrapped {
+			return m.claudeRestartRefused(ctx, result)
+		}
+	}
 	if err := m.host.RestartUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row, offerRow, offer); err != nil {
 		if errors.Is(err, term.ErrPaneChanged) || errors.Is(err, term.ErrNotFound) {
 			return m.claudeRestartRefused(ctx, result)
@@ -426,9 +438,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		return result
 	}
 	if isWrapped {
-		if again, ok := claudeWrappedPane(ctx, current); ok && again == wrapped {
-			return m.finishWrappedClaude(ctx, current, wrapped)
-		}
+		return m.finishWrappedClaude(ctx, current, wrapped)
 	}
 	return m.confirmClaudeResume(ctx)
 }

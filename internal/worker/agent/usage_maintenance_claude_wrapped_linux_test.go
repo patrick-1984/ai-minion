@@ -15,6 +15,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/testutil/tmuxtest"
+	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 	"github.com/patrick-1984/ai-minion/internal/worker/term/tmux"
@@ -33,6 +34,12 @@ func TestClaudeStartCommandParsing(t *testing.T) {
 		{"continue beside", strings.Replace(wrapped, "exec bash -l", "claude --continue", 1), id, false},
 		{"unknown flag", strings.Replace(wrapped, "--effort medium", "--dangerously-skip-permissions", 1), id, false},
 		{"no resume", strings.Replace(wrapped, "--resume "+id, "", 1), id, false},
+		{"env branch", strings.Replace(wrapped, "exec bash -l", "env FOO=1 claude --continue || true; exec bash -l", 1), id, false},
+		{"command wrapper", strings.Replace(wrapped, "exec bash -l", "command claude --continue; exec bash -l", 1), id, false},
+		{"nested script", strings.Replace(wrapped, "exec bash -l", `bash -c "claude --continue"; exec bash -l`, 1), id, false},
+		{"pane closes after", strings.TrimSuffix(wrapped, "; exec bash -l"), id, false},
+		{"other shell end", strings.Replace(wrapped, "exec bash -l", "exec bash -c true", 1), id, false},
+		{"test -r before", "test -r /etc/profile && " + wrapped, id, true},
 	} {
 		if got := startResumesOnly(tc.script, "claude", tc.id, claudeResumeOf); got != tc.ok {
 			t.Errorf("%s: start resumes only = %v, want %v", tc.name, got, tc.ok)
@@ -50,15 +57,19 @@ func TestClaudeStartCommandParsing(t *testing.T) {
 func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 	binary := maintenanceTestBinary(t)
 	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
-	const thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
 	for _, tc := range []struct{ name, wanted, detail string }{
 		{"in_place", "resumed", ""},
 		{"leaves", "resumed", ""},
+		{"fast_exit", "resumed", ""},
 		{"swapped", "unsupported", "launch_config"},
 		{"twice", "unsupported", "launch_config"},
+		{"no_shell_end", "unsupported", "launch_config"},
+		{"cleared", "installed", ""},
+		{"busy_shell", "uncertain", ""},
 		{"stuck", "uncertain", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			thread := "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
 			maintenanceTestClient(t, func(req *http.Request) (string, bool) {
 				platform := "linux-x64"
 				if runtime.GOARCH == "arm64" {
@@ -74,8 +85,10 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				}
 				return "", false
 			})
+			var host *usageMaintenanceTestHost
 			ex, srv := realExecutorWith(t, func(_ *tmuxtest.Server, h term.SessionHost) term.SessionHost {
-				return &usageMaintenanceTestHost{Host: h.(*tmux.Host)}
+				host = &usageMaintenanceTestHost{Host: h.(*tmux.Host)}
+				return host
 			})
 			workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
 			home := maintenanceFixtureHome(t, "")
@@ -100,15 +113,23 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				body = invocation + " || " + invocation
 			case "swapped":
 				maintenanceTestWrite(t, filepath.Join(home, "claude-swap.fixture"), []byte("ebcf1a65-b9f8-4656-8ca0-646e581ff55b"), 0o600)
-			case "leaves":
+			case "leaves", "fast_exit":
 				maintenanceTestWrite(t, filepath.Join(home, "restart-exits.fixture"), nil, 0o600)
+			case "busy_shell":
+				// The login shell left behind starts a foreground program.
+				maintenanceTestWrite(t, filepath.Join(home, "restart-exits.fixture"), nil, 0o600)
+				maintenanceTestWrite(t, filepath.Join(home, ".bashrc"), []byte("sleep 30\n"), 0o600)
 			case "stuck":
 				maintenanceTestWrite(t, filepath.Join(home, "restart-ignored.fixture"), nil, 0o600)
 			}
 			// The script cleans its environment once and runs the same
 			// string again, so the pane process is "bash -c <script>".
+			end := "; exec /bin/bash -i"
+			if tc.name == "no_shell_end" {
+				end = ""
+			}
 			script := `test -n "$CLEAN" || exec env -i CLEAN=1 HOME=` + home + ` PATH=/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; ` +
-				`: restored claude ` + thread + `; ( cd ` + home + ` && { ` + body + `; } ); exec /bin/bash -i`
+				`: restored claude ` + thread + `; ( cd ` + home + ` && { ` + body + `; } )` + end
 			pane := srv.NewSession("maintenance", "/bin/bash", "-c", script)
 			srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
 			if err := os.Remove(filepath.Join(home, "claude-swap.fixture")); err != nil && !os.IsNotExist(err) {
@@ -140,13 +161,29 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 					}
 				}
 			}
+			if tc.name == "cleared" {
+				// /clear started conversation B in the same process.
+				thread = "ebcf1a65-b9f8-4656-8ca0-646e581ff55b"
+			}
 			writeEvents(before, false)
+			thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+			if tc.name == "fast_exit" {
+				// Claude leaves before the Worker could look at it again.
+				host.afterRestart = func() {
+					eventually(t, func() bool { return agentdetect.ProcessBirth(before.process.pid) != before.process.birth })
+				}
+			}
 			// Stands in for the lifecycle hooks of the restarted process.
-			done := make(chan struct{})
+			done, stop := make(chan struct{}), make(chan struct{})
 			go func() {
 				defer close(done)
 				deadline := time.Now().Add(30 * time.Second)
 				for time.Now().Before(deadline) {
+					select {
+					case <-stop:
+						return
+					default:
+					}
 					raw, _ := os.ReadFile(filepath.Join(home, "claude-start.fixture"))
 					if strings.Contains(string(raw), "@"+maintenanceClaudeNew) {
 						host, _ := ex.monitorHost()
@@ -167,14 +204,19 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				}
 			}()
 			got := maintenanceTestCall(t, ex, owner, a)
-			if tc.wanted != "resumed" {
-				// Nothing restarted: no lifecycle evidence is coming.
-				_ = os.WriteFile(filepath.Join(home, "claude-start.fixture"), []byte("@"+maintenanceClaudeNew+"\n"), 0o600)
-			}
+			close(stop)
 			<-done
 			if got.Status != tc.wanted || got.Detail != tc.detail {
 				raw, _ := os.ReadFile(filepath.Join(home, "claude-start.fixture"))
 				t.Fatalf("result = %+v, want %s %s; starts %q", got, tc.wanted, tc.detail, raw)
+			}
+			if tc.name == "busy_shell" {
+				out, err := srv.Tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
+				if err != nil || strings.TrimSpace(out) != fmt.Sprint(before.pane.PID) {
+					t.Fatalf("the pane was respawned over a shell that runs a program (pane pid %q)", out)
+				}
+				assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), true, "/restart\n")
+				return
 			}
 			_, after := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")
 			switch tc.name {
@@ -190,6 +232,10 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				if after.pane.PID != before.pane.PID || after.process != before.process {
 					t.Fatal("the pane was respawned although Claude did not leave")
 				}
+			case "fast_exit":
+				if after.pane.PID == before.pane.PID || got.Binding == "" {
+					t.Fatalf("a fast exit was not followed by the respawn: %+v", got)
+				}
 			}
 			if tc.wanted == "resumed" {
 				image, err := os.Readlink(filepath.Join(procRoot, fmt.Sprint(after.process.pid), "exe"))
@@ -197,7 +243,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 					t.Fatalf("the resumed process runs %q", image)
 				}
 			}
-			restarted := tc.name == "in_place" || tc.name == "leaves" || tc.name == "stuck"
+			restarted := tc.name == "in_place" || tc.name == "leaves" || tc.name == "fast_exit" || tc.name == "stuck" || tc.name == "busy_shell"
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), restarted, "/restart\n")
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "install.fixture"), false, "")
 		})

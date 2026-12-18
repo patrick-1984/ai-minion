@@ -4,8 +4,10 @@ package agent
 
 import (
 	"context"
+	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +34,7 @@ type paneRespawn struct {
 	pane       term.PaneRef // pane id, pane process pid and its command name
 	paneBirth  string
 	start, dir string
+	id         string // the conversation the start command resumes
 }
 
 // wrappedPane accepts the shape: the harness process runs in the terminal's
@@ -70,7 +73,7 @@ func wrappedPane(ctx context.Context, current monitorSession, command, id string
 		return paneRespawn{}, false
 	}
 	return paneRespawn{pane: term.PaneRef{ID: current.pane.ID, PID: paneProc.PID, Command: filepath.Base(strings.TrimPrefix(paneProc.Args[0], "-"))},
-		paneBirth: birth, start: start, dir: dir}, true
+		paneBirth: birth, start: start, dir: dir, id: id}, true
 }
 
 // codexResumeOf reads the conversation of a Codex invocation.
@@ -97,27 +100,26 @@ func sameStartCommand(start string, argv []string) bool {
 	return ok && slices.Equal(words, argv)
 }
 
-// startResumesOnly reports whether a start script runs exactly one
-// invocation of the harness command, that invocation resumes the given
-// conversation (resumeOf reads it from the invocation's words, command
-// first), and the script names no other resume. A script with command
-// substitution, a here-document or unbalanced quotes is not read.
+// startResumesOnly reports whether a start script invokes the harness
+// command exactly once, also counting invocations behind env, exec,
+// command, nohup or time and in every branch; that invocation resumes the
+// given conversation (resumeOf reads its words, command first); and the
+// script ends in "exec <system shell>" so the pane stays open after the
+// harness. A nested script naming the harness, command substitution, a
+// here-document or unbalanced quotes is not read.
 func startResumesOnly(script, command, id string, resumeOf func([]string) (string, bool)) bool {
 	commands, ok := shellCommands(script)
-	if !ok {
+	if !ok || len(commands) == 0 || !execsShell(commands[len(commands)-1]) {
 		return false
 	}
-	invocations, resumes := 0, 0
+	invocations := 0
 	for _, words := range commands {
 		for _, w := range words {
-			if w == "resume" || w == "--resume" || w == "-r" || strings.HasPrefix(w, "--resume=") {
-				resumes++
+			if strings.ContainsAny(w, " \t\n;&|") && strings.Contains(w, command) {
+				return false
 			}
 		}
-		i := 0
-		for i < len(words) && (words[i] == "exec" || words[i] == "!" || words[i] == "command" || strings.Contains(words[i], "=") && !strings.HasPrefix(words[i], "-")) {
-			i++
-		}
+		i := commandWord(words)
 		if i >= len(words) || filepath.Base(words[i]) != command {
 			continue
 		}
@@ -127,7 +129,57 @@ func startResumesOnly(script, command, id string, resumeOf func([]string) (strin
 			return false
 		}
 	}
-	return invocations == 1 && resumes == 1
+	return invocations == 1
+}
+
+// commandWord returns the index of the program a simple command runs,
+// past assignments and the wrappers exec, command, nohup, time, ! and env
+// (with its options and assignments).
+func commandWord(words []string) int {
+	i := 0
+	for i < len(words) {
+		switch w := words[i]; {
+		case w == "exec" || w == "!" || w == "command" || w == "nohup" || w == "time" || shellAssignment(w):
+			i++
+		case w == "env":
+			i++
+			for i < len(words) && (strings.HasPrefix(words[i], "-") || shellAssignment(words[i])) {
+				i++
+			}
+		default:
+			return i
+		}
+	}
+	return i
+}
+
+func shellAssignment(w string) bool {
+	name, _, ok := strings.Cut(w, "=")
+	if !ok || name == "" {
+		return false
+	}
+	for i, r := range name {
+		letter := r == '_' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z'
+		digit := i > 0 && r >= '0' && r <= '9'
+		if !letter && !digit {
+			return false
+		}
+	}
+	return true
+}
+
+// execsShell: the command is "exec <system shell>" with only -l / -i
+// style options, so the pane keeps an interactive shell after the harness.
+func execsShell(words []string) bool {
+	if len(words) < 2 || words[0] != "exec" {
+		return false
+	}
+	switch filepath.Base(words[1]) {
+	case "bash", "sh", "dash", "zsh":
+	default:
+		return false
+	}
+	return shellInteractive(words[1:])
 }
 
 // shellWords splits one command line into words (quotes and backslashes,
@@ -282,7 +334,9 @@ func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original 
 	if err != nil {
 		return uncertain
 	}
-	if m.check(ctx) != "" || !paneStartFinished(ctx, plan) {
+	// The start command reopens plan.id: only when that is the
+	// conversation the restart was for.
+	if m.check(ctx) != "" || !paneStartFinished(ctx, plan) || r.Conversation != ops.UsageID("claude-state-session", m.grant, plan.id) {
 		release()
 		return uncertain
 	}
@@ -308,6 +362,15 @@ func paneStartFinished(ctx context.Context, plan paneRespawn) bool {
 	args := procCommandArgs(dir)
 	_ = dir.Close()
 	if !shellInteractive(args) || !maintenanceSystemShell(plan.pane.PID) {
+		return false
+	}
+	// The shell itself holds the terminal and runs nothing.
+	lineage, err := (agentdetect.ProcSource{Root: procRoot}).Ancestors(ctx, plan.pane.PID, plan.pane.PID)
+	if err != nil || len(lineage) != 1 || !lineage[0].Foreground() || !lineage[0].Running() {
+		return false
+	}
+	pid := strconv.Itoa(plan.pane.PID)
+	if children, err := os.ReadFile(filepath.Join(procRoot, pid, "task", pid, "children")); err != nil || strings.TrimSpace(string(children)) != "" {
 		return false
 	}
 	detector := usageDetector.Snapshot(usageProcTimeout)

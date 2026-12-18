@@ -399,7 +399,7 @@ func (h *Host) UsageMonitorStart(ctx context.Context, pane term.PaneRef) (string
 // changes nothing.
 func (h *Host) RespawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name, command, dir string) error {
 	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || command == "" ||
-		dir == "" || !strings.HasPrefix(dir, "/") || checkPaneID(pane.ID) != nil || pane.PID <= 0 {
+		dir == "" || !strings.HasPrefix(dir, "/") || checkPaneID(pane.ID) != nil || pane.PID <= 0 || pane.Command == "" || hasControl(pane.Command) {
 		return term.ErrPaneChanged
 	}
 	tgt, err := h.paneTarget(pane)
@@ -416,6 +416,9 @@ func (h *Host) RespawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, 
 	}
 	conditions := []string{
 		fmt.Sprintf("#{==:#{pane_pid},%d}", pane.PID),
+		// The terminal's foreground is the pane's own shell, not a program
+		// it started.
+		"#{==:#{pane_current_command}," + formatEscape(pane.Command) + "}",
 		"#{==:#{pane_start_command}," + formatEscape(command) + "}",
 		"#{==:#{session_id}," + formatEscape(sid) + "}", "#{==:#{session_name}," + formatEscape(name) + "}",
 		h.unattendedCondition(ctx, tgt), "#{==:#{window_linked},0}", "#{==:#{window_panes},1}", "#{==:#{session_windows},1}",

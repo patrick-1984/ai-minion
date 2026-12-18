@@ -1076,12 +1076,12 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 ### Requirement: Restart a managed Claude Code that its pane start command resumes
 
-A managed Claude Code SHALL also be eligible for the verified native restart when its pane's own start command, a system shell -c script, resumes exactly this conversation once and the process runs below the pane through system shells in the terminal's foreground group. If Claude leaves instead of restarting in place, tmux SHALL rerun the start command in the same pane once the script has ended; otherwise nothing more happens. An installed newer release SHALL be the restart target.
+A managed Claude Code SHALL also get the verified native restart when its pane start command, a shell -c script ending in exec of a shell, invokes Claude once resuming the conversation the lifecycle evidence holds, and Claude runs below the pane through system shells in the foreground group. If Claude leaves, tmux SHALL rerun the start command in the same pane only once that shell holds the terminal and runs nothing.
 
 #### Scenario: Restart a wrapped Claude in place or through its start command
 
-- **WHEN** the scheduled updater installed a newer Claude Code and a managed, idle Claude in a wrapped pane restarts in place, leaves, names another conversation than its start command, shares the start command with a second invocation, or neither restarts nor leaves
-- **THEN** the Worker reports resumed (same pane, a new pane process when it left), launch_config for the two mismatched shapes, and uncertain without a respawn for the last
+- **WHEN** the scheduled updater installed a newer Claude Code and a managed, idle Claude in a wrapped pane restarts in place, leaves (also at once after the keys), names another conversation than its start command, shares the start command with a second invocation, runs from a script that does not end in a shell, holds another conversation after /clear, leaves a shell that runs a program, or neither restarts nor leaves
+- **THEN** the Worker reports resumed (same pane, a new pane process when it left); launch_config for the mismatched shapes; installed with no keys after /clear; uncertain without a respawn for the last two
 
 [Source](../../../internal/worker/agent/usage_maintenance_respawn_linux.go) · [TestUsageMaintenanceClaudeWrappedPane](../../../internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go)
 
