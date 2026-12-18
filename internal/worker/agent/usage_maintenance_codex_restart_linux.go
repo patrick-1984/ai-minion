@@ -65,6 +65,10 @@ type codexRestartPlan struct {
 	startDir string
 }
 
+// codexBeforeFinalCheck runs, in tests only, between the verification and
+// the final check under the store write lock.
+var codexBeforeFinalCheck func()
+
 // codexRestartQuiet is codexRestartIdle; tests shorten it.
 var codexRestartQuiet = codexRestartIdle
 
@@ -226,7 +230,8 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 			plan.conversation = codexOpenConversation(current.process.pid, current.process.profile)
 		}
 		typed, ok := codexRestartOptions(options)
-		if !ok || !codexTypedValue.MatchString(launcher) || !filepath.IsAbs(launcher) || procCwd(paneProc.PID) != cwd {
+		if !ok || !codexTypedValue.MatchString(launcher) || !filepath.IsAbs(launcher) || procCwd(paneProc.PID) != cwd ||
+			!shellGivesProfile(paneProc.PID, current.process) {
 			return codexRestartPlan{}, store.HarnessState{}, restartManual
 		}
 		if !codexConversationID.MatchString(plan.conversation) {
@@ -258,6 +263,19 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		return plan, evidence, restartLater
 	}
 	return plan, evidence, ""
+}
+
+// shellGivesProfile: a command typed into the shell runs with the same home
+// and Codex profile as the running Codex. A command-scoped CODEX_HOME or
+// HOME on the original launch would make the resume use another profile.
+func shellGivesProfile(shell int, p monitorProcess) bool {
+	dir := openOwnedProc(shell)
+	if dir == nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	raw, ok := readProcFile(dir, "environ", processEnvLimit)
+	return ok && procEnvValue(raw, "HOME") == p.processHome && sessionUsageProfile("codex", filterProcessEnv(raw)) == p.profile
 }
 
 // parseCodexResume reads "codex resume [options] <uuid> [options]": exactly
@@ -490,6 +508,22 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 			return monitorComposer{}, false
 		}
 	}
+	// The editor's further rows (a multiline draft) must be empty up to
+	// the footer hint below it; without a recognizable footer, refuse.
+	footer := false
+	for i := c.Row + 1; i < len(screen.Lines) && i <= c.Row+4; i++ {
+		row := strings.TrimSpace(screen.Lines[i])
+		if row == "" {
+			continue
+		}
+		if strings.Contains(row, "⏎") || strings.Contains(row, "? for shortcuts") {
+			footer = true
+		}
+		break
+	}
+	if !footer {
+		return monitorComposer{}, false
+	}
 	return monitorComposer{cursor: *c, digest: ops.UsageID("codex-monitor-composer", screen.Lines...), row: strings.TrimRight(line, " ")}, true
 }
 
@@ -522,7 +556,9 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		return result
 	}
 	inst := codexHarnessInstallation(c, "")
-	if inst.Skip != "" || c.installedVersion(ctx) != result.AvailableVersion {
+	if inst.Skip != "" || c.installedVersion(ctx) != result.AvailableVersion ||
+		inst.Verify == nil || !inst.Verify(ctx, result.AvailableVersion) {
+		// Only a verified installation is worth a restart.
 		return result
 	}
 	// Like a context clear, typing requires a session that allows ordinary
@@ -592,6 +628,17 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	// or after the keys.
 	release, err := holder.HoldWrites(ctx)
 	if err != nil {
+		return refused()
+	}
+	if codexBeforeFinalCheck != nil {
+		codexBeforeFinalCheck()
+	}
+	// The exact Codex process must still be the one verified: a replaced
+	// child would otherwise receive the quit.
+	final, reason := m.locate(ctx, true)
+	if reason != "" || final.process != checked.process || !final.pane.Same(checked.pane) ||
+		agentdetect.ProcessBirth(checked.process.pid) != checked.process.birth {
+		release()
 		return refused()
 	}
 	if _, ok := m.codexIdleEvidence(ctx, checked, plan.native); !ok || !shared(ctx, checked.session.Name) {
@@ -727,6 +774,10 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 	} else if len(lineage) != 2 || lineage[1].PID != plan.shell.PID || agentdetect.ProcessBirth(plan.shell.PID) != plan.shellBirth {
 		return ""
 	}
+	if current.process.profile != original.process.profile || current.process.processHome != original.process.processHome ||
+		current.process.home != original.process.home {
+		return ""
+	}
 	c, detail := readCodexMaintenance(ctx, current, m.receipt)
 	if detail != "" || c.installID() != m.receipt.Install {
 		return ""
@@ -742,7 +793,7 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 	} else {
 		version = c.version(ctx, running)
 	}
-	if version != m.receipt.Available {
+	if version != m.receipt.Available || c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor) != "" {
 		return ""
 	}
 	s, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "codex", current.session.Created.Unix(), time.Now())

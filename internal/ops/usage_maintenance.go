@@ -51,7 +51,7 @@ type UsageMaintenanceResult struct {
 var harnessVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$`)
 
 func (r UsageMaintenanceResult) Validate() error {
-	if r.Detail != "" && !(r.Status == "installed" && r.Detail == UsageMaintenanceRestartManual) &&
+	if r.Detail != "" && (r.Status != "installed" || r.Detail != UsageMaintenanceRestartManual) &&
 		(r.Status != "unsupported" || r.Detail != "managed" && r.Detail != "protected" && r.Detail != "launch_config" && r.Detail != "installer_layout") {
 		return invalid("detail", "unknown or misplaced maintenance detail")
 	}

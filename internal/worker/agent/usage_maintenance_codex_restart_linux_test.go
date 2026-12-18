@@ -3,14 +3,20 @@
 package agent
 
 import (
+	"context"
+	"crypto/sha256"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/policymap"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
@@ -96,7 +102,7 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	call := func(name string) (ops.UsageMaintenanceResult, monitorSession) {
 		t.Helper()
 		a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
-		return maintenanceTestCall(t, ex, owner, a), before
+		return maintenanceAfterInstall(t, ex, owner, a), before
 	}
 	installed := ops.UsageMaintenanceResult{Status: "installed", RunningVersion: running, AvailableVersion: available}
 
@@ -228,10 +234,144 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	// The same attempt is never typed twice; a new one finds it current.
 	a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-restart")
 	a.Monitor.Binding = got.Binding
-	if again := maintenanceTestCall(t, ex, owner, a); again.Status != "current" {
+	if again := maintenanceAfterInstall(t, ex, owner, a); again.Status != "current" {
 		t.Fatalf("after the restart = %+v", again)
 	}
 	if quits, _ := os.ReadFile(filepath.Join(home, "quit.fixture")); strings.Count(string(quits), "\n") != 1 {
 		t.Fatalf("/quit was typed %d times", strings.Count(string(quits), "\n"))
+	}
+}
+
+// The editor must be empty as a whole: a multiline draft whose first row
+// is blank refuses, and so does a screen without the editor's footer.
+func TestCodexMonitorComposerRefusesMultilineDraft(t *testing.T) {
+	screen := func(lines ...string) ops.Screen {
+		return ops.Screen{Height: len(lines), Lines: lines, Cursor: &ops.Cursor{Row: 1, Col: 2}}
+	}
+	if _, ok := codexMonitorComposer(screen("Codex", "› ", "", "  ⏎ send   ? for shortcuts")); !ok {
+		t.Fatal("an empty editor was refused")
+	}
+	if _, ok := codexMonitorComposer(screen("Codex", "› ", "  second line of a draft", "", "  ⏎ send")); ok {
+		t.Fatal("a multiline draft with a blank first row was accepted")
+	}
+	if _, ok := codexMonitorComposer(screen("Codex", "› ", "", "")); ok {
+		t.Fatal("an editor without its footer was accepted")
+	}
+}
+
+// Review fixes of the restart: an installed version that cannot be
+// verified, a Codex replaced between the checks and the keys, and a launch
+// whose profile the shell would not give again: nothing is typed.
+func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+	native := ops.UsageID("codex-thread", grant, codexRestartConversation)
+	env := []string{"env", "-i", "HOME=" + home, "PATH=" + binDir + ":/usr/bin:/bin", "TERM=xterm-256color"}
+	start := func(name, line string, extra ...string) (string, monitorSession) {
+		t.Helper()
+		pane := srv.NewSession(name, append(append(append([]string(nil), env...), extra...), "/bin/bash", "-i")...)
+		srv.WaitFor(pane, "$", 5*time.Second)
+		srv.SendKeys(pane, line, "Enter")
+		srv.WaitFor(pane, "Codex fixture ", 5*time.Second)
+		time.Sleep(200 * time.Millisecond)
+		_, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth,
+			Session: name, Pane: before.pane.ID, Harness: "codex", NativeID: native, Kind: "session_start", Created: before.session.Created.Unix(), At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		return pane, before
+	}
+	quits := func() int {
+		raw, _ := os.ReadFile(filepath.Join(home, "quit.fixture"))
+		return strings.Count(string(raw), "\n")
+	}
+	call := func(name string) ops.UsageMaintenanceResult {
+		t.Helper()
+		a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		a.InstalledDetail = true
+		return maintenanceAfterInstall(t, ex, owner, a)
+	}
+	replacedPane, _ := start("codex-replaced", launcher)
+	start("codex-unverified", launcher)
+	// A command-scoped profile: the shell's own environment names another.
+	start("codex-scoped", "CODEX_HOME="+profile+" "+launcher, "CODEX_HOME="+filepath.Join(home, "other-profile"))
+
+	// Unverified: the signature check of the installed release fails.
+	verifier := verifyCodexStandaloneAsset
+	verifyCodexStandaloneAsset = func(ctx context.Context, version, name string, hash [sha256.Size]byte, file *os.File) bool {
+		if version == available {
+			return false
+		}
+		return verifier(ctx, version, name, hash, file)
+	}
+	if got := call("codex-unverified"); got.Status != "installed" || quits() != 0 {
+		t.Fatalf("unverified install = %+v (quits %d)", got, quits())
+	}
+	verifyCodexStandaloneAsset = verifier
+
+	if got := call("codex-scoped"); got.Status != "installed" || got.Detail != ops.UsageMaintenanceRestartManual || quits() != 0 {
+		t.Fatalf("command-scoped profile = %+v (quits %d)", got, quits())
+	}
+
+	// Replaced between the checks and the keys: the old Codex ends and a
+	// new one starts in the same shell before the final check.
+	replaced := false
+	codexBeforeFinalCheck = func() {
+		replaced = true
+		_, old := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-replaced")
+		_ = syscall.Kill(old.process.pid, syscall.SIGKILL)
+		srv.WaitFor(replacedPane, "$", 5*time.Second)
+		srv.SendKeys(replacedPane, "reset; "+launcher, "Enter")
+		srv.WaitFor(replacedPane, "Codex fixture "+available, 5*time.Second)
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Cleanup(func() { codexBeforeFinalCheck = nil })
+	got := call("codex-replaced")
+	codexBeforeFinalCheck = nil
+	if !replaced || got.Status != "installed" || quits() != 0 {
+		t.Fatalf("replaced Codex = %+v (replaced %v, quits %d)", got, replaced, quits())
+	}
+}
+
+// A preview-only Worker still receives the Hub's switch: harness_updates
+// reaches no session.
+func TestHarnessUpdatesSwitchReachesPreviewOnlyWorker(t *testing.T) {
+	ex, _ := realExecutor(t)
+	workerID, owner, _, st := maintenanceTestEnrollment(t, ex)
+	u := testHarnessUpdater(st, func() bool { return true })
+	ex.Handle(ops.OpHarnessUpdates, func(ctx context.Context, rq Request) (any, error) { return ex.harnessUpdatesOp(ctx, rq, u) })
+	ex.policy.SetHubPreviewOnly(true)
+	t.Cleanup(func() { ex.policy.SetHubPreviewOnly(false) })
+	server, err := NewOpServer(OpServerConfig{Executor: ex, Policy: ex.policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := policymap.Map{Serial: 1, WorkerID: workerID, IssuedAt: time.Now().UnixMilli(),
+		Users: []policymap.User{{UserID: owner, Name: "fixture-owner", Actions: []ops.Action{ops.ActionOperate}}}}
+	link := linkFrom(mapLink(t, access))
+	link.Welcome = HubWelcome{WorkerID: workerID, OwnerID: owner}
+	stream := newFakeOpStream(t, map[string]any{"type": proto.TypeOpRequest, "op": ops.OpHarnessUpdates,
+		"origin": proto.Origin{Kind: proto.OriginUser, UserID: owner}, "actions": []ops.Action{ops.ActionOperate},
+		"args": ops.HarnessUpdatesArgs{WorkerID: workerID, HubEnabled: false}})
+	server.ServeStream(withLink(t.Context(), link), stream)
+	if got := stream.types(t); !slices.Equal(got, []string{proto.TypeOpResult}) {
+		t.Fatalf("the switch was refused on a preview-only Worker: %v", stream.errorFrame(t).Code)
+	}
+	if u.hubEnabled(t.Context()) {
+		t.Fatal("Off did not arrive")
 	}
 }
