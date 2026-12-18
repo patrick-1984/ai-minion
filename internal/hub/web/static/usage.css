@@ -151,6 +151,8 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 .usage-rate[data-pace="too_fast"], .usage-rate[data-pace="stale"], .usage-last-known { color: var(--warning); }
 .usage-rate[data-pace="exhausted"] { color: var(--danger); }
 .usage-rate[data-pace="on_target"] { color: var(--positive); }
+/* Behind the even budget is good news too. A solid green keeps it apart from on target and from neutral text. */
+.usage-rate[data-pace="too_slow"] { color: var(--positive-strong); }
 .usage-meter { grid-column: 2; min-width: 0; height: 10px; display: none; position: relative; }
 .usage-limit meter { width: 100%; height: 100%; display: block; margin: 0; }
 .usage-week-marker {

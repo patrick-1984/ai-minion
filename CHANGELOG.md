@@ -2,7 +2,8 @@
 
 ## v0.35.29
 
-- [At reset](docs/guides/usage.md#estimate-at-reset) no longer stays blank when an allowance has a current balance and no reading six hours back. The Hub then uses the reading nearest to six hours, shorter or longer, and otherwise the average since the allowance started. Details and the API field `basis` name what was used. This release updates only the Hub image.
+- [At reset](docs/guides/usage.md#estimate-at-reset) no longer stays blank when an allowance has a current balance and no reading six hours back. The Hub then uses the reading nearest to six hours, shorter or longer, and otherwise the average since the allowance started. Details and the API field `basis` name what was used. 
+- The Pace column shows **too slow** in solid green, apart from the light green of **on target**.
 
 ## v0.35.28
 
