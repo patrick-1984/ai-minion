@@ -12,6 +12,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -45,8 +47,9 @@ func TestLinuxUsageMonitorPaneFixture(t *testing.T) {
 		t.Fatal(err)
 	}
 	glyphs := strings.Repeat("─", 65)
+	model := os.Getenv("MINION_E2E_MONITOR_PANE_MODEL")
 	paint := func(input string) {
-		fmt.Printf("\x1b[2J\x1b[H%s\r\n❯ %s\r\n%s\r\n  ? for shortcuts\x1b[10;1Hfixture-private-monitor-console\x1b[2;%dH", glyphs, input, glyphs, 3+len(input))
+		fmt.Printf("\x1b[2J\x1b[H%s\r\n❯ %s\r\n%s\r\n  ? for shortcuts %s\x1b[10;1Hfixture-private-monitor-console\x1b[2;%dH", glyphs, input, glyphs, model, 3+len(input))
 	}
 	paint("")
 	if ready := os.Getenv("MINION_E2E_MONITOR_PANE_READY"); ready != "" {
@@ -106,6 +109,9 @@ func TestLinuxUsageMonitorPrivateOwner(t *testing.T) {
 if [ "$1" = --version ]; then echo 'codex-cli 0.171.0'; exit; fi
 [ "$1" = app-server ] && [ -n "$CODEX_HOME" ] && [ -f "$CODEX_HOME/auth.json" ] || exit 1
 while IFS= read -r line; do
+ case "$line" in
+  *'"method":'*) printf '%s\n' "$line" >> "$CODEX_HOME/requests";;
+ esac
  case "$line" in
   *'"method":"initialize"'*) echo '{"id":1,"result":{}}';;
   *'"method":"account/read"'*) echo '{"id":2,"result":{"requiresOpenaiAuth":true,"account":{"type":"chatgpt","accountId":"fixture-codex","planType":"pro"}}}';;
@@ -262,6 +268,29 @@ done
 	if !foundWindow {
 		t.Fatalf("native evidence did not match the selected Worker's synthetic quota: %+v", native)
 	}
+	recorded, err := os.ReadFile(filepath.Join(fixtures[1].profile, "requests"))
+	if err != nil {
+		t.Fatalf("native Codex protocol was not recorded: %v", err)
+	}
+	sawLimits := false
+	for line := range strings.SplitSeq(strings.TrimSpace(string(recorded)), "\n") {
+		var request struct {
+			Method string `json:"method"`
+		}
+		if err := json.Unmarshal([]byte(line), &request); err != nil {
+			t.Fatal(err)
+		}
+		switch request.Method {
+		case "account/rateLimits/read":
+			sawLimits = true
+		case "initialize", "initialized", "account/read":
+		default:
+			t.Fatalf("native Codex monitor sent %q", request.Method)
+		}
+	}
+	if !sawLimits {
+		t.Fatal("Codex monitor did not obtain a native quota")
+	}
 	if out := usage(other, "sessions", false); len(out.Monitors) != 0 {
 		t.Fatalf("a nonowner saw monitor dispositions: %+v", out.Monitors)
 	}
@@ -287,20 +316,22 @@ done
 }
 
 func TestLinuxUsageMonitorStaleClaude(t *testing.T) {
-	t.Run("shared", func(t *testing.T) { checkStaleClaude(t, false) })
-	t.Run("private", func(t *testing.T) { checkStaleClaude(t, true) })
+	t.Run("shared", func(t *testing.T) { checkStaleClaude(t, false, false) })
+	t.Run("private", func(t *testing.T) { checkStaleClaude(t, true, true) })
 }
-func checkStaleClaude(t *testing.T, private bool) {
+
+func checkStaleClaude(t *testing.T, private, replaceLauncher bool) {
 	h := startShareHub(t)
 	e := &shareE2E{t: t, ph: h}
 	owner, headers := e.user("stale-monitor-owner")
 	const session = "stale-claude"
 	home, profile, bin := t.TempDir(), t.TempDir(), t.TempDir()
 	input, ready := filepath.Join(home, "submitted"), filepath.Join(home, "ready")
+	settings := `{"model":"claude-opus-5-5","statusLine":{"command":"minion _claude-export"}}`
 	for name, value := range map[string]string{
 		".credentials.json": "{}",
-		"settings.json":     `{"statusLine":{"command":"minion _claude-export"}}`,
-		"account":           `{"loggedIn":true,"authMethod":"claude.ai","accountId":"fixture-stale-claude","email":"monitor@example.invalid","subscriptionType":"max"}`,
+		"settings.json":     settings,
+		"account":           `{"loggedIn":true,"authMethod":"claude.ai","apiProvider":"firstParty","accountId":"fixture-stale-claude","email":"monitor@example.invalid","subscriptionType":"max"}`,
 	} {
 		if err := os.WriteFile(filepath.Join(profile, name), []byte(value), 0600); err != nil {
 			t.Fatal(err)
@@ -313,6 +344,8 @@ func checkStaleClaude(t *testing.T, private bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	version := "2.1.349"
+	installMonitorClaudeFixture(t, exe, home, version)
 	process := filepath.Join(t.TempDir(), "claude")
 	if err := os.Symlink(exe, process); err != nil {
 		t.Fatal(err)
@@ -320,6 +353,7 @@ func checkStaleClaude(t *testing.T, private bool) {
 	pane := controllerPane{session, []string{
 		"env", "-i", "PATH=/usr/bin:/bin", "HOME=" + home, "CLAUDE_CONFIG_DIR=" + profile,
 		"MINION_E2E_MONITOR_PANE_READY=" + ready, "MINION_E2E_MONITOR_PANE_INPUT=" + input,
+		"MINION_E2E_MONITOR_PANE_MODEL=claude-opus-5-5",
 		"/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "fixture", process, "-test.run=^TestLinuxUsageMonitorPaneFixture$",
 	}}
 	sharing := "all"
@@ -335,7 +369,7 @@ func checkStaleClaude(t *testing.T, private bool) {
 	}
 	legacy := !host.Version().AtLeast(3, 1)
 	if private && legacy {
-		t.Skip("private monitor input requires tmux 3.1 or later")
+		t.Skip("private monitor idle verification requires tmux 3.1 or later")
 	}
 
 	get := func() ops.UsageListResult {
@@ -348,20 +382,71 @@ func checkStaleClaude(t *testing.T, private bool) {
 		return out
 	}
 	ctx := t.Context()
-	var row ops.UsageSessionRow
 	account := ops.UsageID("subscription", "Anthropic", "fixture-stale-claude", "")
-	deadline := time.Now().Add(20 * time.Second)
-	for {
-		out := get()
-		if len(out.Sessions) == 1 && out.Sessions[0].Name == session && out.Sessions[0].AccountID == account &&
-			out.Sessions[0].MonitorBinding != "" && out.Sessions[0].StartedAt != nil && out.Sessions[0].StoppedAt == nil {
-			row = out.Sessions[0]
-			break
+	waitSelection := func(oldBinding string) ops.UsageSessionRow {
+		t.Helper()
+		deadline := time.Now().Add(20 * time.Second)
+		for {
+			out := get()
+			if len(out.Sessions) == 1 {
+				row := out.Sessions[0]
+				if row.Name == session && row.AccountID == account && row.MonitorBinding != "" &&
+					row.MonitorBinding != oldBinding && row.StartedAt != nil && row.StoppedAt == nil {
+					return row
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("missing current Claude selection: %+v", out.Sessions)
+			}
+			time.Sleep(100 * time.Millisecond)
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("missing live Claude selection: %+v", out.Sessions)
+	}
+	row := waitSelection("")
+	if replaceLauncher {
+		// Replace the installed executable and restart only the synthetic
+		// pane on the private test socket. A new monitor must rebind the
+		// same profile and preflight the replacement binary.
+		version = "2.1.351"
+		installMonitorClaudeFixture(t, exe, home, version)
+		if err := os.Remove(ready); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(100 * time.Millisecond)
+		args := append([]string{"respawn-pane", "-k", "-t", c.panes[session]}, pane.argv...)
+		if body, err := c.server.Tmux(args...); err != nil {
+			t.Fatalf("synthetic Claude restart: %v: %s", err, body)
+		}
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			if _, err := os.Stat(ready); err == nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatal("restart did not reach the synthetic editor")
+			}
+			time.Sleep(25 * time.Millisecond)
+		}
+		code, body := h.do("POST", "/api/v1/ops/"+ops.OpWorkerUsage, ops.WorkerUsageArgs{WorkerID: c.wid, Inventory: true, Fresh: true}, headers)
+		if code != 200 {
+			t.Fatalf("refresh binding after synthetic restart HTTP %d: %s", code, body)
+		}
+		row = waitSelection(row.MonitorBinding)
+	}
+	views, err := host.ListUsageSessions(ctx)
+	if err != nil || len(views) != 1 {
+		t.Fatalf("synthetic monitor pane inventory: %v", err)
+	}
+	active, ok := views[0].ActivePane()
+	if !ok {
+		t.Fatal("synthetic monitor has no active pane")
+	}
+	before, err := host.UsageMonitorSnapshot(ctx, active.Ref)
+	if err != nil || !strings.Contains(strings.Join(before.Lines, "\n"), "claude-opus-5-5") {
+		t.Fatalf("interactive model marker is missing: %v", err)
+	}
+	if private {
+		if code, _ := e.read(headers, ops.OpSessionCapture, session); code != 403 {
+			t.Fatalf("private fixture capture before monitoring: %d", code)
+		}
 	}
 
 	// Seed history in disposable stores so the test observes one reconciliation
@@ -424,14 +509,14 @@ func checkStaleClaude(t *testing.T, private bool) {
 	if code != 200 || json.Unmarshal([]byte(body), &enabled) != nil || !enabled.Enabled {
 		t.Fatalf("mark stale Claude HTTP %d: %s", code, body)
 	}
-	deadline = time.Now().Add(20 * time.Second)
+	deadline := time.Now().Add(20 * time.Second)
 	for {
 		out := get()
 		if len(out.Monitors) == 1 {
 			m := out.Monitors[0]
 			if m.Status != "pending" && m.Status != "checking" {
 				if legacy {
-					got, _ := os.ReadFile(input)
+					got, _ := os.ReadFile(filepath.Join(profile, "isolated-turns"))
 					if m.Status != "terminal_upgrade" || m.LastPrompt != 0 || len(got) != 0 {
 						t.Fatalf("older tmux did not stay passive: %+v", m)
 					}
@@ -439,8 +524,8 @@ func checkStaleClaude(t *testing.T, private bool) {
 				}
 				if m.Status != "awaiting" || m.LastCheck < markedAt || m.LastPrompt < markedAt || m.LastEvidence != stale || m.LoginRequired {
 					captureStatus, screen := e.read(headers, ops.OpSessionCapture, session)
-					got, _ := os.ReadFile(input)
-					t.Fatalf("expected one delivered prompt against the stale reading: %+v; submitted %q; capture HTTP %d: %s", m, got, captureStatus, screen)
+					got, _ := os.ReadFile(filepath.Join(profile, "isolated-turns"))
+					t.Fatalf("expected one isolated turn against the stale reading: %+v; submitted %q; capture HTTP %d: %s", m, got, captureStatus, screen)
 				}
 				break
 			}
@@ -450,20 +535,247 @@ func checkStaleClaude(t *testing.T, private bool) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	deadline = time.Now().Add(2 * time.Second)
-	for {
-		got, err := os.ReadFile(input)
-		if string(got) == ops.UsageMonitorPrompt+"\n" && err == nil {
-			if private {
-				if code, _ := e.read(headers, ops.OpSessionCapture, session); code != 403 {
-					t.Fatalf("private refresh changed console permission: %d", code)
-				}
+	// An awaiting result acknowledges the user frame. It cannot appear
+	// until the fixture has recorded and confirmed exactly one isolated turn.
+	raw, err := os.ReadFile(filepath.Join(profile, "isolated-turns"))
+	var turn monitorClaudeFixtureTurn
+	if err != nil || json.Unmarshal(raw, &turn) != nil || turn.Model != "claude-haiku-5-5" ||
+		turn.Version != version || turn.Prompt != ops.UsageMonitorPrompt || turn.CWD == home ||
+		!strings.HasPrefix(turn.CWD, "/tmp/minion-monitor-") {
+		t.Fatalf("isolated Claude receipt: %+v, %v", turn, err)
+	}
+	if b, err := os.ReadFile(input); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("monitor wrote to the interactive pane: %q, %v", b, err)
+	}
+	after, err := host.UsageMonitorSnapshot(ctx, active.Ref)
+	if err != nil || !reflect.DeepEqual(before, after) {
+		t.Fatalf("monitor changed the interactive model, screen or composer: %v", err)
+	}
+	chosen, err := os.ReadFile(filepath.Join(profile, "settings.json"))
+	if err != nil || string(chosen) != settings {
+		t.Fatalf("monitor changed the interactive settings: %q, %v", chosen, err)
+	}
+	if private {
+		if code, _ := e.read(headers, ops.OpSessionCapture, session); code != 403 {
+			t.Fatalf("private refresh changed console permission: %d", code)
+		}
+	}
+}
+
+func installMonitorClaudeFixture(t *testing.T, testBinary, home, version string) {
+	t.Helper()
+	versions := filepath.Join(home, ".local", "share", "claude", "versions")
+	bin := filepath.Join(home, ".local", "bin", "claude")
+	for _, dir := range []string{versions, filepath.Dir(bin)} {
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The installed harness runs the real Worker's fixed detached CLI
+	// arguments through a synthetic protocol peer. The interactive test
+	// process is independent and can only record bytes delivered to the pane.
+	peer := filepath.Join(filepath.Dir(bin), "synthetic-monitor-peer")
+	if err := os.Symlink(testBinary, peer); err != nil && !errors.Is(err, os.ErrExist) {
+		t.Fatal(err)
+	}
+	// Race-instrumented test subprocesses otherwise sleep for one second on
+	// exit, which looks like a failed harness shutdown to the Worker.
+	quotedPeer := "'" + strings.ReplaceAll(peer, "'", "'\"'\"'") + "'"
+	script := `#!/bin/sh
+case "$*" in
+  *"auth status") cat "$CLAUDE_CONFIG_DIR/account"; exit ;;
+esac
+export GORACE=atexit_sleep_ms=0
+exec ` + quotedPeer + ` -test.run=^TestLinuxUsageMonitorDetachedFixture$ -- "` + version + `" "$@"
+`
+	launcher := filepath.Join(versions, version)
+	if err := os.WriteFile(launcher, []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(launcher, bin+".next"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(bin+".next", bin); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type monitorClaudeFixtureTurn struct {
+	Version string
+	Model   string
+	Prompt  string
+	CWD     string
+}
+
+// TestLinuxUsageMonitorDetachedFixture is launched only by the synthetic native
+// installation. Its test harness captures the actual Worker CLI flags and pipe.
+func TestLinuxUsageMonitorDetachedFixture(t *testing.T) {
+	marker := slices.Index(os.Args, "--")
+	if marker < 0 || filepath.Base(os.Args[0]) != "synthetic-monitor-peer" || len(os.Args) <= marker+2 {
+		t.Skip("only runs as the synthetic isolated Claude subprocess")
+	}
+	version, args := os.Args[marker+1], os.Args[marker+2:]
+	for _, flag := range []string{"-p", "--no-session-persistence", "--safe-mode", "--restricted", "--no-chrome", "--strict-mcp-config", "--disable-slash-commands"} {
+		if !slices.Contains(args, flag) {
+			t.Fatalf("missing isolated CLI flag %s", flag)
+		}
+	}
+	value := func(flag string) string {
+		t.Helper()
+		n := slices.Index(args, flag)
+		if n < 0 || n+1 >= len(args) {
+			t.Fatalf("missing isolated CLI flag %s", flag)
+		}
+		return args[n+1]
+	}
+	model := "claude-haiku-5-5"
+	for flag, expectation := range map[string]string{
+		"--model": model, "--max-turns": "1", "--max-budget-usd": "0.005", "--effort": "low",
+		"--tools": "", "--disallowed-tools": "*", "--mcp-config": `{"mcpServers":{}}`,
+		"--setting-sources": "", "--system-prompt": "Reply OK.", "--system-prompt-snapshot": "off",
+		"--permission-mode": "dontAsk", "--permission-prompts": "none",
+		"--input-format": "stream-json", "--output-format": "stream-json",
+	} {
+		if got := value(flag); got != expectation {
+			t.Fatalf("wrong isolated CLI flag %s: %q", flag, got)
+		}
+	}
+	for name, expectation := range map[string]string{
+		"CLAUDE_CODE_DISABLE_MODEL_ACCESS_FALLBACK": "1",
+		"CLAUDE_CODE_SKIP_PROMPT_HISTORY":           "1",
+		"CLAUDE_CODE_MAX_RETRIES":                   "0",
+		"CLAUDE_CODE_MAX_OUTPUT_TOKENS":             "16",
+		"ANTHROPIC_API_KEY":                         "",
+		"ANTHROPIC_AUTH_TOKEN":                      "",
+		"ANTHROPIC_BASE_URL":                        "",
+		"CLAUDE_CODE_OAUTH_TOKEN":                   "",
+	} {
+		if os.Getenv(name) != expectation {
+			t.Fatalf("unexpected isolated CLI environment %s", name)
+		}
+	}
+	var settings map[string]any
+	if err := json.Unmarshal([]byte(value("--settings")), &settings); err != nil {
+		t.Fatal(err)
+	}
+	for key, expected := range map[string]bool{
+		"disableAllHooks": true, "disableAllMonitors": true, "disableClaudeAiConnectors": true,
+		"syncClaudeAiSkills": false, "syncClaudeAiPlugins": false, "includeGitInstructions": false,
+	} {
+		if actual, ok := settings[key].(bool); !ok || actual != expected {
+			t.Fatalf("unexpected detached setting %s", key)
+		}
+	}
+	if fallback, ok := settings["fallbackModel"].([]any); !ok || len(fallback) != 0 {
+		t.Fatal("automatic Claude model fallback is enabled")
+	}
+	if plugins, ok := settings["enabledPlugins"].(map[string]any); !ok || len(plugins) == 0 {
+		t.Fatal("vendor built-in plugins were not disabled")
+	} else {
+		for _, enabled := range plugins {
+			if active, ok := enabled.(bool); !ok || active {
+				t.Fatal("a plugin was enabled in the detached session")
 			}
-			break
 		}
-		if (err != nil && !errors.Is(err, fs.ErrNotExist)) || len(got) != 0 || time.Now().After(deadline) {
-			t.Fatalf("synthetic Claude received %q: %v", got, err)
+	}
+
+	profile := os.Getenv("CLAUDE_CONFIG_DIR")
+	cwd, err := os.Getwd()
+	if err != nil || !filepath.IsAbs(profile) || cwd == os.Getenv("HOME") {
+		t.Fatalf("missing isolated working directory or selected profile: %v", err)
+	}
+	status := map[string]any{
+		"effective": settings, "sources": []map[string]string{{"source": "flagSettings"}}, "served_settings_state": "ineligible",
+		"applied": map[string]string{"model": model, "effort": "low", "apiProvider": "firstParty"},
+	}
+	empty := []string{}
+	controls := map[string]any{
+		"initialize": map[string]any{
+			"capabilities": []string{"get_usage_detached_v1"}, "claude_code_version": version, "current_permission_mode": "dontAsk",
+			"fast_mode_state": "off", "session_state": "idle", "work_in_flight": map[string]any{"busy": false, "background_tasks": 0, "session_crons": 0},
+			"account": map[string]string{"email": "monitor@example.invalid", "apiProvider": "firstParty", "subscriptionType": "Claude Max"},
+			"models":  []map[string]any{{"value": "haiku", "resolvedModel": model, "supportedEffortLevels": []string{"low"}}},
+		},
+		"get_settings": status,
+		"mcp_status":   map[string]any{"mcpServers": empty},
+		"get_usage":    map[string]any{"subscription_type": "max", "rate_limits_available": true, "rate_limits": nil},
+		"reload_plugins": map[string]any{
+			"commands": empty, "agents": empty, "plugins": empty, "mcpServers": empty, "error_count": 0, "held": false,
+		},
+	}
+	order := []string{"initialize", "get_settings", "mcp_status", "get_usage", "reload_plugins", "get_settings"}
+	nextControl, submitted := 0, false
+	in := bufio.NewScanner(os.Stdin)
+	out := json.NewEncoder(os.Stdout)
+	send := func(message map[string]any) {
+		t.Helper()
+		if err := out.Encode(message); err != nil {
+			t.Fatal(err)
 		}
-		time.Sleep(25 * time.Millisecond)
+	}
+	for in.Scan() {
+		var frame struct {
+			Type    string `json:"type"`
+			Request string `json:"request_id"`
+			Control struct {
+				Subtype     string `json:"subtype"`
+				Skip        bool   `json:"skip_behaviors"`
+				Hold        bool   `json:"hold_on_cache_impact"`
+				PluginPaths []any  `json:"add_plugins"`
+			} `json:"request"`
+			Message struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"message"`
+		}
+		if err := json.Unmarshal(in.Bytes(), &frame); err != nil {
+			t.Fatal(err)
+		}
+		switch frame.Type {
+		case "control_request":
+			method := frame.Control.Subtype
+			if nextControl >= len(order) || order[nextControl] != method || frame.Request == "" ||
+				method == "get_usage" && !frame.Control.Skip ||
+				method == "reload_plugins" && (!frame.Control.Hold || len(frame.Control.PluginPaths) != 0) {
+				t.Fatalf("unexpected preflight control request %q at position %d", method, nextControl)
+			}
+			nextControl++
+			send(map[string]any{"type": "control_response", "response": map[string]any{
+				"request_id": frame.Request, "subtype": "success", "response": controls[method],
+			}})
+		case "user":
+			if submitted || nextControl != len(order) || frame.Message.Role != "user" || frame.Message.Content != ops.UsageMonitorPrompt {
+				t.Fatal("unexpected user frame in isolated quota check")
+			}
+			submitted = true
+			log, err := os.OpenFile(filepath.Join(profile, "isolated-turns"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recordErr := json.NewEncoder(log).Encode(monitorClaudeFixtureTurn{version, model, frame.Message.Content, cwd})
+			closeErr := log.Close()
+			if recordErr != nil || closeErr != nil {
+				t.Fatalf("record isolated turn: %v, %v", recordErr, closeErr)
+			}
+			const session = "00000000-0000-4000-8000-000000000003"
+			send(map[string]any{
+				"type": "system", "subtype": "init", "session_id": session, "cwd": cwd, "model": model,
+				"claude_code_version": version, "permissionMode": "dontAsk", "apiKeySource": "none",
+				"tools": empty, "mcp_servers": empty, "skills": empty, "plugins": empty,
+			})
+			send(map[string]any{
+				"type": "assistant", "session_id": session, "parent_tool_use_id": nil,
+				"message": map[string]any{"model": model, "content": []map[string]string{{"type": "text", "text": "OK"}}},
+			})
+			send(map[string]any{
+				"type": "result", "subtype": "success", "session_id": session, "is_error": false, "num_turns": 1,
+				"modelUsage": map[string]any{model: map[string]int{"inputTokens": 12, "outputTokens": 2}},
+			})
+		default:
+			t.Fatalf("unexpected isolated CLI frame %q", frame.Type)
+		}
+	}
+	if err := in.Err(); err != nil {
+		t.Fatal(err)
 	}
 }

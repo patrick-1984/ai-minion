@@ -28,6 +28,10 @@ func main() {
 	if _, err := os.Stat(filepath.Join(home, ".usage-maintenance-fixture")); err != nil && !scratch {
 		os.Exit(1)
 	}
+	if expected, err := os.ReadFile(filepath.Join(home, "claude-profile.fixture")); err == nil &&
+		os.Getenv("CLAUDE_CONFIG_DIR") != string(expected) {
+		os.Exit(1)
+	}
 	v := executableVersion()
 	args := os.Args[1:]
 	configuredProbe := len(args) == 10 && args[0] == "--disable" && args[1] == "hooks" &&
@@ -92,7 +96,11 @@ func installClaude(home, version string) {
 	if err != nil {
 		os.Exit(3)
 	}
-	path := filepath.Join(home, ".local", "share", "claude", "versions", version)
+	dataHome := os.Getenv("XDG_DATA_HOME")
+	if dataHome == "" {
+		dataHome = filepath.Join(home, ".local", "share")
+	}
+	path := filepath.Join(dataHome, "claude", "versions", version)
 	if err := os.WriteFile(path, data, 0o700); err != nil {
 		os.Exit(3)
 	}

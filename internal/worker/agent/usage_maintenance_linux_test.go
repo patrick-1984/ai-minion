@@ -335,9 +335,62 @@ func TestUsageMaintenanceClaudeLaunchArgs(t *testing.T) {
 	}
 }
 
+func TestUsageMaintenanceClaudeDataHome(t *testing.T) {
+	home, profile := t.TempDir(), t.TempDir()
+	localData, profileData := filepath.Join(home, "data"), filepath.Join(profile, "data")
+	for _, path := range []string{localData, profileData} {
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(home, "redirected")
+	if err := os.Symlink(profileData, link); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, configured string
+		want             string
+		allowed          bool
+	}{
+		{"unset", "HOME=" + home, "", true},
+		{"within home", "XDG_DATA_HOME=" + localData, localData, true},
+		{"within separate profile", "XDG_DATA_HOME=" + profileData, profileData, true},
+		{"explicit empty", "XDG_DATA_HOME=", "", false},
+		{"relative", "XDG_DATA_HOME=local-data", "", false},
+		{"unrelated", "XDG_DATA_HOME=" + t.TempDir(), "", false},
+		{"symlink", "XDG_DATA_HOME=" + link, "", false},
+		{"duplicate", "XDG_DATA_HOME=" + localData + "\x00XDG_DATA_HOME=" + profileData, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, ok := claudeMaintenanceDataHome([]byte(tc.configured+"\x00"), home, profile)
+			if ok != tc.allowed || got != tc.want {
+				t.Fatalf("data home accepted = %t with expected path = %t", ok, got == tc.want)
+			}
+		})
+	}
+}
+
 func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 	binary := maintenanceTestBinary(t)
 	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
+	const externalWrapper = `#!/bin/sh
+exec "$HOME/.local/bin/claude" "$@"
+`
+	const customLauncher = `#!/bin/bash
+exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
+`
+	refusals := map[string]string{
+		"private_child_no_job_control": "launch_config",
+		"private_child_unknown_flag":   "launch_config",
+		"private_child_protected":      "protected",
+		"private_xdg_custom_launcher":  "installer_layout",
+		"private_xdg_other_home":       "launch_config",
+		"private_xdg_relative":         "launch_config",
+		"private_copied_launcher":      "installer_layout",
+		"manager_disabled":             "managed",
+		"process_updates_disabled":     "managed",
+		"process_proxy_policy":         "managed",
+	}
 	for _, tc := range []struct{ name, channel, wanted string }{
 		{"resumed", maintenanceClaudeNew, "resumed"},
 		{"private", maintenanceClaudeNew, "resumed"},
@@ -350,6 +403,13 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 		{"private_child_exited_before_keys", maintenanceClaudeNew, "installed"},
 		{"private_child_lost_model", maintenanceClaudeNew, "uncertain"},
 		{"private_child_wrong_resume", maintenanceClaudeNew, "uncertain"},
+		{"private_xdg_native", maintenanceClaudeNew, "resumed"},
+		{"private_xdg_exec_wrapper", maintenanceClaudeNew, "resumed"},
+		{"private_xdg_custom_launcher", maintenanceClaudeNew, "unsupported"},
+		{"private_xdg_unverified_running", maintenanceClaudeNew, "unavailable"},
+		{"private_xdg_unverified_installed", maintenanceClaudeNew, "uncertain"},
+		{"private_xdg_other_home", maintenanceClaudeNew, "unsupported"},
+		{"private_xdg_relative", maintenanceClaudeNew, "unsupported"},
 		{"private_shared_installed", maintenanceClaudeNew, "resumed"},
 		{"private_copied_launcher", maintenanceClaudeNew, "unsupported"},
 		{"no_offer", maintenanceClaudeNew, "installed"},
@@ -382,6 +442,9 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 				}
 				for v, data := range map[string][]byte{maintenanceClaudeOld: old, maintenanceClaudeNew: newer} {
 					if strings.HasSuffix(req.URL.Path, "/"+v+"/manifest.json") {
+						if tc.name == "private_xdg_unverified_running" && v == maintenanceClaudeOld {
+							data = newer
+						}
 						return fmt.Sprintf(`{"version":%q,"platforms":{%q:{"checksum":%q}}}`, v, platform, fmt.Sprintf("%x", sha256.Sum256(data))), true
 					}
 				}
@@ -396,7 +459,12 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 			home := maintenanceFixtureHome(t, "")
 			profile := filepath.Join(home, ".claude")
 			launcher := filepath.Join(home, ".local", "bin", "claude")
-			installed := filepath.Join(home, ".local", "share", "claude", "versions", maintenanceClaudeOld)
+			dataHome := filepath.Join(home, ".local", "share")
+			if strings.HasPrefix(tc.name, "private_xdg_") && tc.name != "private_xdg_other_home" && tc.name != "private_xdg_relative" {
+				profile, dataHome = filepath.Join(home, "isolated-profile"), filepath.Join(home, "local-data")
+				maintenanceTestWrite(t, filepath.Join(home, "claude-profile.fixture"), []byte(profile), 0o600)
+			}
+			installed := filepath.Join(dataHome, "claude", "versions", maintenanceClaudeOld)
 			settings := `{"statusLine":{"command":"minion _claude-export"}}`
 			if tc.name == "manager_disabled" {
 				settings = `{"statusLine":{"command":"minion _claude-export"},"autoUpdates":false}`
@@ -416,7 +484,11 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 			if tc.name == "private_child_wrong_resume" {
 				maintenanceTestWrite(t, filepath.Join(home, "wrong-resume.fixture"), nil, 0o600)
 			}
-			maintenanceTestWrite(t, filepath.Join(home, "fixture-artifacts", maintenanceClaudeNew), newer, 0o700)
+			artifact := newer
+			if tc.name == "private_xdg_unverified_installed" {
+				artifact = old
+			}
+			maintenanceTestWrite(t, filepath.Join(home, "fixture-artifacts", maintenanceClaudeNew), artifact, 0o700)
 			maintenanceTestWrite(t, installed, old, 0o700)
 			if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
 				t.Fatal(err)
@@ -430,14 +502,32 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 				}
 				maintenanceTestWrite(t, launcher, old, 0o700)
 			}
+			if tc.name == "private_xdg_custom_launcher" {
+				if err := os.Remove(launcher); err != nil {
+					t.Fatal(err)
+				}
+				maintenanceTestWrite(t, launcher, []byte(customLauncher), 0o700)
+			}
 			t.Setenv("PATH", filepath.Dir(launcher)+string(os.PathListSeparator)+os.Getenv("PATH"))
-			args := []string{"env", "-i", "HOME=" + home, "PATH=/usr/bin:/bin", "TERM=xterm-256color", "/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "maintenance-fixture", launcher}
+			start := launcher
+			if tc.name == "private_xdg_exec_wrapper" {
+				start = filepath.Join(home, "profile-bin", "start-claude")
+				maintenanceTestWrite(t, start, []byte(externalWrapper), 0o700)
+			}
+			args := []string{"env", "-i", "HOME=" + home, "PATH=/usr/bin:/bin", "TERM=xterm-256color", "/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "maintenance-fixture", start}
 			if strings.HasPrefix(tc.name, "private_child") {
 				args[5] = "/bin/bash"
 				args[7] = `set -m; cd "$HOME" && "$@"; exit $?`
 				args = append(args, "--model", "opus", "--effort=medium")
 			}
 			switch tc.name {
+			case "private_xdg_native", "private_xdg_exec_wrapper", "private_xdg_custom_launcher",
+				"private_xdg_unverified_running", "private_xdg_unverified_installed":
+				args = slices.Insert(args, 2, "XDG_DATA_HOME="+dataHome, "CLAUDE_CONFIG_DIR="+profile)
+			case "private_xdg_other_home":
+				args = slices.Insert(args, 2, "XDG_DATA_HOME="+maintenanceFixtureHome(t, ""))
+			case "private_xdg_relative":
+				args = slices.Insert(args, 2, "XDG_DATA_HOME=local-data")
 			case "private_child_no_job_control":
 				args[7] = `cd "$HOME" && "$@"; exit $?`
 			case "private_child_unknown_flag":
@@ -570,8 +660,8 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 				}
 			}
 			got := maintenanceTestCall(t, ex, owner, a)
-			if got.Status != tc.wanted {
-				t.Fatalf("result = %+v, want %s", got, tc.wanted)
+			if got.Status != tc.wanted || got.Detail != refusals[tc.name] {
+				t.Fatalf("result = %+v, want %s %s", got, tc.wanted, refusals[tc.name])
 			}
 			if private {
 				if ok, err := ex.Policy().Shared(t.Context(), a.Monitor.Name); err != nil || ok {
@@ -606,7 +696,14 @@ func TestUsageMaintenanceClaudeNativeTmux(t *testing.T) {
 				tc.name == "private_child_lost_model" || tc.name == "private_child_wrong_resume"
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), attemptedRestart, "/restart\n")
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "install.fixture"),
-				tc.name != "private_shared_installed" && (attemptedRestart || got.Status == "installed"), maintenanceClaudeNew+"\n")
+				tc.name == "private_xdg_unverified_installed" || tc.name != "private_shared_installed" && (attemptedRestart || got.Status == "installed"),
+				maintenanceClaudeNew+"\n")
+			switch tc.name {
+			case "private_xdg_custom_launcher":
+				assertMaintenanceFixtureFile(t, launcher, true, customLauncher)
+			case "private_xdg_exec_wrapper":
+				assertMaintenanceFixtureFile(t, start, true, externalWrapper)
+			}
 		})
 	}
 }

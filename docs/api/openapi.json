@@ -6812,6 +6812,9 @@
           "next_check": {
             "type": "integer"
           },
+          "next_update": {
+            "type": "integer"
+          },
           "private_prompt": {
             "type": "boolean"
           },
@@ -6867,6 +6870,9 @@
             "type": "boolean"
           },
           "revision": {
+            "type": "string"
+          },
+          "saved_action": {
             "type": "string"
           },
           "session_id": {

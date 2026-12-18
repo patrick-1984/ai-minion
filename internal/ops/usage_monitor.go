@@ -64,6 +64,8 @@ func (a WorkerUsageArgs) Validate() error {
 // UsageMonitorSetArgs uses the selection last displayed by the Hub. Removal
 // requires the current revision, so a stale tab cannot remove a new choice.
 type UsageMonitorSetArgs struct {
+	// SavedAction applies an explicit choice to an existing verified row.
+	SavedAction string `json:"saved_action,omitempty"`
 	// PrivatePrompt covers only the fixed, guarded Claude refresh for
 	// an explicitly selected subscription. It never grants console access.
 	PrivatePrompt bool   `json:"private_prompt,omitempty"`
@@ -77,6 +79,23 @@ type UsageMonitorSetArgs struct {
 }
 
 func (a UsageMonitorSetArgs) Validate() error {
+	if a.SavedAction != "" {
+		if !a.Enabled || a.PrivatePrompt || a.AccountID == "" || a.Binding == "" || !ValidUUIDv7(a.Revision) {
+			return invalid("saved_action", "select an existing verified subscription monitor")
+		}
+		switch a.SavedAction {
+		case "resume":
+			if a.AutoUpdate != nil {
+				return invalid("saved_action", "choose whether to resume with updates")
+			}
+		case "updates_on", "resume_and_update":
+			if a.AutoUpdate == nil || !*a.AutoUpdate {
+				return invalid("saved_action", "this choice must explicitly enable updates")
+			}
+		default:
+			return invalid("saved_action", "unknown saved monitor action")
+		}
+	}
 	if a.PrivatePrompt && (!a.Enabled || a.AutoUpdate != nil || a.AccountID == "" || a.Binding == "") {
 		return invalid("private_prompt", "private refresh applies only to a new verified selection")
 	}
@@ -108,6 +127,7 @@ type UsageMonitorSetResult struct {
 // UsageMonitor is a private view of one saved designation. Times are Unix
 // milliseconds. Zero means that there has been no such event.
 type UsageMonitor struct {
+	NextUpdate int64 `json:"next_update,omitempty"`
 	// PrivatePrompt covers only the fixed, guarded Claude refresh for
 	// an explicitly selected subscription. It never grants console access.
 	PrivatePrompt    bool   `json:"private_prompt,omitempty"`
@@ -139,7 +159,7 @@ type UsageMonitor struct {
 func ValidUsageMonitorStatus(status string) bool {
 	switch status {
 	case "pending", "checking", "fresh", "recent", "cooldown", "awaiting", "uncertain", "exhausted",
-		"ended", "offline", "paused", "forbidden", "reselect", "worker_update", "no_reading", "failed":
+		"ended", "offline", "paused", "forbidden", "reselect", "worker_update", "no_reading", "model_unavailable", "failed":
 		return true
 	}
 	return validMonitorObservation(status)

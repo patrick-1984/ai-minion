@@ -43,3 +43,21 @@ func TestUsageMaintenanceIsPrivateAndTyped(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageMaintenanceDetailIsClosed(t *testing.T) {
+	for _, detail := range []string{"", "managed", "protected", "launch_config", "installer_layout"} {
+		if err := (UsageMaintenanceResult{Status: "unsupported", Detail: detail}).Validate(); err != nil {
+			t.Errorf("refused unsupported detail %q: %v", detail, err)
+		}
+	}
+	for _, result := range []UsageMaintenanceResult{
+		{Status: "unsupported", Detail: "open /private/profile to see the settings"},
+		{Status: "unsupported", Detail: "managed\ncredential"},
+		{Status: "installed", Detail: "installer_layout"},
+		{Status: "current", Detail: "protected"},
+	} {
+		if result.Validate() == nil {
+			t.Errorf("accepted unsupported detail in %+v", result)
+		}
+	}
+}

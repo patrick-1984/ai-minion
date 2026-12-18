@@ -61,8 +61,8 @@ func TestUsageMonitorOwnerControlsAndSignInAlert(t *testing.T) {
 	mustHave(t, body,
 		"Subscription sign-in required", "Saved &lt;plan&gt;", "Workstation", "Session ended",
 		"Monitored sessions", "Available sessions", "Last quota reading", "Last refresh attempt",
-		"about every five minutes", "past 15 minutes", "consume quota for the conversation context", ops.UsageMonitorPrompt,
-		"May send a short refresh prompt to this Claude Code session",
+		"about every five minutes", "past 15 minutes", "one isolated Haiku turn", ops.UsageMonitorPrompt,
+		"Native checks only. Update the Linux Worker for isolated Haiku checks.",
 		"Passive tracking for API keys and custom endpoints. Automatic quota checks, refresh prompts and sign-in alerts are unavailable.",
 		"Passive tracking on this Worker version. Update the Worker and select the session again for guarded refresh and sign-in checks.",
 		`name="monitor_account" value="`+active.AccountID+`"`,
@@ -367,7 +367,7 @@ func TestUsageMonitorResumeCurrentSelection(t *testing.T) {
 func TestMonitorPrivateActionsAndRecovery(t *testing.T) {
 	now := time.Now().UnixMilli()
 	w := ops.WorkerInfo{ID: onbWorkerID, OwnerID: onbUserID, Online: true, Ops: []string{ops.OpWorkerUsage, ops.OpSendText},
-		Features: proto.NormaliseFeatures([]string{proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1, proto.FeatureUsageMaintenanceV1})}
+		Features: proto.NormaliseFeatures([]string{proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1, proto.FeatureUsageMonitorModelV1, proto.FeatureUsageMaintenanceV1})}
 	r := ops.UsageSessionRow{WorkerID: w.ID, LastSeen: now, NativeLabel: "operator@example.invalid", UsageSession: ops.UsageSession{
 		ID: ops.UsageID("current"), Name: "research", Harness: "claude", Provider: "Anthropic", AuthMode: "subscription",
 		StartedAt: &now, AccountID: ops.UsageID("current-account"), MonitorBinding: ops.UsageID("new-process")}}
@@ -444,7 +444,7 @@ func TestMonitorPrivateActionsAndRecovery(t *testing.T) {
 func TestUsageMonitorAllowRefreshPreservesUpdates(t *testing.T) {
 	now := time.Now().UnixMilli()
 	w := ops.WorkerInfo{ID: onbWorkerID, OwnerID: onbUserID, Online: true, Ops: []string{ops.OpWorkerUsage, ops.OpSendText},
-		Features: proto.NormaliseFeatures([]string{proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1, proto.FeatureUsageMaintenanceV1})}
+		Features: proto.NormaliseFeatures([]string{proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1, proto.FeatureUsageMonitorModelV1, proto.FeatureUsageMaintenanceV1})}
 	r := ops.UsageSessionRow{WorkerID: w.ID, LastSeen: now, NativeLabel: "operator@example.invalid", UsageSession: ops.UsageSession{
 		ID: ops.UsageID("renew"), Name: "testing", Harness: "claude", Provider: "Anthropic", AuthMode: "subscription",
 		StartedAt: &now, AccountID: ops.UsageID("account"), MonitorBinding: ops.UsageID("same-process")}}
@@ -456,7 +456,7 @@ func TestUsageMonitorAllowRefreshPreservesUpdates(t *testing.T) {
 	connect(t, f)
 	srv := onbUser(t)
 	body := onbGet(t, srv, "/usage?view=monitors").Body.String()
-	mustHave(t, body, `data-control="allow-refresh"`, "Allow refresh", `name="monitor_private_prompt" value="yes"`, `data-control="quick-update" checked`)
+	mustHave(t, body, `data-control="allow-refresh"`, "Allow Haiku", `name="monitor_private_prompt" value="yes"`, `data-control="quick-update" checked`)
 	mustNotHave(t, body, `data-control="resume-monitor"`)
 	form := url.Values{"for_user": {onbUserID}, "view": {"monitors"}, "monitor_worker": {w.ID}, "monitor_session": {r.ID},
 		"monitor_account": {r.AccountID}, "monitor_binding": {r.MonitorBinding}, "monitor_revision": {m.Revision}, "monitor_action": {"resume"}, "monitor_private_prompt": {"yes"}}
@@ -488,7 +488,7 @@ func TestMonitorShowsCodexRestartBoundaryBeforeOptIn(t *testing.T) {
 
 func TestUsageMonitorPaginatedSavedSelections(t *testing.T) {
 	w := ops.WorkerInfo{ID: onbWorkerID, OwnerID: onbUserID, Online: true, Ops: []string{ops.OpWorkerUsage, ops.OpSendText, ops.OpUsageMaintenance},
-		Features: []string{proto.FeatureUsageMaintenanceV1, proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1}}
+		Features: []string{proto.FeatureUsageMaintenanceV1, proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1, proto.FeatureUsageMonitorModelV1}}
 	slices.Sort(w.Features)
 	var records []ops.UsageMonitor
 	live := map[string]ops.UsageSessionRow{}

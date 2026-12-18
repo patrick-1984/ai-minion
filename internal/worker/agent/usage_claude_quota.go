@@ -243,52 +243,82 @@ func probeClaudeLimits(ctx context.Context, p ClaudeUsageProfile, home string, e
 	return a, nil
 }
 
-// The CLI emits notifications interleaved with control responses. Refuse
-// requests for work instead of answering them. Only decode the projected
-// fields used for the identity and quota checks, with a total input bound.
-func claudeQuotaExchange(in io.Writer, out io.Reader, expected ops.UsageAccount, login nativeAccount, stillCurrent func() bool) (ops.UsageAccount, error) {
-	var empty ops.UsageAccount
+// Claude interleaves UI notifications with control responses. The caller
+// bounds and projects every exchange and never answers tool requests.
+type claudeControl struct {
+	input  *json.Encoder
+	output *bufio.Scanner
+}
+
+func newClaudeControl(in io.Writer, out io.Reader) claudeControl {
 	scan := bufio.NewScanner(io.LimitReader(out, 1<<20))
 	scan.Buffer(make([]byte, 16<<10), 512<<10)
-	write := json.NewEncoder(in)
-	call := func(request map[string]any, response any) error {
-		id := ops.NewUUIDv7()
-		if err := write.Encode(map[string]any{"type": "control_request", "request_id": id, "request": request}); err != nil {
-			return claudeQueryUnavailable
-		}
-		for range 32 {
-			if !scan.Scan() {
-				return claudeQueryUnavailable
-			}
-			var msg struct {
-				Type     string `json:"type"`
-				Response struct {
-					ID      string          `json:"request_id"`
-					Subtype string          `json:"subtype"`
-					Result  json.RawMessage `json:"response"`
-				} `json:"response"`
-			}
-			if err := json.Unmarshal(scan.Bytes(), &msg); err != nil {
-				return claudeQueryUnavailable
-			}
-			if msg.Type == "system" {
-				continue
-			}
-			if msg.Type != "control_response" || msg.Response.ID != id || msg.Response.Subtype != "success" ||
-				json.Unmarshal(msg.Response.Result, response) != nil {
-				return claudeQueryUnavailable
-			}
-			return nil
-		}
+	return claudeControl{json.NewEncoder(in), scan}
+}
+
+func (p claudeControl) call(request map[string]any, response any) error {
+	id := ops.NewUUIDv7()
+	if err := p.input.Encode(map[string]any{"type": "control_request", "request_id": id, "request": request}); err != nil {
 		return claudeQueryUnavailable
 	}
+	for range 32 {
+		if !p.output.Scan() {
+			return claudeQueryUnavailable
+		}
+		var msg struct {
+			Type     string `json:"type"`
+			Response struct {
+				ID      string          `json:"request_id"`
+				Subtype string          `json:"subtype"`
+				Result  json.RawMessage `json:"response"`
+			} `json:"response"`
+		}
+		if err := json.Unmarshal(p.output.Bytes(), &msg); err != nil {
+			return claudeQueryUnavailable
+		}
+		if msg.Type == "system" {
+			continue
+		}
+		if msg.Type != "control_response" || msg.Response.ID != id || msg.Response.Subtype != "success" ||
+			json.Unmarshal(msg.Response.Result, response) != nil {
+			return claudeQueryUnavailable
+		}
+		return nil
+	}
+	return claudeQueryUnavailable
+}
+
+type claudeControlAccount struct {
+	nativeAccount
+	TokenSource string `json:"tokenSource"`
+}
+
+func (a claudeControlAccount) verify(expected ops.UsageAccount, login nativeAccount) error {
+	if a.APIProvider == "" || nativeEmail(a.Email) == "" {
+		return claudeQueryUnavailable
+	}
+	if a.APIProvider != "firstParty" || !strings.EqualFold(nativeEmail(a.Email), expected.NativeLabel) ||
+		a.APIKeySource != "" && a.APIKeySource != "none" ||
+		a.AuthMethod != "" && a.AuthMethod != "claude.ai" ||
+		a.LoggedIn != nil && !*a.LoggedIn ||
+		a.TokenSource != "" && a.TokenSource != "claude.ai" && a.TokenSource != "oauth" ||
+		a.Endpoint != "" && a.Endpoint != "https://api.anthropic.com" ||
+		a.AccountID != "" && a.AccountID != login.AccountID ||
+		a.OrgID != "" && a.OrgID != login.OrgID ||
+		a.PlanTier != "" && a.PlanTier != login.PlanTier ||
+		a.SubscriptionType != "" && expected.Plan != "" && login.claudeQuotaPlan(a.SubscriptionType) != claudePlanKey(expected.Plan) {
+		return claudeQueryChanged
+	}
+	return nil
+}
+
+func claudeQuotaExchange(in io.Writer, out io.Reader, expected ops.UsageAccount, login nativeAccount, stillCurrent func() bool) (ops.UsageAccount, error) {
+	var empty ops.UsageAccount
+	call := newClaudeControl(in, out).call
 	var init struct {
-		Capabilities []string `json:"capabilities"`
-		Account      struct {
-			nativeAccount
-			TokenSource string `json:"tokenSource"`
-		} `json:"account"`
-		Deferred bool `json:"resumes_deferred_tool"`
+		Capabilities []string             `json:"capabilities"`
+		Account      claudeControlAccount `json:"account"`
+		Deferred     bool                 `json:"resumes_deferred_tool"`
 	}
 	if err := call(map[string]any{"subtype": "initialize", "hooks": map[string]any{}, "sdkMcpServers": []string{}}, &init); err != nil {
 		return empty, err
@@ -296,22 +326,10 @@ func claudeQuotaExchange(in io.Writer, out io.Reader, expected ops.UsageAccount,
 	if !slices.Contains(init.Capabilities, "get_usage_detached_v1") || init.Deferred {
 		return empty, claudeQueryUnsupported
 	}
-	if init.Account.APIProvider == "" || nativeEmail(init.Account.Email) == "" {
-		return empty, claudeQueryUnavailable
+	if err := init.Account.verify(expected, login); err != nil {
+		return empty, err
 	}
 	titlePlan := login.claudeQuotaPlan(init.Account.SubscriptionType)
-	if init.Account.APIProvider != "firstParty" || !strings.EqualFold(nativeEmail(init.Account.Email), expected.NativeLabel) ||
-		init.Account.APIKeySource != "" && init.Account.APIKeySource != "none" ||
-		init.Account.AuthMethod != "" && init.Account.AuthMethod != "claude.ai" ||
-		init.Account.LoggedIn != nil && !*init.Account.LoggedIn ||
-		init.Account.TokenSource != "" && init.Account.TokenSource != "claude.ai" && init.Account.TokenSource != "oauth" ||
-		init.Account.Endpoint != "" && init.Account.Endpoint != "https://api.anthropic.com" ||
-		init.Account.AccountID != "" && init.Account.AccountID != login.AccountID ||
-		init.Account.OrgID != "" && init.Account.OrgID != login.OrgID ||
-		init.Account.PlanTier != "" && init.Account.PlanTier != login.PlanTier ||
-		init.Account.SubscriptionType != "" && expected.Plan != "" && titlePlan != claudePlanKey(expected.Plan) {
-		return empty, claudeQueryChanged
-	}
 	if stillCurrent != nil && !stillCurrent() {
 		return empty, claudeQueryUnavailable
 	}
@@ -345,17 +363,19 @@ type claudePlanWindow struct {
 	Title       string   `json:"display_name"`
 }
 
+type claudePlanLimits struct {
+	Five   *claudePlanWindow  `json:"five_hour"`
+	Week   *claudePlanWindow  `json:"seven_day"`
+	Apps   *claudePlanWindow  `json:"seven_day_oauth_apps"`
+	Opus   *claudePlanWindow  `json:"seven_day_opus"`
+	Sonnet *claudePlanWindow  `json:"seven_day_sonnet"`
+	Models []claudePlanWindow `json:"model_scoped"`
+}
+
 type claudePlanUsage struct {
-	Subscription string `json:"subscription_type"`
-	Available    bool   `json:"rate_limits_available"`
-	Limits       struct {
-		Five   *claudePlanWindow  `json:"five_hour"`
-		Week   *claudePlanWindow  `json:"seven_day"`
-		Apps   *claudePlanWindow  `json:"seven_day_oauth_apps"`
-		Opus   *claudePlanWindow  `json:"seven_day_opus"`
-		Sonnet *claudePlanWindow  `json:"seven_day_sonnet"`
-		Models []claudePlanWindow `json:"model_scoped"`
-	} `json:"rate_limits"`
+	Subscription string           `json:"subscription_type"`
+	Available    bool             `json:"rate_limits_available"`
+	Limits       claudePlanLimits `json:"rate_limits"`
 }
 
 func claudePlanWindows(data claudePlanUsage, now time.Time) []ops.UsageWindow {

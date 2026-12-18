@@ -278,6 +278,9 @@
             "items": {
               "type": "object",
               "properties": {
+                "next_update": {
+                  "type": "integer"
+                },
                 "private_prompt": {
                   "type": "boolean"
                 },
@@ -2066,6 +2069,9 @@
       "UsageMonitorSetArgs": {
         "type": "object",
         "properties": {
+          "saved_action": {
+            "type": "string"
+          },
           "private_prompt": {
             "type": "boolean"
           },

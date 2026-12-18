@@ -321,17 +321,17 @@ func (s *Store) MonitorCurrent(ctx context.Context, job MonitorJob, now time.Tim
 	return current && err == nil, err
 }
 
-// PrivatePromptCurrent watches a dispatched private prompt without
-// touching its hold. A cancelled call might already have reached the pane.
-func (s *Store) PrivatePromptCurrent(ctx context.Context, job MonitorJob, now time.Time) (bool, error) {
+// MonitorPromptCurrent checks the live reservation and the original permission
+// during isolated preflight. Cancellation alone cannot release a spend hold.
+func (s *Store) MonitorPromptCurrent(ctx context.Context, job MonitorJob, now time.Time) (bool, error) {
 	var current bool
 	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_monitors m
 		JOIN workers w ON w.id=m.worker_id AND w.owner_id=m.owner_id AND w.approval='approved'
 		JOIN usage_monitor_prompts p ON p.account_id=m.account_id AND p.attempt_id=m.attempt_id
-		WHERE m.private_prompt=1 AND m.owner_id=? AND m.worker_id=? AND m.session_id=?
+		WHERE m.private_prompt=? AND m.owner_id=? AND m.worker_id=? AND m.session_id=?
 		AND m.revision=? AND m.attempt_id=? AND m.attempt_id<>'' AND m.attempt_until>?
 		AND m.binding=? AND m.account_id=? AND m.next_check>0 AND p.held=1 AND `+monitorOwnerEligible+`)`,
-		job.OwnerID, job.WorkerID, job.SessionID, job.Revision, job.AttemptID, now.UnixMilli(), job.Binding, job.AccountID).Scan(&current)
+		job.PrivatePrompt, job.OwnerID, job.WorkerID, job.SessionID, job.Revision, job.AttemptID, now.UnixMilli(), job.Binding, job.AccountID).Scan(&current)
 	return current, err
 }
 
@@ -362,8 +362,24 @@ func (s *Store) FinishUsageMonitor(ctx context.Context, job MonitorJob, status s
 			}
 			ownEvidence = evidence.own
 		}
+		// A no-turn native response or a confirmed isolated turn can make a
+		// new balance available. Ask the normal collector to read it. Never
+		// manufacture a measurement, change its source, interrupt a lease,
+		// shorten a failure delay or bypass the five-minute cadence.
+		if job.Harness == "claude" && job.AccountVerified && (status == "native" || status == "awaiting") {
+			if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors SET requested=1,
+                next_due=min(next_due,last_probe+300000)
+                WHERE account_id=?1 AND preferred_session='' AND (preferred_worker IS NULL OR preferred_worker=?2)
+                AND failures=0 AND lease_id='' AND status NOT IN ('rate_limited','account_changed','unsupported')
+                AND EXISTS (SELECT 1 FROM usage_accounts a WHERE a.worker_id=?2 AND a.account_id=?1
+                    AND a.can_poll=1 AND json_extract(a.body,'$.provider')='Anthropic')
+                AND EXISTS (SELECT 1 FROM usage_monitor_prompts p WHERE p.account_id=?1 AND p.attempt_id=?3 AND p.held=1)`,
+				job.AccountID, job.WorkerID, job.AttemptID); err != nil {
+				return err
+			}
+		}
 		switch status {
-		case "failed", "busy", "changed", "signed_out", "unsupported", "not_shared",
+		case "failed", "busy", "changed", "signed_out", "unsupported", "not_shared", "native", "model_unavailable",
 			"no_exporter", "needs_turn", "editor_unavailable", "terminal_upgrade", "offline", "worker_update", "forbidden", "reselect", "paused", "unavailable":
 			if err := releaseMonitorPrompt(ctx, tx, job); err != nil {
 				return err

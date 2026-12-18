@@ -248,7 +248,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   .usage-limit { font-size: 13px; }
 }
 @container usage (min-width: 840px) {
-  .usage-page .usage-asof { justify-self: end; margin-bottom: -2.25rem; align-self: start; padding-top: 3px; pointer-events: none; }
+  .usage-page p.usage-asof { justify-self: end; margin-bottom: -2.25rem; align-self: start; padding-top: 3px; pointer-events: none; }
   .usage-page .usage-asof + section > h2 { margin-inline-end: 320px; }
   .usage-page section:has(> .usage-assignment) > h2 { margin-bottom: 6px; }
   .usage-page .usage-assignment:has(> .usage-batch[hidden]):not(:has(details[open])) { margin-block: 0 6px; }
@@ -527,4 +527,53 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
     grid-column: 1 / -1; width: auto; padding-top: 0; white-space: normal; color: var(--muted);
   }
   #usage-limit-summary .usage-numeric small { overflow-wrap: normal; }
+}
+
+/* A saved monitor keeps its own lifecycle, independent of the two job results. */
+.usage-monitor-summary, .usage-monitor-actions, .usage-monitor-identity {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 5px 10px;
+}
+.usage-monitor-summary { gap: 8px 14px; }
+.usage-monitor-summary h2 { margin: 0; }
+.usage-monitor-actions { margin-inline-start: auto; }
+.usage-monitor-actions form { margin: 0; }
+.usage-monitor-counts { font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; }
+.usage-monitor-counts strong { color: var(--text); }
+.usage-page .usage-blocked { color: var(--warning); font-weight: 600; }
+.usage-monitor-state {
+  padding: 2px 6px; border-radius: 4px; background: var(--surface-subtle); color: var(--muted);
+  border: 1px solid var(--border); font-size: 11px; font-weight: 600;
+}
+.usage-monitor-state[data-selected="true"] { color: var(--positive); border-color: color-mix(in srgb, currentColor 32%, transparent); }
+.usage-monitor-identity .usage-primary { min-width: 0; }
+.usage-page #usage-saved-monitors .usage-maintenance-column { overflow-wrap: anywhere; }
+.usage-page #usage-saved-monitors .usage-monitor-identity + small { margin-top: 3px; }
+.usage-page #usage-saved-monitors .usage-row-actions .btn { white-space: normal; }
+@container usage (min-width: 1101px) {
+  .usage-page #usage-saved-monitors th[scope="row"] { width: 14%; }
+  .usage-page #usage-saved-monitors th[scope="row"] + td { width: 19%; }
+  .usage-page #usage-saved-monitors td.usage-maintenance-column { width: 21%; }
+  .usage-page #usage-saved-monitors .usage-row-actions { flex-wrap: nowrap; }
+  .usage-page #usage-saved-monitors .usage-row-actions .btn { white-space: nowrap; }
+  .usage-page #usage-saved-monitors td.usage-actions { width: 21rem; }
+}
+@container usage (max-width: 1100px) {
+  .usage-monitor-actions { margin-inline-start: 0; }
+  .usage-page #usage-saved-monitors .usage-row-actions { gap: 3px; }
+  .usage-page #usage-saved-monitors .usage-row-actions .btn { max-width: 9.5rem; }
+}
+@container usage (max-width: 640px) {
+  .usage-monitor-summary { align-items: flex-start; }
+  .usage-monitor-actions { display: grid; width: 100%; }
+  .usage-monitor-actions .btn { width: 100%; white-space: normal; }
+  .usage-page #usage-saved-monitors tr { grid-template-columns: minmax(0, 1fr) min(8.5rem, 37%); }
+  .usage-page #usage-saved-monitors tr > td.usage-actions { width: auto; }
+  .usage-page #usage-saved-monitors .usage-row-actions .btn { max-width: 100%; }
+}
+.usage-monitor-summary .usage-asof { display: block; margin-top: 2px; }
+.usage-monitor-policy { line-height: 1.45; }
+@container usage (max-width: 640px) {
+  .usage-page .usage-monitor-summary .usage-asof { font-size: 11px; }
+  .usage-page #usage-saved-monitors .usage-row-actions { padding-inline: 2px; }
+  .usage-page .usage-monitor-policy { font-size: 12px; }
 }

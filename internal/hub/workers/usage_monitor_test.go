@@ -15,13 +15,13 @@ func TestUsageMonitorFinalAdmission(t *testing.T) {
 	w := wAlicePi1
 	expected := Online{WorkerID: w.ID, OwnerID: w.OwnerID, TranscriptHash: []byte("first-connection"),
 		Ops:      []string{ops.OpSendText, ops.OpWorkerUsage},
-		Features: []string{proto.FeatureUsageMonitorV1, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextSubmit}}
+		Features: []string{proto.FeatureUsageMonitorV1, proto.FeatureUsageMonitorModelV1, proto.FeatureSendTextAgentOnly, proto.FeatureSendTextSubmit}}
 	slices.Sort(expected.Features)
 	target := ops.UsageMonitorTarget{Name: "research", SessionID: ops.UsageID("sid"), Binding: ops.UsageID("birth"),
 		Harness: "claude", Provider: "Anthropic", AuthMode: "subscription", AccountID: ops.UsageID("stable"), ExpiresAt: time.Now().Add(30 * time.Second).UnixMilli()}
 	a := ops.SendTextArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, Target: ops.Target{WorkerID: w.ID, SessionName: target.Name},
 		Text: ops.UsageMonitorPrompt, AgentOnly: true, Submit: true, Monitor: &target}
-	for _, tc := range []string{"unchanged", "unmarked", "reconnect", "reassigned", "downgrade", "pending", "private downgrade", "private"} {
+	for _, tc := range []string{"unchanged", "unmarked", "reconnect", "reassigned", "downgrade", "model downgrade", "pending", "private downgrade", "private"} {
 		t.Run(tc, func(t *testing.T) {
 			r := newRig(t, nil)
 			expected, target, a := expected, target, a
@@ -38,6 +38,8 @@ func TestUsageMonitorFinalAdmission(t *testing.T) {
 					on.TranscriptHash = []byte("replacement")
 				case "reassigned":
 					on.OwnerID = idBob
+				case "model downgrade":
+					on.Features = slices.DeleteFunc(slices.Clone(on.Features), func(v string) bool { return v == proto.FeatureUsageMonitorModelV1 })
 				case "private downgrade":
 					on.Features = slices.DeleteFunc(slices.Clone(on.Features), func(v string) bool { return v == proto.FeatureUsagePrivateMonitorV1 })
 				case "downgrade":

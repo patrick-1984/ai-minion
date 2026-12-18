@@ -30,6 +30,21 @@ type usageMaintenanceState interface {
 	AdvanceUsageMaintenance(context.Context, string, string, store.UsageMaintenanceReceipt, store.UsageMaintenanceReceipt) (bool, error)
 }
 
+const (
+	maintenanceManaged         = "managed"
+	maintenanceProtected       = "protected"
+	maintenanceLaunchConfig    = "launch_config"
+	maintenanceInstallerLayout = "installer_layout"
+)
+
+func maintenanceResult(status, detail string) ops.UsageMaintenanceResult {
+	r := ops.UsageMaintenanceResult{Status: status}
+	if status == "unsupported" {
+		r.Detail = detail
+	}
+	return r
+}
+
 func (e *Executor) registerUsageMaintenance() {
 	host, hostOK := e.host.(usageMaintenanceHost)
 	state, stateOK := e.state.(usageMaintenanceState)
@@ -144,11 +159,11 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 	}
 	current, status := m.locate(ctx, true)
 	if status != "" {
-		return ops.UsageMaintenanceResult{Status: status}
+		return maintenanceResult(status, maintenanceLaunchConfig)
 	}
-	install, ok := readClaudeMaintenance(ctx, current)
-	if !ok {
-		return ops.UsageMaintenanceResult{Status: "unsupported"}
+	install, detail := readClaudeMaintenance(ctx, current)
+	if detail != "" {
+		return maintenanceResult("unsupported", detail)
 	}
 	result := ops.UsageMaintenanceResult{Status: "unavailable", RunningVersion: install.running}
 	unlock, ok := install.lock()
@@ -161,11 +176,12 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 	if ok {
 		defer func() { _ = bin.Close() }()
 	}
-	if m.sameSelection() && m.receipt.Phase == "installing" && (!ok || installedVersion != m.receipt.Available) {
+	if m.sameSelection() && m.receipt.Phase == "installing" &&
+		(!ok || installedVersion != m.receipt.Available || install.dataHome != "" && m.receipt.Install != install.installID()) {
 		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
 	}
 	if !ok || compareHarnessVersions(installedVersion, install.running) < 0 {
-		result.Status = "unsupported"
+		result.Status, result.Detail = "unsupported", maintenanceInstallerLayout
 		return result
 	}
 	running, ok := verifiedRunningClaude(ctx, current, install, claudeReleaseHashes(ctx, install.running))
@@ -175,6 +191,9 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 	defer func() { _ = running.Close() }()
 	if reason := install.confirmAccount(ctx, running, m.args.Monitor); reason != "" {
 		result.Status = reason
+		if reason == "unsupported" {
+			result.Detail = maintenanceLaunchConfig
+		}
 		return result
 	}
 	available := claudeReleaseChannel(ctx, install.channel)
@@ -187,7 +206,7 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 		return result
 	}
 	if compareHarnessVersions(installedVersion, available) > 0 {
-		result.Status = "unsupported"
+		result.Status, result.Detail = "unsupported", maintenanceManaged
 		return result
 	}
 	wantedHashes := claudeReleaseHashes(ctx, available)
@@ -197,6 +216,9 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 	if installedVersion != available {
 		result.Status = m.installClaude(ctx, current, install, running, bin, installedInfo, installedVersion, available, wantedHashes)
 		if result.Status != "installed" {
+			if result.Status == "unsupported" {
+				result.Detail = maintenanceInstallerLayout
+			}
 			return result
 		}
 	} else if !matchMaintenanceBinary(ctx, bin, wantedHashes) {
@@ -242,8 +264,8 @@ func (m *usageMaintenanceRun) installClaude(ctx context.Context, current monitor
 		if reason != "" || checked.process != current.process || !checked.pane.Same(current.pane) {
 			return false
 		}
-		fresh, ok := readClaudeMaintenance(ctx, checked)
-		if !ok || fresh.policy != install.policy || !os.SameFile(fresh.binary, install.binary) {
+		fresh, detail := readClaudeMaintenance(ctx, checked)
+		if detail != "" || fresh.policy != install.policy || !os.SameFile(fresh.binary, install.binary) {
 			return false
 		}
 		file, now, v, ok := fresh.installedBinary()
@@ -256,7 +278,7 @@ func (m *usageMaintenanceRun) installClaude(ctx context.Context, current monitor
 		return "busy"
 	}
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "installing", OldBinding: m.args.Monitor.Binding,
-		Running: install.running, Available: desired, Install: ops.UsageID("maintenance-install", install.bin), StartedAt: time.Now().UnixNano()}
+		Running: install.running, Available: desired, Install: install.installID(), StartedAt: time.Now().UnixNano()}
 	if !m.save(ctx, next) {
 		return "unavailable"
 	}
@@ -305,8 +327,8 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if reason != "" || current.process != original.process || !current.pane.Same(original.pane) || m.check(ctx) != "" {
 		return result
 	}
-	fresh, ok := readClaudeMaintenance(ctx, current)
-	if !ok || fresh.policy != install.policy || !os.SameFile(fresh.binary, install.binary) {
+	fresh, detail := readClaudeMaintenance(ctx, current)
+	if detail != "" || fresh.policy != install.policy || !os.SameFile(fresh.binary, install.binary) {
 		return result
 	}
 	installed, installedInfo, installedVersion, ok := fresh.installedBinary()
@@ -336,7 +358,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		return result
 	}
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
-		Running: result.RunningVersion, Available: result.AvailableVersion, Install: ops.UsageID("maintenance-install", fresh.bin),
+		Running: result.RunningVersion, Available: result.AvailableVersion, Install: fresh.installID(),
 		Pane: maintenancePane(current), Conversation: evidence.NativeID, Policy: fresh.policy, PermissionMode: mode, StartedAt: time.Now().UnixNano()}
 	if !m.save(ctx, next) {
 		return result
@@ -348,8 +370,8 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if reason != "" || checked.process != current.process || !checked.pane.Same(current.pane) || m.executor.monitorIdle(ctx, checked) != "" {
 		return m.claudeRestartRefused(ctx, result)
 	}
-	checkedInstall, ok := readClaudeMaintenance(ctx, checked)
-	if !ok || checkedInstall.policy != fresh.policy || !os.SameFile(checkedInstall.binary, fresh.binary) {
+	checkedInstall, detail := readClaudeMaintenance(ctx, checked)
+	if detail != "" || checkedInstall.policy != fresh.policy || !os.SameFile(checkedInstall.binary, fresh.binary) {
 		return m.claudeRestartRefused(ctx, result)
 	}
 	launcher, launcherInfo, launcherVersion, ok := checkedInstall.installedBinary()
@@ -462,8 +484,8 @@ func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes [
 	if status != "" || maintenancePane(current) != r.Pane || current.session.Attached {
 		return ""
 	}
-	install, ok := readClaudeMaintenance(ctx, current)
-	if !ok || install.running != r.Available || install.policy != r.Policy || ops.UsageID("maintenance-install", install.bin) != r.Install ||
+	install, detail := readClaudeMaintenance(ctx, current)
+	if detail != "" || install.running != r.Available || install.policy != r.Policy || install.installID() != r.Install ||
 		install.launch.resume == "" || ops.UsageID("claude-state-session", m.grant, install.launch.resume) != r.Conversation {
 		return ""
 	}
@@ -488,8 +510,8 @@ func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes [
 	if status != "" || checked.process != current.process || !checked.pane.Same(current.pane) || maintenancePane(checked) != r.Pane {
 		return ""
 	}
-	verified, ok := readClaudeMaintenance(ctx, checked)
-	if !ok || verified.policy != install.policy || verified.launch.resume != install.launch.resume ||
+	verified, detail := readClaudeMaintenance(ctx, checked)
+	if detail != "" || verified.policy != install.policy || verified.launch.resume != install.launch.resume ||
 		verified.running != install.running || !os.SameFile(verified.binary, install.binary) {
 		return ""
 	}

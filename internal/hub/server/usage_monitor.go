@@ -46,24 +46,28 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 		if owner == "" || c.Principal.Kind != authz.KindBrowserSession || c.Principal.ActorID != "" {
 			return ops.UsageMonitorSetResult{}, api.NewError(proto.CodeForbidden, "use your own signed-in Hub session to manage monitors")
 		}
-		if a.PrivatePrompt {
+		savedChoice := a.SavedAction != ""
+		legacyResume := a.Enabled && a.AutoUpdate == nil && a.Revision != "" && !savedChoice
+		if a.PrivatePrompt || legacyResume || savedChoice {
 			on, ok := s.online(a.WorkerID)
-			if !ok || on.Pending || on.OwnerID != owner || on.WorkerID != a.WorkerID ||
-				!on.HasFeature(proto.FeatureUsagePrivateMonitorV1) || !on.HasFeature(proto.FeatureUsageMonitorV1) ||
-				!on.Announces(ops.OpWorkerUsage) || !on.Announces(ops.OpSendText) {
+			monitorReady := ok && !on.Pending && on.OwnerID == owner && on.WorkerID == a.WorkerID &&
+				on.HasFeature(proto.FeatureUsageMonitorV1) && on.Announces(ops.OpWorkerUsage)
+			if a.PrivatePrompt && (!monitorReady || !on.HasFeature(proto.FeatureUsagePrivateMonitorV1) || !on.Announces(ops.OpSendText)) {
 				return ops.UsageMonitorSetResult{}, api.NewError(proto.CodeConflict, "refresh the page to verify private monitoring on this Worker")
+			}
+			if !monitorReady {
+				return ops.UsageMonitorSetResult{}, api.NewError(proto.CodeConflict, "the current session cannot be verified on this Worker")
+			}
+			if savedChoice && a.AutoUpdate != nil &&
+				(!on.HasFeature(proto.FeatureUsageMaintenanceV1) || !on.Announces(ops.OpUsageMaintenance)) {
+				return ops.UsageMonitorSetResult{}, api.NewError(proto.CodeConflict, "this Worker does not support automatic harness updates")
 			}
 		}
 		action := "usage_monitor.disable"
 		if a.Enabled {
 			action = "usage_monitor.enable"
 		}
-		if a.Enabled && a.AutoUpdate == nil && a.Revision != "" {
-			on, ok := s.online(a.WorkerID)
-			if !ok || on.Pending || on.OwnerID != owner || on.WorkerID != a.WorkerID ||
-				!on.HasFeature(proto.FeatureUsageMonitorV1) || !on.Announces(ops.OpWorkerUsage) {
-				return ops.UsageMonitorSetResult{}, api.NewError(proto.CodeConflict, "the current session cannot be verified on this Worker")
-			}
+		if legacyResume || a.SavedAction == "resume" {
 			action = "usage_monitor.resume"
 		}
 		if a.AutoUpdate != nil {
@@ -72,9 +76,20 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 				action = "usage_monitor.updates_on"
 			}
 		}
-		err := st.SetUsageMonitor(ctx, owner, a, time.Now(), func(tx store.Execer) error {
+		if a.SavedAction == "resume_and_update" {
+			action = "usage_monitor.resume_and_update"
+		}
+		record := func(tx store.Execer) error {
 			return alog.RecordTx(ctx, tx, audit.Event{Actor: owner, Action: action, Target: a.WorkerID, Outcome: "success"})
-		})
+		}
+		var err error
+		now := time.Now()
+		if savedChoice {
+			resume := a.SavedAction == "resume" || a.SavedAction == "resume_and_update"
+			err = st.SetSavedUsageMonitor(ctx, owner, a, resume, now, record)
+		} else {
+			err = st.SetUsageMonitor(ctx, owner, a, now, record)
+		}
 		switch {
 		case errors.Is(err, store.ErrNotFound):
 			err = api.NewError(proto.CodeNotFound, "this session is unavailable")
@@ -201,7 +216,7 @@ func (s *usageMonitorScheduler) evaluate(ctx context.Context, job *store.Monitor
 	if report.MonitorStatus != "ready" {
 		return report.MonitorStatus
 	}
-	if !on.Announces(ops.OpSendText) || !on.HasFeature(proto.FeatureSendTextAgentOnly) || !on.HasFeature(proto.FeatureSendTextSubmit) {
+	if !on.HasFeature(proto.FeatureUsageMonitorModelV1) || !on.Announces(ops.OpSendText) || !on.HasFeature(proto.FeatureSendTextAgentOnly) || !on.HasFeature(proto.FeatureSendTextSubmit) {
 		return "worker_update"
 	}
 	ok, err = s.db.ReserveUsagePrompt(ctx, *job, now)
@@ -227,33 +242,29 @@ func (s *usageMonitorScheduler) prompt(ctx context.Context, on workers.Online, j
 	// Once the last check succeeds the Worker may have received bytes. Only
 	// an explicit failed_not_sent can release the hold after that point.
 	passed := false
-	callCtx := ctx
-	if job.PrivatePrompt {
-		// Once the request has left the Hub, a change to the owner's
-		// selection must also close the live Worker stream. Never release a
-		// hold based solely on cancellation or loss of the acknowledgement.
-		var stop context.CancelFunc
-		callCtx, stop = context.WithCancel(ctx)
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			tick := time.NewTicker(250 * time.Millisecond)
-			defer tick.Stop()
-			for {
-				select {
-				case <-callCtx.Done():
+	// Withdrawal during the model and login checks must stop the
+	// request on both shared and private consoles. An uncertain delivery
+	// remains held even when the stream is cancelled.
+	callCtx, stop := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		tick := time.NewTicker(250 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			select {
+			case <-callCtx.Done():
+				return
+			case now := <-tick.C:
+				ok, err := s.db.MonitorPromptCurrent(callCtx, job, now)
+				if !ok || err != nil {
+					stop()
 					return
-				case now := <-tick.C:
-					ok, err := s.db.PrivatePromptCurrent(callCtx, job, now)
-					if !ok || err != nil {
-						stop()
-						return
-					}
 				}
 			}
-		}()
-		defer func() { stop(); <-done }()
-	}
+		}
+	}()
+	defer func() { stop(); <-done }()
 	res, err := s.call(callCtx, on, args, func(ctx context.Context) (bool, error) {
 		ok, err := current(ctx)
 		passed = ok && err == nil
@@ -297,7 +308,7 @@ func usageMonitorDelivery(res any, err error, passed bool) string {
 		return "awaiting"
 	case ops.OutcomeFailedNotSent:
 		switch w.Reason {
-		case "monitor_busy", "monitor_changed", "monitor_signed_out", "monitor_not_shared",
+		case "monitor_native", "monitor_model_unavailable", "monitor_busy", "monitor_changed", "monitor_signed_out", "monitor_not_shared",
 			"monitor_no_exporter", "monitor_needs_turn", "monitor_editor_unavailable", "monitor_terminal_upgrade", "monitor_unavailable", "monitor_unsupported":
 			return w.Reason[len("monitor_"):]
 		}

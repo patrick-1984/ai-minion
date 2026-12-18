@@ -31,6 +31,9 @@ func (a UsageMaintenanceArgs) Validate() error {
 // The only possible identity handoff is an attested, completed resume.
 // Never send diagnostics, executable paths, native thread IDs or arguments.
 type UsageMaintenanceResult struct {
+	// Detail explains an unsupported layout with a closed category.
+	// Never return the launch arguments, host paths or command output.
+	Detail           string `json:"detail,omitempty"`
 	Status           string `json:"status"`
 	RunningVersion   string `json:"running_version,omitempty"`
 	AvailableVersion string `json:"available_version,omitempty"`
@@ -40,6 +43,9 @@ type UsageMaintenanceResult struct {
 var harnessVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$`)
 
 func (r UsageMaintenanceResult) Validate() error {
+	if r.Detail != "" && (r.Status != "unsupported" || r.Detail != "managed" && r.Detail != "protected" && r.Detail != "launch_config" && r.Detail != "installer_layout") {
+		return invalid("detail", "unknown or misplaced maintenance detail")
+	}
 	if r.RunningVersion != "" && !harnessVersion.MatchString(r.RunningVersion) ||
 		r.AvailableVersion != "" && !harnessVersion.MatchString(r.AvailableVersion) {
 		return invalid("version", "invalid stable version")

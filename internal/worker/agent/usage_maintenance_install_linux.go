@@ -21,6 +21,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/version"
@@ -119,6 +120,7 @@ func claudeReleaseHashes(ctx context.Context, release string) []string {
 
 type claudeMaintenanceProcess struct {
 	home, profile, cwd, channel, policy string
+	dataHome                            string
 	explicitProfile                     bool
 	bin, versions, running              string
 	binary                              os.FileInfo
@@ -150,53 +152,84 @@ func maintenancePolicyRestricted(raw []byte) bool {
 // Read ownership, runtime policy and native layout from the same foreground
 // process. A waiting shell is supported only when tmux itself can still
 // distinguish its foreground Claude job from the shell in the key queue.
-func readClaudeMaintenance(ctx context.Context, current monitorSession) (claudeMaintenanceProcess, bool) {
+func readClaudeMaintenance(ctx context.Context, current monitorSession) (claudeMaintenanceProcess, string) {
 	p := current.process
-	if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() || !claudeMaintenanceForeground(ctx, current) ||
-		agentdetect.ProcessBirth(p.pid) != p.birth {
-		return claudeMaintenanceProcess{}, false
+	if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() {
+		return claudeMaintenanceProcess{}, maintenanceProtected
+	}
+	if !claudeMaintenanceForeground(ctx, current) || agentdetect.ProcessBirth(p.pid) != p.birth {
+		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
 	}
 	dir := openOwnedProc(p.pid)
 	if dir == nil {
-		return claudeMaintenanceProcess{}, false
+		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
 	}
 	defer func() { _ = dir.Close() }()
 	raw, ok := readProcFile(dir, "environ", processEnvLimit)
 	src, sourceOK := procClaudeSrc(dir)
 	launch, argsOK := parseClaudeMaintenanceArgs(procCommandArgs(dir))
-	if !ok || !sourceOK || src.Cwd == "" || src.Settings != "" || !argsOK ||
-		!usageProcHasWorkerUID(dir) || protectedHarnessProcess(dir, raw) {
-		return claudeMaintenanceProcess{}, false
+	if !ok || !sourceOK || src.Cwd == "" || src.Settings != "" || !argsOK {
+		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
+	}
+	if !usageProcHasWorkerUID(dir) || protectedHarnessProcess(dir, raw) {
+		return claudeMaintenanceProcess{}, maintenanceProtected
+	}
+	if maintenancePolicyRestricted(raw) {
+		return claudeMaintenanceProcess{}, maintenanceManaged
 	}
 	home := procEnvValue(raw, "HOME")
-	// Native installation resolution is only supported for the ordinary XDG
-	// paths. Custom data homes may point at a different installation.
-	if !ownedMaintenanceDir(home) || !ownedMaintenanceDir(p.profile) || maintenancePolicyRestricted(raw) ||
-		hasMonitorEnv(raw, "XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_BIN_HOME", "LD_PRELOAD", "LD_LIBRARY_PATH") {
-		return claudeMaintenanceProcess{}, false
+	if home != p.processHome || p.home != "" && home != p.home ||
+		!ownedMaintenanceDir(home) || !ownedMaintenanceDir(p.profile) ||
+		hasMonitorEnv(raw, "XDG_CONFIG_HOME", "XDG_BIN_HOME", "LD_PRELOAD", "LD_LIBRARY_PATH") {
+		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
 	}
-	if p.home != "" && home != p.home {
-		return claudeMaintenanceProcess{}, false
+	dataHome, ok := claudeMaintenanceDataHome(raw, home, p.profile)
+	if !ok {
+		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
 	}
-	m := claudeMaintenanceProcess{home: home, profile: p.profile, cwd: src.Cwd, channel: "latest", explicitProfile: p.home == "", launch: launch}
+	m := claudeMaintenanceProcess{home: home, profile: p.profile, cwd: src.Cwd, channel: "latest",
+		dataHome: dataHome, explicitProfile: p.home == "", launch: launch}
 	m.bin = filepath.Join(home, ".local", "bin", "claude")
-	m.versions = filepath.Join(home, ".local", "share", "claude", "versions")
+	if dataHome == "" {
+		dataHome = filepath.Join(home, ".local", "share")
+	}
+	m.versions = filepath.Join(dataHome, "claude", "versions")
 	if !ownedMaintenanceDir(filepath.Dir(m.bin)) || !ownedMaintenanceDir(m.versions) {
-		return claudeMaintenanceProcess{}, false
+		return claudeMaintenanceProcess{}, maintenanceInstallerLayout
 	}
 	if !m.readPolicy(raw) {
-		return claudeMaintenanceProcess{}, false
+		return claudeMaintenanceProcess{}, maintenanceManaged
 	}
 	file, info, release, ok := m.runningBinary(dir)
 	if !ok {
-		return claudeMaintenanceProcess{}, false
+		return claudeMaintenanceProcess{}, maintenanceInstallerLayout
 	}
 	_ = file.Close()
 	m.binary, m.running = info, release
 	if agentdetect.ProcessBirth(p.pid) != p.birth || !claudeMaintenanceForeground(ctx, current) {
-		return claudeMaintenanceProcess{}, false
+		return claudeMaintenanceProcess{}, maintenanceLaunchConfig
 	}
-	return m, true
+	return m, ""
+}
+
+// Keep only a single explicit data directory contained by the attested home
+// or profile. An empty XDG override can have different installer semantics
+// from an absent variable.
+func claudeMaintenanceDataHome(raw []byte, home, profile string) (string, bool) {
+	var dataHome string
+	for entry := range bytes.SplitSeq(raw, []byte{0}) {
+		value, found := bytes.CutPrefix(entry, []byte("XDG_DATA_HOME="))
+		if !found {
+			continue
+		}
+		path := string(value)
+		if dataHome != "" || strings.IndexFunc(path, unicode.IsControl) >= 0 ||
+			!ownedMaintenanceDir(path) || !pathBelow(path, home) && !pathBelow(path, profile) {
+			return "", false
+		}
+		dataHome = path
+	}
+	return dataHome, true
 }
 
 func claudeMaintenanceForeground(ctx context.Context, current monitorSession) bool {
@@ -411,6 +444,9 @@ func ownedNativeBinary(info os.FileInfo) bool {
 }
 
 func (m claudeMaintenanceProcess) installedBinary() (*os.File, os.FileInfo, string, bool) {
+	if !ownedMaintenanceDir(filepath.Dir(m.bin)) {
+		return nil, nil, "", false
+	}
 	launcher, err := os.Lstat(m.bin)
 	if err != nil || launcher.Mode()&os.ModeSymlink == 0 {
 		return nil, nil, "", false
@@ -420,7 +456,7 @@ func (m claudeMaintenanceProcess) installedBinary() (*os.File, os.FileInfo, stri
 		return nil, nil, "", false
 	}
 	target, err := os.Readlink(m.bin)
-	if err != nil {
+	if err != nil || filepath.Clean(target) != target {
 		return nil, nil, "", false
 	}
 	if !filepath.IsAbs(target) {
@@ -478,6 +514,13 @@ func (m claudeMaintenanceProcess) lock() (func(), bool) {
 	return lockMaintenanceDirectory(filepath.Dir(m.versions))
 }
 
+func (m claudeMaintenanceProcess) installID() string {
+	if m.dataHome == "" {
+		return ops.UsageID("maintenance-install", m.bin)
+	}
+	return ops.UsageID("maintenance-install", m.bin, m.versions)
+}
+
 func lockMaintenanceDirectory(path string) (func(), bool) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -503,6 +546,9 @@ func (m *claudeMaintenanceProcess) readPolicy(raw []byte) bool {
 		paths = append(paths, filepath.Join(project, ".claude", "settings.json"), filepath.Join(project, ".claude", "settings.local.json"))
 	}
 	policy := []string{m.home, m.profile, m.cwd, procEnvValue(raw, "CLAUDE_CONFIG_DIR")}
+	if m.dataHome != "" {
+		policy = append(policy, "XDG_DATA_HOME="+m.dataHome)
+	}
 	for entry := range bytes.SplitSeq(raw, []byte{0}) {
 		k, _, _ := bytes.Cut(entry, []byte{'='})
 		if bytes.HasPrefix(k, []byte("CLAUDE_")) || bytes.HasPrefix(k, []byte("ANTHROPIC_")) || bytes.HasPrefix(k, []byte("DISABLE_")) ||
@@ -577,6 +623,9 @@ func (m claudeMaintenanceProcess) command(ctx context.Context, f *os.File, dir s
 	// No Worker's ambient provider credentials, dynamic-loader override or
 	// shell init can change the identity or installer being checked.
 	cmd.Env = []string{"HOME=" + m.home, "PATH=/usr/bin:/bin", "LANG=C.UTF-8", "TERM=dumb"}
+	if m.dataHome != "" {
+		cmd.Env = append(cmd.Env, "XDG_DATA_HOME="+m.dataHome)
+	}
 	if m.explicitProfile {
 		cmd.Env = append(cmd.Env, "CLAUDE_CONFIG_DIR="+m.profile)
 	}

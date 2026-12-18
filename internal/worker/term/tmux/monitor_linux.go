@@ -58,7 +58,7 @@ func trimMonitorPadding(s *ops.Screen) {
 	}
 }
 
-// monitorPredicate protects both effects at the tmux server. An attached
+// monitorPredicate checks the composer at the tmux server. An attached
 // client, linked window, alternate pane or terminal mode defeats eligibility.
 func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row string) string {
 	// The modern single-row editor has its own inverse-space caret. Its
@@ -86,49 +86,19 @@ func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row stri
 	return "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
 }
 
-// PasteUsageMonitor stages just the fixed monitor text. Submit is a separate
-// step because the Worker must see precisely that text in the composer first.
-func (h *Host) PasteUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string) error {
-	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) {
-		return term.ErrPaneChanged
-	}
-	_, err := h.pasteWithPredicate(ctx, pane, ops.UsageMonitorPrompt, pane, false, monitorPredicate(pane, sid, cursor, row))
-	return err
-}
-
-// SubmitUsageMonitor checks the same terminal restrictions in the command
-// queue that sends Enter. The caller has reviewed the exact staged composer.
-func (h *Host) SubmitUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string) error {
-	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) || checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
-		return term.ErrPaneChanged
+// ConfirmUsageMonitorIdle checks the same terminal restrictions as the
+// maintenance handoff. It performs no terminal input.
+func (h *Host) ConfirmUsageMonitorIdle(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string) bool {
+	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) ||
+		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
+		return false
 	}
 	tgt, err := h.paneTarget(pane)
 	if err != nil {
-		return err
+		return false
 	}
-	quoted, err := quoteCommandArg(tgt)
-	if err != nil {
-		return err
-	}
-	okToken, err := newToken("ok")
-	if err != nil {
-		return err
-	}
-	refusedToken, err := newToken("refused")
-	if err != nil {
-		return err
-	}
-	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, monitorPredicate(pane, sid, cursor, row),
-		"send-keys -t "+quoted+" Enter ; display-message -p "+okToken, "display-message -p "+refusedToken)
-	if lines := strings.Fields(string(out)); len(lines) > 0 {
-		switch lines[len(lines)-1] {
-		case okToken:
-			return nil
-		case refusedToken:
-			return term.ErrPaneChanged
-		}
-	}
-	return errors.New("tmux did not confirm monitor submission")
+	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, monitorPredicate(pane, sid, cursor, row))
+	return err == nil && strings.TrimSpace(string(out)) == "1"
 }
 
 // RestartUsageMonitor accepts only Claude's fixed local command. The check of

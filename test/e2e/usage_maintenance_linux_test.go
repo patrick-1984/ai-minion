@@ -237,7 +237,7 @@ func TestLinuxUsageMaintenanceSchedulerOwnsTheWorkerCall(t *testing.T) {
 	deadline := time.Now().Add(45 * time.Second)
 	for {
 		finished = current()
-		if finished.UpdateStatus == "unsupported" {
+		if finished.UpdateStatus == "launch_config" {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -273,20 +273,20 @@ func TestLinuxUsageMaintenanceSchedulerOwnsTheWorkerCall(t *testing.T) {
 	}
 	select {
 	case wire := <-wireResults:
-		if wire.frameType != proto.TypeOpResult || wire.result.Status != "unsupported" ||
+		if wire.frameType != proto.TypeOpResult || wire.result.Status != "unsupported" || wire.result.Detail != "launch_config" ||
 			wire.workerID != c.wid || wire.target != "" && wire.target != c.wid ||
 			wire.namedTarget.WorkerID != c.wid || wire.namedTarget.SessionName != row.Name || !wire.operates ||
 			wire.origin.Kind != proto.OriginUser || wire.origin.UserID != owner ||
 			wire.origin.ActorID != "" || wire.origin.KeyID != "" || wire.origin.Grant ||
 			wire.origin.SourceWorkerID != "" {
-			t.Fatalf("wire reply type=%q status=%q worker_match=%t target_match=%t session_match=%t operate=%t origin=%q owner_match=%t",
-				wire.frameType, wire.result.Status, wire.workerID == c.wid, wire.namedTarget.WorkerID == c.wid,
+			t.Fatalf("wire reply type=%q status=%q detail=%q worker_match=%t target_match=%t session_match=%t operate=%t origin=%q owner_match=%t",
+				wire.frameType, wire.result.Status, wire.result.Detail, wire.workerID == c.wid, wire.namedTarget.WorkerID == c.wid,
 				wire.namedTarget.SessionName == row.Name, wire.operates, wire.origin.Kind, wire.origin.UserID == owner)
 		}
 	default:
 		t.Fatal("the Hub did not receive a result frame on the authenticated maintenance stream")
 	}
-	t.Log("worker policy map active, owner maintenance request sent, unsupported result received, provider identity persisted")
+	t.Log("worker policy map active, owner maintenance request sent, unsupported launch configuration received, provider identity and private console preserved")
 
 	auto = false
 	modify.Revision = finished.Revision

@@ -16,6 +16,8 @@ type usageMonitorKey struct {
 }
 
 type usageMonitorView struct {
+	LowCost            bool
+	ResumeUpdateTarget string
 	ops.UsageMonitor
 	WorkerName       string
 	NativeLabel      string
@@ -33,10 +35,13 @@ type usageMonitorView struct {
 }
 
 type usageMonitors struct {
-	sessions          map[usageMonitorKey]usageMonitorView
-	SavedMonitors     []usageMonitorView
-	CandidateMonitors []usageMonitorView
-	MonitorAlerts     []usageMonitorView
+	ActiveCount, PausedCount, BlockedCount int
+	ResumeTargets, UpdateTargets           []string
+	ResumedByUpdate                        int
+	sessions                               map[usageMonitorKey]usageMonitorView
+	SavedMonitors                          []usageMonitorView
+	CandidateMonitors                      []usageMonitorView
+	MonitorAlerts                          []usageMonitorView
 }
 
 // The owner sees all saved monitors alongside one page of potential sessions.
@@ -151,6 +156,7 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 		}
 		view.UpdateHint = monitorUpdateHint(view, current, worker)
 		view.CanMaintain = view.UpdateHint == ""
+		monitors.noteSelection(&view, current, worker)
 		monitors.sessions[key] = view
 		monitors.SavedMonitors = append(monitors.SavedMonitors, view)
 		if monitor.LoginRequired && !view.Retired() {
@@ -171,6 +177,7 @@ func freshMonitorRow(row ops.UsageSessionRow, asOf int64) bool {
 
 func canOfferPrivatePrompt(row ops.UsageSessionRow, worker ops.WorkerInfo, asOf int64) bool {
 	return worker.Online && !worker.Pending && proto.HasFeature(worker.Features, proto.FeatureUsagePrivateMonitorV1) &&
+		proto.HasFeature(worker.Features, proto.FeatureUsageMonitorModelV1) &&
 		proto.HasFeature(worker.Features, proto.FeatureUsageMonitorV1) && slices.Contains(worker.Ops, ops.OpWorkerUsage) && slices.Contains(worker.Ops, ops.OpSendText) &&
 		row.Harness == "claude" && row.Provider == "Anthropic" && row.AuthMode == "subscription" && row.NativeLabel != "" &&
 		row.MonitorBinding != "" && row.AccountID != "" && !row.CustomEndpoint && row.Endpoint == "" && freshMonitorRow(row, asOf)
@@ -271,7 +278,10 @@ func usageMonitorMode(row ops.UsageSessionRow, worker ops.WorkerInfo) string {
 	case row.AccountID == "" || row.MonitorBinding == "":
 		return "Passive tracking for this selection. Select it again after the session reports a verified subscription to enable refresh and sign-in checks."
 	default:
-		return "May send a short refresh prompt to this Claude Code session when it is eligible."
+		if !proto.HasFeature(worker.Features, proto.FeatureUsageMonitorModelV1) {
+			return "Native checks only. Update the Linux Worker for isolated Haiku checks."
+		}
+		return "Native quota checks first. A permitted fallback uses a separate Haiku turn and leaves this conversation unchanged."
 	}
 }
 
@@ -297,14 +307,24 @@ func (m usageMonitorView) StatusLabel() string {
 	if m.LoginRequired && !m.Retired() {
 		return "Sign in again"
 	}
+	if m.Selected() && m.ProcessHint == "Worker offline" {
+		return "Worker is offline"
+	}
 	switch m.Status {
 	case "pending", "":
 		return "Waiting for a check"
 	case "checking":
-		return "Checking eligibility"
+		return "Checking this account"
+	case "handoff_pending":
+		return "Waiting for the restarted session"
+	case "model_unavailable":
+		return "Haiku check skipped"
 	case "ready":
 		return "Subscription is signed in"
 	case "native":
+		if m.Harness == "claude" {
+			return "Quota found without a prompt"
+		}
 		return "Native quota check available"
 	case "fresh":
 		return "Recent quota reading"
@@ -338,9 +358,9 @@ func (m usageMonitorView) StatusLabel() string {
 	case "changed", "reselect":
 		return "Monitoring stopped"
 	case "worker_update":
-		return "Passive tracking. Update the Worker and select the session again for guarded refresh and sign-in checks."
+		return "Update the Linux Worker for automatic checks"
 	case "no_reading":
-		return "Waiting for a first quota reading. Complete one normal turn in this session."
+		return "Waiting for the first quota reading"
 	case "failed":
 		return "Last check failed"
 	case "signed_out":
@@ -349,19 +369,19 @@ func (m usageMonitorView) StatusLabel() string {
 		return "Session is busy"
 	case "not_shared":
 		if m.PrivatePrompt {
-			return "Input paused by Worker policy"
+			return "Refresh paused by Worker policy"
 		}
-		return "Quota monitoring"
+		return "Reading provider limits"
 	case "unavailable":
 		return "Refresh check unavailable"
 	case "no_exporter":
 		return "Claude Code usage exporter is unavailable"
 	case "needs_turn":
-		return "Waiting for a recent completed turn with a working status line and activity hooks."
+		return "Waiting for recent activity evidence"
 	case "terminal_upgrade":
-		return "Sign-in checks only. Automatic prompts require tmux 3.1 or later."
+		return "Update tmux for automatic checks"
 	case "editor_unavailable":
-		return "The Worker cannot verify an empty Claude Code prompt. No input sent."
+		return "Waiting for an empty prompt"
 	case "unsupported":
 		return "Passive tracking for this access type. Automatic quota refresh and sign-in alerts are unavailable."
 	default:
@@ -392,7 +412,7 @@ func (m usageMonitorView) StatusHint() string {
 		if m.PrivatePrompt {
 			return "Check local policy"
 		}
-		return "Refresh prompts off"
+		return "No prompt needed for native reads"
 	case "unavailable":
 		return "Will retry"
 	}
@@ -407,6 +427,15 @@ func (m usageMonitorView) StatusHelp() string {
 		return ""
 	}
 	switch m.Status {
+	case "handoff_pending":
+		return "The Worker verified a restart. Checks wait for its next inventory to confirm the same account and process. No new prompt or update can run while waiting."
+	case "model_unavailable":
+		return "No model turn was sent. The Worker needs a supported native Claude Code installation and proof of the current account, Haiku model and settings. Managed accounts can still use native quota checks."
+	case "native":
+		if m.Harness == "claude" {
+			return "The native reader found a current allowance. The ordinary account collector records the measurement on its schedule."
+		}
+		return "Codex reads account limits without sending a prompt. Your interactive model does not change."
 	case "paused":
 		if m.Retired() {
 			return "Remove this saved monitor and choose the intended session again. A restored backup cannot authorize automatic updates."
@@ -429,7 +458,7 @@ func (m usageMonitorView) StatusHelp() string {
 		if m.PrivatePrompt {
 			return "Private refresh is enabled. Check the Worker connection, pause and preview-only settings. Console sharing can stay off."
 		}
-		return "Native quota checks run separately when available. This selection does not allow refresh prompts in the private console. You can still enable supported harness updates."
+		return "Native quota checks run separately when available. This monitor has no permission to use a private Haiku turn. Updates are independent."
 	case "unavailable":
 		return "The Hub will retry when it can verify the current session."
 	}
@@ -463,10 +492,18 @@ func (m usageMonitorView) MaintenanceLabel() string {
 		return "Worker is offline"
 	case "worker_update":
 		return "Update the Worker to enable maintenance"
+	case "protected":
+		return "Host-managed session"
+	case "managed":
+		return "Updates controlled by policy"
+	case "launch_config":
+		return "Custom launch settings"
+	case "installer_layout":
+		return "Installation not verified"
 	case "unsupported":
-		return "Check the installation and launch policy"
+		return "Update blocked · see Details"
 	case "not_shared":
-		return "Check Worker version and policy"
+		return "Maintenance blocked by Worker policy"
 	case "signed_out":
 		return "Sign in to this subscription to resume maintenance"
 	case "changed":
@@ -553,7 +590,10 @@ func (m usageMonitorView) ShortMode() string {
 	case m.Harness == "codex":
 		return "Native quota check"
 	case m.Harness == "claude" && m.Provider == "Anthropic" && m.Binding != "":
-		return "May send a short refresh prompt"
+		if !m.OfferPrivate {
+			return "Native checks first"
+		}
+		return "Native first · Haiku fallback"
 	default:
 		return "Passive tracking"
 	}

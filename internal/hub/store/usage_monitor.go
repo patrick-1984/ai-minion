@@ -13,9 +13,12 @@ import (
 var ErrMonitorConflict = errors.New("the subscription monitor or its session changed")
 
 const (
-	usageMonitorInterval = 5 * time.Minute
-	usageMonitorLease    = time.Minute
-	usageMonitorCooldown = ops.UsageMeterMaxAge
+	usageMonitorInterval  = 5 * time.Minute
+	usageMonitorLease     = time.Minute
+	usageMonitorCooldown  = ops.UsageMeterMaxAge
+	usageHandoffGrace     = usageMonitorInterval
+	usageHandoffRetry     = time.Minute
+	monitorHandoffPending = "handoff_pending"
 )
 
 type MonitorJob struct {
@@ -33,7 +36,7 @@ const monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,
 	 AND json_extract(t.body,'$.stopped_at') IS NULL THEN 'unavailable'
 	 ELSE 'ended' END FROM usage_sessions t WHERE t.id=m.session_id AND t.worker_id=m.worker_id),'ended'),
 	m.login_required,m.last_check,m.last_evidence,m.last_prompt,m.next_check,m.owner_id,m.attempt_id,
-	m.private_prompt,m.auto_update,m.update_status,m.running_version,m.available_version,m.last_update_check,
+	m.private_prompt,m.auto_update,m.update_status,m.running_version,m.available_version,m.last_update_check,m.next_update,
 	coalesce((SELECT json_extract(a.body,'$.native_label') FROM usage_accounts a
 		WHERE a.worker_id=m.worker_id AND a.account_id=m.account_id
 		AND json_extract(a.body,'$.provider')=m.provider AND json_extract(a.body,'$.auth_mode')='subscription'),'')`
@@ -46,7 +49,7 @@ func scanMonitor(row interface{ Scan(...any) error }) (MonitorJob, error) {
 	err := row.Scan(&m.WorkerID, &m.SessionID, &m.Name, &m.AccountID, &m.Provider, &m.Harness,
 		&m.AuthMode, &m.Binding, &m.Revision, &m.Status, &m.LoginRequired, &m.LastCheck,
 		&m.LastEvidence, &m.LastPrompt, &m.NextCheck, &m.OwnerID, &m.AttemptID,
-		&m.PrivatePrompt, &m.AutoUpdate, &m.UpdateStatus, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NativeLabel)
+		&m.PrivatePrompt, &m.AutoUpdate, &m.UpdateStatus, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NextUpdate, &m.NativeLabel)
 	return m, err
 }
 
@@ -55,6 +58,9 @@ func scanMonitor(row interface{ Scan(...any) error }) (MonitorJob, error) {
 func (s *Store) SetUsageMonitor(ctx context.Context, owner string, args ops.UsageMonitorSetArgs, now time.Time, audit ...func(Execer) error) error {
 	if err := args.Validate(); err != nil {
 		return err
+	}
+	if args.SavedAction != "" {
+		return ErrMonitorConflict
 	}
 	return s.Tx(ctx, func(tx *sql.Tx) error {
 		var allowed bool
@@ -301,11 +307,17 @@ func (s *Store) UsageMonitors(ctx context.Context, owner, workerID string) ([]op
 // on the same attested pane still permits a positive sign-out check, but can
 // never authorize a prompt or silently fill in a formerly blank designation.
 func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Time) (ops.UsageSession, string, error) {
-	var eligible bool
-	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_monitors m JOIN workers w ON w.id=m.worker_id
-		WHERE m.session_id=? AND w.owner_id=m.owner_id AND w.approval='approved' AND `+monitorOwnerEligible+`)`,
-		job.SessionID).Scan(&eligible)
-	if err != nil || !eligible {
+	var previousBinding string
+	var handoffUntil int64
+	err := tx.QueryRowContext(ctx, `SELECT m.handoff_previous_binding,m.handoff_until
+		FROM usage_monitors m JOIN workers w ON w.id=m.worker_id
+		WHERE m.session_id=? AND m.worker_id=? AND m.owner_id=? AND m.revision=?
+		AND w.owner_id=m.owner_id AND w.approval='approved' AND `+monitorOwnerEligible,
+		job.SessionID, job.WorkerID, job.OwnerID, job.Revision).Scan(&previousBinding, &handoffUntil)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ops.UsageSession{}, "forbidden", nil
+	}
+	if err != nil {
 		return ops.UsageSession{}, "forbidden", err
 	}
 	row, ended, err := usageMonitorSession(ctx, tx, job.WorkerID, job.SessionID)
@@ -313,6 +325,27 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time
 		return row, "ended", nil
 	}
 	if err != nil {
+		return row, "", err
+	}
+	if previousBinding != "" {
+		if row.StoppedAt != nil || ended.Valid && row.StartedAt == nil {
+			return row, "ended", nil
+		}
+		if now.UnixMilli() >= handoffUntil || !sameMaintenanceSession(job, row) {
+			return row, "reselect", nil
+		}
+		if row.MonitorBinding == previousBinding || ended.Valid && row.MonitorBinding == job.Binding {
+			return row, monitorHandoffPending, nil
+		}
+		if row.MonitorBinding != job.Binding {
+			return row, "reselect", nil
+		}
+		// Once the exact successor is observed, a later report of the old
+		// binding is an ordinary identity contradiction.
+		err = confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors
+			SET handoff_previous_binding='',handoff_until=0
+			WHERE session_id=? AND revision=? AND handoff_previous_binding=? AND next_check>0`,
+			job.SessionID, job.Revision, previousBinding))
 		return row, "", err
 	}
 	if ended.Valid {
@@ -393,7 +426,7 @@ func setMonitorDisposition(ctx context.Context, tx *sql.Tx, job MonitorJob, stat
 	switch status {
 	case "signed_out":
 		login = 1
-	case "changed", "reselect", "ended", "forbidden":
+	case "changed", "reselect", "ended", "forbidden", monitorHandoffPending:
 	default:
 		if job.AccountVerified && job.AccountID != "" {
 			login = 0
@@ -403,11 +436,15 @@ func setMonitorDisposition(ctx context.Context, tx *sql.Tx, job MonitorJob, stat
 	switch status {
 	case "ended", "reselect", "forbidden", "changed":
 		next = 0
+	case monitorHandoffPending:
+		next = now.Add(usageHandoffRetry).UnixMilli()
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET status=?,
 		login_required=CASE WHEN ?>=0 THEN ? ELSE login_required END,
-		last_evidence=max(last_evidence,?),next_check=?,attempt_id='',attempt_until=0
-		WHERE session_id=? AND revision=?`, status, login, login, ownEvidence, next, job.SessionID, job.Revision)
+		last_evidence=max(last_evidence,?),
+		next_check=CASE WHEN ?='handoff_pending' THEN min(?,handoff_until) ELSE ? END,
+		attempt_id='',attempt_until=0
+		WHERE session_id=? AND revision=?`, status, login, login, ownEvidence, status, next, next, job.SessionID, job.Revision)
 	return err
 }
 

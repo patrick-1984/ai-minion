@@ -43,55 +43,69 @@ type codexMaintenanceInstall struct {
 
 func (c codexMaintenanceInstall) standalone() bool { return c.standaloneLauncher != "" }
 
-func readCodexMaintenance(current monitorSession, receipt store.UsageMaintenanceReceipt) (codexMaintenanceInstall, bool) {
+func readCodexMaintenance(current monitorSession, receipt store.UsageMaintenanceReceipt) (codexMaintenanceInstall, string) {
 	p := current.process
-	if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() || agentdetect.ProcessBirth(p.pid) != p.birth {
-		return codexMaintenanceInstall{}, false
+	if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() {
+		return codexMaintenanceInstall{}, maintenanceProtected
+	}
+	if agentdetect.ProcessBirth(p.pid) != p.birth {
+		return codexMaintenanceInstall{}, maintenanceLaunchConfig
 	}
 	dir := openOwnedProc(p.pid)
 	if dir == nil {
-		return codexMaintenanceInstall{}, false
+		return codexMaintenanceInstall{}, maintenanceLaunchConfig
 	}
 	defer func() { _ = dir.Close() }()
 	raw, ok := readProcFile(dir, "environ", processEnvLimit)
-	if !ok || protectedHarnessProcess(dir, raw) {
-		return codexMaintenanceInstall{}, false
+	if !ok {
+		return codexMaintenanceInstall{}, maintenanceLaunchConfig
+	}
+	if protectedHarnessProcess(dir, raw) {
+		return codexMaintenanceInstall{}, maintenanceProtected
+	}
+	if maintenancePolicyRestricted(raw) {
+		return codexMaintenanceInstall{}, maintenanceManaged
 	}
 	args := procCommandArgs(dir)
 	if agentdetect.ProcessHarness(args) != "codex" {
-		return codexMaintenanceInstall{}, false
+		return codexMaintenanceInstall{}, maintenanceLaunchConfig
 	}
 	for _, arg := range args[1:] {
 		if arg == "app-server" || arg == "exec" || arg == "mcp-server" || strings.HasPrefix(arg, "--remote") {
-			return codexMaintenanceInstall{}, false
+			return codexMaintenanceInstall{}, maintenanceLaunchConfig
 		}
 	}
 	home := procEnvValue(raw, "HOME")
 	if !ownedMaintenanceDir(home) || !ownedMaintenanceDir(p.profile) ||
-		hasMonitorEnv(raw, "NPM_CONFIG_REGISTRY", "npm_config_registry", "NPM_CONFIG_USERCONFIG", "npm_config_userconfig",
-			"NPM_CONFIG_GLOBALCONFIG", "npm_config_globalconfig", "LD_PRELOAD", "LD_LIBRARY_PATH") {
-		return codexMaintenanceInstall{}, false
+		hasMonitorEnv(raw, "LD_PRELOAD", "LD_LIBRARY_PATH") {
+		return codexMaintenanceInstall{}, maintenanceLaunchConfig
 	}
 	if c, ok := standaloneCodexInstall(p, raw); ok && c.standaloneLaunchMatches(args[0], raw) {
 		c.standalonePolicy, c.standaloneProbeConfig = standaloneOrdinaryPolicy(p.profile, dir, args)
 		if c.standalonePolicy == "" {
-			return codexMaintenanceInstall{}, false
+			return codexMaintenanceInstall{}, maintenanceLaunchConfig
 		}
 		if file, match := c.runningBinary(current, receipt); match {
 			_ = file.Close()
-			return c, true
+			return c, ""
 		}
 	}
+	detail := maintenanceInstallerLayout
 	for _, c := range codexMaintenanceCandidates(home) {
-		if c.supportsNPMConfig(raw) && ownedMaintenanceDir(c.packageDir) && ownedMaintenanceDir(filepath.Join(c.prefix, "bin")) && c.launcherOK() {
-			file, ok := c.runningBinary(current, receipt)
-			if ok {
-				_ = file.Close()
-				return c, true
-			}
+		if !ownedMaintenanceDir(c.packageDir) || !ownedMaintenanceDir(filepath.Join(c.prefix, "bin")) || !c.launcherOK() {
+			continue
 		}
+		file, ok := c.runningBinary(current, receipt)
+		if !ok {
+			continue
+		}
+		_ = file.Close()
+		if c.supportsNPMConfig(raw) {
+			return c, ""
+		}
+		detail = maintenanceManaged
 	}
-	return codexMaintenanceInstall{}, false
+	return codexMaintenanceInstall{}, detail
 }
 
 func codexMaintenanceCandidates(home string) []codexMaintenanceInstall {
@@ -465,20 +479,20 @@ func (c codexMaintenanceInstall) latest(ctx context.Context) string {
 func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenanceResult {
 	if lease, current, status := m.executor.dedicatedMonitorTarget(ctx, m.args.Target.WorkerID, m.args.Monitor); lease != nil {
 		if status != "" {
-			return ops.UsageMaintenanceResult{Status: status}
+			return maintenanceResult(status, maintenanceLaunchConfig)
 		}
 		return m.runDedicatedCodex(ctx, lease, current)
 	}
 	current, status := m.locate(ctx, true)
 	if status != "" {
-		return ops.UsageMaintenanceResult{Status: status}
+		return maintenanceResult(status, maintenanceLaunchConfig)
 	}
-	c, ok := readCodexMaintenance(current, m.receipt)
-	if !ok {
-		return ops.UsageMaintenanceResult{Status: "unsupported"}
+	c, detail := readCodexMaintenance(current, m.receipt)
+	if detail != "" {
+		return maintenanceResult("unsupported", detail)
 	}
 	if c.standalone() && c.standaloneMarker() == "" {
-		return ops.UsageMaintenanceResult{Status: m.standaloneHold(c)}
+		return maintenanceResult(m.standaloneHold(c), maintenanceManaged)
 	}
 	result := ops.UsageMaintenanceResult{Status: "unavailable"}
 	// This directory survives a package exchange, so other Workers using the
@@ -520,22 +534,28 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
 	}
 	if !ok {
-		result.Status = "unsupported"
+		result.Status, result.Detail = "unsupported", maintenanceInstallerLayout
 		return result
 	}
 	if !candidateOK || result.RunningVersion == "" {
 		return result
 	}
 	if c.standaloneProbeConfig && compareHarnessVersions(result.RunningVersion, "0.178.0") < 0 {
-		result.Status = "unsupported"
+		result.Status, result.Detail = "unsupported", maintenanceLaunchConfig
 		return result
 	}
 	if reason := c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor); reason != "" {
 		result.Status = reason
+		if reason == "unsupported" {
+			result.Detail = maintenanceLaunchConfig
+		}
 		return result
 	}
 	if c.standalone() && !m.standaloneTracking(ctx, c, installed, func(ctx context.Context) bool { return m.codexCommitReady(ctx, current, c) }) {
 		result.Status = m.standaloneHold(c)
+		if result.Status == "unsupported" {
+			result.Detail = maintenanceInstallerLayout
+		}
 		return result
 	}
 	executable := codexRunningIdentity(current, runningInfo)
@@ -563,7 +583,7 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 		return result
 	}
 	if compareHarnessVersions(installed, result.AvailableVersion) > 0 || compareHarnessVersions(installed, result.RunningVersion) < 0 {
-		result.Status = "unsupported"
+		result.Status, result.Detail = "unsupported", maintenanceInstallerLayout
 		return result
 	}
 	guard := func(ctx context.Context) bool {
@@ -638,8 +658,8 @@ func (m *usageMaintenanceRun) codexCommitReady(ctx context.Context, original mon
 	if err != nil || found && (state.State != ops.PaneStateStable || state.Reason != "") {
 		return false
 	}
-	fresh, ok := readCodexMaintenance(current, m.receipt)
-	return ok && fresh == installation
+	fresh, detail := readCodexMaintenance(current, m.receipt)
+	return detail == "" && fresh == installation
 }
 
 type codexMaintenancePaneHost interface {
@@ -673,6 +693,9 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 	if err != nil {
 		monitor.summary.Store(nil)
 		result.Status = dedicatedCodexAccountStatus(err)
+		if result.Status == "unsupported" {
+			result.Detail = maintenanceLaunchConfig
+		}
 		return result
 	}
 	if account.ID != m.args.Monitor.AccountID || account.ID != monitor.account.ID || account.Provider != m.args.Monitor.Provider {
@@ -694,6 +717,9 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 	if c.standalone() {
 		if !c.verifyStandaloneExecutable(ctx, binary, installed) || !m.standaloneTracking(ctx, c, installed, guard) {
 			result.Status = m.standaloneHold(c)
+			if result.Status == "unsupported" {
+				result.Detail = maintenanceInstallerLayout
+			}
 			return result
 		}
 	} else if c.version(ctx, binary) != installed {
@@ -708,7 +734,7 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 		return result
 	}
 	if compareHarnessVersions(installed, result.AvailableVersion) > 0 {
-		result.Status = "unsupported"
+		result.Status, result.Detail = "unsupported", maintenanceManaged
 		return result
 	}
 	if installed != result.AvailableVersion {

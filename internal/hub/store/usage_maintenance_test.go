@@ -223,6 +223,151 @@ func TestUsageMaintenanceVerifiedHandoffOrInstalledOnly(t *testing.T) {
 	}
 }
 
+func TestUsageMaintenanceWaitsForVerifiedHandoffInventory(t *testing.T) {
+	for _, scenario := range []string{"confirmed", "third-binding", "changed-account", "expired", "withdraw", "stop", "restore"} {
+		t.Run(scenario, func(t *testing.T) {
+			ctx := t.Context()
+			s := openTest(t)
+			now := time.Now().Truncate(time.Millisecond)
+			f := privatePromptFixture(t, s, now, "")
+			mark := f.args()
+			mark.PrivatePrompt = true
+			if err := s.SetUsageMonitor(ctx, f.owner, mark, now); err != nil {
+				t.Fatal(err)
+			}
+			maintenance := f.args()
+			maintenance.Revision = getMonitor(t, s, f).Revision
+			maintenance.AutoUpdate = new(true)
+			if err := s.SetUsageMonitor(ctx, f.owner, maintenance, now); err != nil {
+				t.Fatal(err)
+			}
+			j := claimMaintenance(t, s, now)
+			if ok, err := s.DispatchMaintenance(ctx, j, now); err != nil || !ok {
+				t.Fatalf("dispatch failed: %t %v", ok, err)
+			}
+			nextBinding := ops.UsageID("verified-successor", scenario)
+			result := ops.UsageMaintenanceResult{Status: "resumed", RunningVersion: "2.1.321",
+				AvailableVersion: "2.1.321", Binding: nextBinding}
+			finished := now.Add(time.Second)
+			if err := s.FinishUsageMaintenance(ctx, j, result, finished); err != nil {
+				t.Fatal(err)
+			}
+			checkProof := func(binding string, until int64) {
+				t.Helper()
+				var gotBinding string
+				var gotUntil int64
+				err := s.db.QueryRowContext(ctx, `SELECT handoff_previous_binding,handoff_until FROM usage_monitors WHERE session_id=?`,
+					j.SessionID).Scan(&gotBinding, &gotUntil)
+				if err != nil || gotBinding != binding || gotUntil != until {
+					t.Fatalf("handoff proof mismatch: previous binding present %t, deadline %d, %v", gotBinding != "", gotUntil, err)
+				}
+			}
+			deadline := finished.Add(usageHandoffGrace)
+			at := finished.Add(time.Minute)
+			pending, err := s.ClaimUsageMonitor(ctx, at)
+			if err != nil || pending.AttemptID != "" || pending.Status != "handoff_pending" {
+				t.Fatalf("old inventory scheduled or lost the verified replacement: %q, attempt %t, %v",
+					pending.Status, pending.AttemptID != "", err)
+			}
+			m := getMonitor(t, s, f)
+			if m.Binding != nextBinding || m.AccountID != j.AccountID || m.Revision == j.Revision ||
+				m.NextCheck <= at.UnixMilli() || !m.AutoUpdate || !m.PrivatePrompt || m.UpdateStatus != "resumed" {
+				t.Fatalf("waiting lost identity, proof or preferences: %+v", m)
+			}
+			if ok, err := s.MaintenanceCurrent(ctx, j, at); err != nil || ok {
+				t.Fatalf("old maintenance lease remained current: %t %v", ok, err)
+			}
+			checkProof(j.Binding, deadline.UnixMilli())
+			// A maintenance nudge must also leave the existing proof intact
+			// when there is still no qualifying successor in inventory.
+			if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET next_update=? WHERE session_id=?`, at.UnixMilli(), j.SessionID); err != nil {
+				t.Fatal(err)
+			}
+			if update, err := s.ClaimUsageMaintenance(ctx, at); err != nil || update.AttemptID != "" {
+				t.Fatalf("maintenance claimed before replacement inventory: %t %v", update.AttemptID != "", err)
+			}
+			if got := getMonitor(t, s, f); got.UpdateStatus != "resumed" || got.Revision != m.Revision {
+				t.Fatalf("maintenance nudge disturbed the handoff: %+v", got)
+			}
+			save := func(at time.Time, binding, account string) {
+				t.Helper()
+				report := f.newer(at)
+				report.Sessions[0].MonitorBinding, report.Sessions[0].AccountID = binding, account
+				if err := s.SaveUsage(ctx, f.workerID, f.owner, report, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			at = time.UnixMilli(m.NextCheck)
+			switch scenario {
+			case "confirmed":
+				save(at, nextBinding, j.AccountID)
+				got := claimMonitor(t, s, at)
+				if got.Binding != nextBinding || got.AccountID != j.AccountID || !got.AutoUpdate || !got.PrivatePrompt {
+					t.Fatalf("new inventory lost verified handoff or preferences: %+v", got)
+				}
+				checkProof("", 0)
+				// Seeing the successor consumes the proof. A later old row
+				// must be treated as a replacement, even within the grace.
+				save(at.Add(time.Second), j.Binding, j.AccountID)
+				if current, err := s.MonitorCurrent(ctx, got, at.Add(time.Second)); err != nil || current {
+					t.Fatalf("later old binding authorized dispatch: %t %v", current, err)
+				}
+			case "third-binding":
+				save(at, ops.UsageID("unrelated-binding"), j.AccountID)
+			case "changed-account":
+				save(at, nextBinding, ops.UsageID("unrelated-account"))
+			case "expired":
+				at = deadline
+			case "withdraw":
+				maintenance.Revision = m.Revision
+				maintenance.AutoUpdate = new(false)
+				if err := s.SetUsageMonitor(ctx, f.owner, maintenance, at); err != nil {
+					t.Fatal(err)
+				}
+				save(at, nextBinding, j.AccountID)
+				got := claimMonitor(t, s, at)
+				if got.AutoUpdate || !got.PrivatePrompt || got.Binding != nextBinding || got.UpdateStatus != "off" {
+					t.Fatalf("withdrawing maintenance changed the independent selection: %+v", got)
+				}
+				checkProof("", 0)
+				return
+			case "stop":
+				stop := f.args()
+				stop.Enabled, stop.Revision = false, m.Revision
+				if err := s.SetUsageMonitor(ctx, f.owner, stop, at); err != nil {
+					t.Fatal(err)
+				}
+				save(at, nextBinding, j.AccountID)
+				if got, err := s.ClaimUsageMonitor(ctx, at); err != nil || got.SessionID != "" {
+					t.Fatalf("late inventory rearmed a stopped monitor: %+v, %v", got, err)
+				}
+				return
+			case "restore":
+				if err := suspendRestoredUsageMonitors(ctx, s.db); err != nil {
+					t.Fatal(err)
+				}
+				save(at, nextBinding, j.AccountID)
+				if restored := getMonitor(t, s, f); restored.Status != "paused" || restored.NextCheck != 0 ||
+					restored.AutoUpdate || restored.PrivatePrompt {
+					t.Fatalf("restore rearmed the handoff: %+v", restored)
+				}
+				checkProof("", 0)
+				return
+			}
+			if scenario != "confirmed" {
+				got, err := s.ClaimUsageMonitor(ctx, at)
+				if err != nil || got.AttemptID != "" || got.Status != "reselect" {
+					t.Fatalf("mismatch or expiry retained authority: %q, attempt %t, %v", got.Status, got.AttemptID != "", err)
+				}
+			}
+			if retired := getMonitor(t, s, f); retired.Status != "reselect" || retired.NextCheck != 0 || retired.AutoUpdate || retired.PrivatePrompt {
+				t.Fatalf("retirement left a grant active: %+v", retired)
+			}
+			checkProof("", 0)
+		})
+	}
+}
+
 func TestUsageMaintenanceBackupNeverRearmsInstallation(t *testing.T) {
 	h := newIDHub(t, IdentityStateNone)
 	now := time.Now()

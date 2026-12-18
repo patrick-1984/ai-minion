@@ -85,7 +85,7 @@ func (e *Executor) Features() []string {
 	if host, ok := e.monitorHost(); ok && e.handles(ops.OpWorkerUsage) && e.handles(ops.OpSendText) {
 		out = append(out, proto.FeatureUsageMonitorV1)
 		if runtime.GOOS == "linux" && host.UsageMonitorInputSupported() {
-			out = append(out, proto.FeatureUsagePrivateMonitorV1)
+			out = append(out, proto.FeatureUsagePrivateMonitorV1, proto.FeatureUsageMonitorModelV1)
 		}
 	}
 	if _, ok := e.host.(usageProfileHost); ok && runtime.GOOS == "linux" && e.handles(ops.OpWorkerUsage) {

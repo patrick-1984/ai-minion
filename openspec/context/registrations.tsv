@@ -265,6 +265,7 @@ feature:session.keep.v1	internal/proto/features.go FeatureSessionKeepV1
 feature:text.verbatim	internal/proto/features.go FeatureTextVerbatim
 feature:usage.claude_quota.v1	internal/proto/features.go FeatureClaudeQuotaV1
 feature:usage.maintenance.v1	internal/proto/features.go FeatureUsageMaintenanceV1
+feature:usage.monitor.model.v1	internal/proto/features.go FeatureUsageMonitorModelV1
 feature:usage.monitor.private.v1	internal/proto/features.go FeatureUsagePrivateMonitorV1
 feature:usage.monitor.v1	internal/proto/features.go FeatureUsageMonitorV1
 feature:usage.restricted.v1	internal/proto/diag.go FeatureUsageRestrictedV1
@@ -457,6 +458,7 @@ migration:hub/0066_usage_monitors	internal/hub/store/migrations/0066_usage_monit
 migration:hub/0067_rdp_pins	internal/hub/store/migrations/0067_rdp_pins.sql
 migration:hub/0068_usage_maintenance	internal/hub/store/migrations/0068_usage_maintenance.sql
 migration:hub/0069_usage_private_prompt	internal/hub/store/migrations/0069_usage_private_prompt.sql
+migration:hub/0070_usage_monitor_handoff	internal/hub/store/migrations/0070_usage_monitor_handoff.sql
 migration:worker/0001_session_counter	internal/worker/store/migrations/0001_session_counter.sql
 migration:worker/0002_share_selection	internal/worker/store/migrations/0002_share_selection.sql
 migration:worker/0003_results_audit	internal/worker/store/migrations/0003_results_audit.sql
