@@ -86,7 +86,7 @@ func (s usageNativeCheckSource) match(a ops.UsageAccount, w ops.UsageWindow, now
 	return check
 }
 
-func readUsageNativeChecks(ctx context.Context, db usageQuerier, bind []any, accounts []ops.UsageAccountRow, asOf int64) (map[string]usageNativeCheckSource, error) {
+func readUsageNativeChecks(ctx context.Context, db usageQuerier, workerScope string, bind []any, accounts []ops.UsageAccountRow, asOf int64) (map[string]usageNativeCheckSource, error) {
 	var ids []string
 	for _, a := range accounts {
 		if a.Provider == "Anthropic" && a.AuthMode == "subscription" && len(a.Windows) > 0 {
@@ -104,7 +104,7 @@ func readUsageNativeChecks(ctx context.Context, db usageQuerier, bind []any, acc
 	// During a new same-reader lease, keep the previous receipt only until
 	// that lease ends. The source and lease triggers remove a receipt on
 	// a handoff or replacement. MatchNative still checks its original age.
-	rows, err := db.QueryContext(ctx, usageVisible+`SELECT n.account_id,n.worker_id,n.windows FROM json_each(?) selected
+	rows, err := db.QueryContext(ctx, workerScope+`SELECT n.account_id,n.worker_id,n.windows FROM json_each(?) selected
 		JOIN usage_collectors c ON c.account_id=selected.value
 		JOIN visible v ON v.id=c.active_worker
 		JOIN usage_native_checks n ON n.account_id=c.account_id AND n.worker_id=v.id

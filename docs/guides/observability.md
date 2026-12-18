@@ -11,6 +11,7 @@ The Hub and every Worker write their log to standard error (and the Worker keeps
 - [Hub: settings page, environment and live changes](#hub-settings-page-environment-and-live-changes)
 - [Worker: flags, environment and the service](#worker-flags-environment-and-the-service)
 - [Worker traffic log](#worker-traffic-log)
+- [Subscription usage metrics](#subscription-usage-metrics)
 - [Worker traffic metrics](#worker-traffic-metrics)
 - [Compliance monitoring](#compliance-monitoring)
 - [Status and problems](#status-and-problems)
@@ -134,9 +135,44 @@ A record never holds a frame body (no arguments, no screen, no message text). It
 
 On the Hub the setting is live (Log export section). On a Worker it is a flag, variable or config-file key like the sinks: `minion worker up --worker-traffic-log metadata --worker-traffic-log-to local,otel`. A destination that is off is refused when you save it (Hub) or by `worker up`; a Worker that meets one at start keeps running with the traffic log off and says so.
 
+## Subscription usage metrics
+
+With **OpenTelemetry** enabled on the Hub and a usable metrics endpoint, the default `otel_metrics=auto` publishes subscription usage. It sends OTLP over HTTP to `/v1/metrics` using the existing destination, headers and trust. Explicit `off` keeps metrics disabled. A logs-only URL without a metrics destination cannot receive these metrics. `basic` and `detailed` add Worker traffic. Session content and compliance are independent settings.
+
+The default export interval is 60 seconds. To export every five minutes, set `OTEL_METRIC_EXPORT_INTERVAL=300000` for the Hub process. This changes how often the exporter samples stored data. It makes no provider requests, spends no quota and requires no open browser. The Hub normally queries a native subscription about every five minutes, subject to eligibility and provider limits. Several exports can therefore describe one measurement.
+
+The Hub uses SQLite. It retains a bounded set of comparable samples for the preceding 24 hours and the current allowance cycle. For longer trends, route the collector's metrics pipeline to persistent storage and configure retention there. The [example receiver](../examples/otelcol-minion.yaml) prints data for validation. It does not retain historical series or backfill missed exports.
+
+### Find an account in your metrics backend
+
+1. As a Hub administrator, open **Usage → Subscriptions → Details → OpenTelemetry series**. The same disclosure is available in **Accounts** while export is active.
+2. Copy the account key and a specific allowance key. Use those values to filter `minion.usage.account` and `minion.usage.window`. The authenticated `usage_list` account response exposes these as `metric_account` and `window_insights[i].metric_window` to administrators acting as themselves with full authority.
+3. Plot `minion.usage.consumed` and `minion.usage.expected` together, then plot `minion.usage.budget_gap` around a zero line. For a six-hour forecast select `minion.usage.hours=6`. Keep `minion.usage.evidence` separate when comparing a measured series with an estimate.
+4. Use `reading_age` and `native_check_age` to check freshness. A reset begins a new budget period. Do not sum percentages over time, across accounts, or between a general allowance and its model-specific sublimit.
+
+The Hub derives the opaque keys from a dedicated secret unique to that Hub. An alias edit or ordinary reset leaves them stable. The exporter uses bounded provider and scope categories. Unknown or model-specific labels use `other` and remain distinguishable by their opaque keys. Usage labels exclude account names, addresses, Worker identifiers, session and model names, paths, prompts and credentials. Access to the metrics backend still exposes utilization patterns.
+
+All instruments below are gauges with prefix `minion.usage.`. Data can be absent when inputs are missing. An omitted series does not imply zero consumption.
+
+| Gauge suffix | Unit and meaning |
+| --- | --- |
+| `consumed`, `free` | Percent used and remaining at the recorded observation |
+| `expected`, `budget_gap`, `relative_rate` | Even budget in percent, signed percentage points from that budget and signed relative percent faster or slower |
+| `elapsed`, `week_elapsed` | Percent of the interval elapsed at export, with a separate series for the seven-day marker |
+| `window_duration`, `reset_in` | Length of the interval and time to reset in seconds |
+| `reading_age`, `native_check_age` | Seconds since measurement and since the matching native reply |
+| `forecast_consumed`, `forecast_risk` | Predicted percent used in 6, 12 or 24 hours. Risk 1 means green, 2 amber and 3 red. A reset at or before a horizon suppresses its projection |
+| `lookback_consumed`, `lookback_expected`, `lookback_budget_gap` | Points spent, budgeted and ahead or behind over the actual interval for a 1, 6, 12 or 24 hour comparison |
+| `lookback_relative_rate`, `lookback_coverage` | Change against the interval's budget in percent and the actual time between observations in seconds |
+| `lookback_compared_age` | Seconds since an earlier native check that returned the same balance. Actual spending remains unknown |
+
+`measured` uses the original observation. `if_unchanged` assumes an older balance still held when the same allowance was returned again. `native_reported` compares amounts from two qualifying native replies. Read [the budget calculation](usage.md#read-your-budget-at-a-glance) for examples.
+
+Each collection evaluates up to 128 distinct recent subscription candidates from approved Workers with a potentially usable allowance and up to 32 allowances per account. The same source and cycle rules as the dashboard still apply. The snapshot has a two-second read budget. A failed read omits usage from that collection.
+
 ## Worker traffic metrics
 
-`otel_metrics` (Hub only, live) sends metrics about the Workers' traffic to the OpenTelemetry endpoint of `otel_endpoint` (`/v1/metrics`, the same headers and trust; it needs `otel=on`), every 60 seconds (`OTEL_METRIC_EXPORT_INTERVAL`, in milliseconds, changes it). Workers do not send metrics.
+With `otel_metrics=basic` or `detailed`, the Hub also sends Worker traffic metrics through the same endpoint and interval. Workers do not send these metrics.
 
 Bytes are counted at two exact layers:
 
@@ -147,7 +183,8 @@ Bytes are counted at two exact layers:
 
 | Level | Instruments | Attributes |
 | --- | --- | --- |
-| `off` (default) | none | |
+| `auto` (default) | subscription metrics only when configured | see above |
+| `off` | none | |
 | `basic` | `minion.worker.connection.opened` and `.closed` (each accepted WebSocket; closed has `minion.connection.end` = `handshake_failed` or `ended`), `minion.worker.online` (gauge: Workers online), `minion.worker.ws.io` (By, L1), `minion.worker.frame.io` (By, L3), `minion.worker.frame.count`, `minion.worker.op.count` (ops the Hub sent to Workers), `minion.worker.call.count` (Worker to Hub calls), `minion.worker.stream.admission` (streams admitted to or refused from the `call` and `event` lanes), `minion.pipe.turn.ingest` (pipe turns accepted, busy or rejected) | `network.io.direction` (`receive`, `transmit`), `minion.stream.kind`, `minion.op` (an op of the catalog, else `other`), `minion.outcome` (outcomes and error codes, else `other`), `minion.connection.authenticated` (L1: false for the bytes before the handshake identified the Worker), `minion.lane`, `minion.admission`. No Worker attribute: the series are Hub-wide |
 | `detailed` | `basic`, plus `minion.worker.connection.duration` and `minion.worker.op.duration` (histograms, seconds) | `basic` plus `minion.worker.id` on the byte, frame and op instruments (authenticated bytes only); on the per-Worker op series `minion.outcome` is a class (`ok`, `unknown`, `error`) and `minion.op` is an op the Hub sends to Workers, so that 500 Workers stay within the series budget |
 
@@ -219,7 +256,7 @@ H = Hub (environment, then the panel; live), W = Worker (flag, then environment,
 | `worker_traffic_log` | H, W | `off`, `metadata` | `off` |
 | `worker_traffic_log_to` | H, W | comma list of `local`, `syslog`, `otel` | `local` |
 | `worker_traffic_log_workers` | H | comma list of Worker ids or names (a name with a comma in double quotes) | empty: all |
-| `otel_metrics` | H | `off`, `basic`, `detailed` | `off` |
+| `otel_metrics` | H | `auto`, `off`, `basic`, `detailed` | `auto` |
 | `compliance_monitoring` | H | `off`, `actions`, `output`, `full` | `off` |
 
 Fixed: facility `local0`; OTLP timeout 5 s and gzip; the queue and batch sizes above.

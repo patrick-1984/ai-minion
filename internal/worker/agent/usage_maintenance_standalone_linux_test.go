@@ -145,6 +145,111 @@ hooks = true
 	}
 }
 
+func TestUsageMaintenanceSharedStandaloneCodexPreservesBothPanes(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	common := maintenanceFixtureHome(t, "")
+	const running, available = "0.178.1", "0.179.1"
+	root, launcher, triple := writeStandaloneFixture(t, filepath.Join(common, ".codex"), filepath.Join(common, ".local", "bin"), running, maintenanceFixtureVersion(binary, running))
+	oldRelease := filepath.Join(root, "releases", running+"-"+triple)
+	newRelease := filepath.Join(root, "releases", available+"-"+triple)
+	transfers := fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	type paneFixture struct{ name, home, profile, launcher, config, auth string }
+	var panes []paneFixture
+	for i, effort := range []string{"low", "high"} {
+		name := fmt.Sprintf("shared-codex-%d", i+1)
+		home := filepath.Join(common, ".local", "share", "homes", name)
+		profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+		link := filepath.Join(binDir, "codex")
+		if err := os.MkdirAll(binDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(launcher, link); err != nil {
+			t.Fatal(err)
+		}
+		config := "model_provider = \"openai\"\nmodel_reasoning_effort = \"" + effort + "\"\n" + `
+[features]
+hooks = true
+plugins = true
+
+[mcp_servers.fixture]
+command = "fixture # command"
+args = ["--read-only"]
+
+[marketplaces.fixture]
+source_type = "git"
+source = "https://example.invalid/synthetic-catalog"
+
+[plugins."tools@fixture"]
+enabled = true
+`
+		auth := `{"fixture":"` + name + `"}`
+		maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+		maintenanceTestWrite(t, filepath.Join(profile, "config.toml"), []byte(config), 0o600)
+		maintenanceTestWrite(t, filepath.Join(profile, "auth.json"), []byte(auth), 0o600)
+		argv0 := link
+		if i == 1 {
+			argv0 = launcher
+		}
+		pane := srv.NewSession(name, "env", "-i", "HOME="+home, "CODEX_HOME="+profile, "PATH="+binDir+":/usr/bin:/bin",
+			"TERM=xterm-256color", "AI_WORKBENCH_SESSION=fixture", "/bin/sh", "-c",
+			`cd "$1" || exit; /bin/sh -c '"$1" -c "$2" -c "$3"; exit "$?"' wrapper "$2" "$3" "$4"; exit "$?"`, "workspace", home, argv0,
+			`sandbox_mode="danger-full-access"`, `model="gpt-6.2-sol"`)
+		srv.WaitFor(pane, "Codex fixture "+running, 5*time.Second)
+		panes = append(panes, paneFixture{name, home, profile, link, config, auth})
+	}
+	first, beforeFirst := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", panes[0].name)
+	second, beforeSecond := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", panes[1].name)
+	for i, before := range []monitorSession{beforeFirst, beforeSecond} {
+		if before.process.profile != panes[i].profile || len(maintenanceForegroundLineage(t.Context(), before)) < 3 {
+			t.Fatalf("pane %s did not represent the private profile and two launcher ancestors", panes[i].name)
+		}
+	}
+	peerConfig := filepath.Join(panes[1].profile, "config.toml")
+	maintenanceTestWrite(t, peerConfig, []byte("model_provider = \"custom\"\n"+panes[1].config), 0o600)
+	if got := maintenanceTestCall(t, ex, owner, first); got.Status != "busy" || *transfers != 0 {
+		t.Fatalf("shared update with unsupported peer policy = %+v after %d downloads", got, *transfers)
+	}
+	maintenanceTestWrite(t, peerConfig, []byte(panes[1].config), 0o600)
+	first.AttemptID = ops.NewUUIDv7()
+	want := ops.UsageMaintenanceResult{Status: "installed", RunningVersion: running, AvailableVersion: available}
+	if got := maintenanceTestCall(t, ex, owner, first); got != want || *transfers != 1 {
+		t.Fatalf("first shared update = %+v after %d downloads, want %+v after one", got, *transfers, want)
+	}
+	if got := maintenanceTestCall(t, ex, owner, second); got != want || *transfers != 1 {
+		t.Fatalf("second pane readback = %+v after %d downloads, want %+v without another download", got, *transfers, want)
+	}
+	receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, second.Monitor.SessionID)
+	if err != nil || receipt.Phase != "" {
+		t.Fatalf("readback for sibling wrote a maintenance receipt: %+v, %v", receipt, err)
+	}
+	if link, err := os.Readlink(filepath.Join(root, "current")); err != nil || link != newRelease {
+		t.Fatalf("common selection = %q, want %q (error %v)", link, newRelease, err)
+	}
+	assertMaintenanceFixtureFile(t, filepath.Join(oldRelease, "codex-resources", "bwrap"), true, "old sandbox")
+	assertMaintenanceFixtureFile(t, filepath.Join(newRelease, "codex-resources", "bwrap"), true, "sandbox helper")
+	for i, before := range []monitorSession{beforeFirst, beforeSecond} {
+		fixture := panes[i]
+		_, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", fixture.name)
+		if before.process != after.process || !before.pane.Same(after.pane) {
+			t.Fatalf("shared update disrupted %s", fixture.name)
+		}
+		if image, err := os.Readlink(filepath.Join(procRoot, fmt.Sprint(after.process.pid), "exe")); err != nil || image != filepath.Join(oldRelease, "bin", "codex") {
+			t.Fatalf("%s runs %q, want the retained old image (error %v)", fixture.name, image, err)
+		}
+		if link, err := os.Readlink(fixture.launcher); err != nil || link != launcher {
+			t.Fatalf("shared update changed the launcher for %s", fixture.name)
+		}
+		assertMaintenanceFixtureFile(t, filepath.Join(fixture.profile, "config.toml"), true, fixture.config)
+		assertMaintenanceFixtureFile(t, filepath.Join(fixture.profile, "auth.json"), true, fixture.auth)
+		assertMaintenanceFixtureFile(t, filepath.Join(fixture.home, "unexpected-extension.fixture"), false, "")
+		if raw, err := os.ReadFile(filepath.Join(fixture.home, "configured-probe.fixture")); err != nil || !strings.Contains(string(raw), running) {
+			t.Fatalf("%s did not use a guarded metadata probe in its private home", fixture.name)
+		}
+	}
+}
+
 func writeStandaloneFixture(t *testing.T, profile, binDir, release string, executable []byte) (string, string, string) {
 	t.Helper()
 	root := filepath.Join(profile, "packages", "standalone")
@@ -298,18 +403,99 @@ func TestCodexStandaloneSelectionMustBelongToExactProfile(t *testing.T) {
 	}
 }
 
+func TestCodexSharedStandaloneSelectionRequiresExactLaunchers(t *testing.T) {
+	common := t.TempDir()
+	commonProfile := filepath.Join(common, ".codex")
+	root, launcher, triple := writeStandaloneFixture(t, commonProfile, filepath.Join(common, ".local", "bin"), "0.178.1", []byte("fixture"))
+	home := filepath.Join(common, "workspace")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	for _, dir := range []string{profile, binDir} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	link := filepath.Join(binDir, "codex")
+	if err := os.Symlink(launcher, link); err != nil {
+		t.Fatal(err)
+	}
+	process := monitorProcess{processHome: home, profile: profile}
+	env := []byte("HOME=" + home + "\x00CODEX_HOME=" + profile + "\x00PATH=" + binDir + ":/usr/bin")
+	installed, ok := ordinaryStandaloneCodexInstall(process, env)
+	if !ok || installed.packageDir != root || installed.commonLauncher != launcher || installed.standaloneLauncher != link ||
+		installed.home != home || installed.standaloneProfile != profile || !installed.standaloneLaunchMatches(link, env) ||
+		!installed.standaloneLaunchMatches(launcher, env) {
+		t.Fatal("ordinary installation did not separate the private profile from the common standalone package")
+	}
+	if _, ok := standaloneCodexInstall(process, env); ok {
+		t.Fatal("dedicated reader accepted a shared ordinary installation")
+	}
+	if installed.standaloneLaunchMatches(filepath.Join(root, "releases", "0.178.1-"+triple, "bin", "codex"), env) {
+		t.Fatal("pinned image qualified as an updatable launcher")
+	}
+	for _, extra := range []string{"CODEX_RELEASE=0.178.1", "CODEX_APP_SERVER_URL=fixture", "OPENAI_API_KEY=fixture", "CODEX_REFRESH_TOKEN_URL_OVERRIDE=fixture", "OPENAI_IDENTITY_TOKEN_FILE=fixture"} {
+		if _, ok := ordinaryStandaloneCodexInstall(process, append(append([]byte{}, env...), "\x00"+extra...)); ok {
+			t.Errorf("unsupported environment override %q was accepted", strings.SplitN(extra, "=", 2)[0])
+		}
+	}
+	for _, controlled := range []string{profile, commonProfile} {
+		marker := filepath.Join(controlled, "app-server-daemon", "daemon-updater.pid")
+		maintenanceTestWrite(t, marker, []byte("1\n"), 0o600)
+		if _, ok := ordinaryStandaloneCodexInstall(process, env); ok {
+			t.Error("an installation with a daemon updater was accepted")
+		}
+		if err := os.Remove(marker); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Remove(launcher); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := "#!/bin/sh\nexit 12\n"
+	maintenanceTestWrite(t, launcher, []byte(wrapper), 0o700)
+	if _, ok := ordinaryStandaloneCodexInstall(process, env); ok {
+		t.Fatal("an independently managed common wrapper was accepted")
+	}
+	assertMaintenanceFixtureFile(t, launcher, true, wrapper)
+}
+
 func TestCodexStandalonePreferencesRefuseExecutableConfig(t *testing.T) {
 	for _, cfg := range []string{
 		`model_provider = "custom"`,
 		`model_providers.custom.base_url = "https://provider.example"`,
 		`notify = ["test-command"]`,
-		"[mcp_servers.external]\ncommand = \"test-command\"",
-		"[features]\nplugins = true",
+		"[mcp_servers.\"external.with.dot\"]\ncommand = \"test-command\"",
+		`chatgpt_base_url = "https://provider.example"`,
+		`cli_auth_credentials_store = "ephemeral"`,
+		`[hooks.session_start]`,
 		`check_for_update_on_startup = false`,
 		"model = \"\"\"\nx\n\"\"\"",
 	} {
-		if standaloneCodexPreferences([]byte(cfg)) {
+		if _, ok := standaloneCodexPreferences([]byte(cfg)); ok {
 			t.Fatalf("the standalone probe accepted unsupported configuration %q", cfg)
+		}
+	}
+}
+
+func TestCodexStandaloneLaunchOptionsRestrictOverrides(t *testing.T) {
+	if !standaloneOrdinaryLaunchOptions([]string{"codex", "-c", `sandbox_mode="danger-full-access"`}) {
+		t.Fatal("an ordinary wrapper sandbox setting blocked metadata-only maintenance")
+	}
+	for _, args := range [][]string{
+		{"-c", `model_provider="custom"`},
+		{"-c", `model="gpt-6.2-sol`},
+		{"-c", `model="example.com/model"`},
+		{"-c", `model_reasoning_effort="unsupported"`},
+		{"-c", `model_verbosity="loud"`},
+		{"-c", `approval_policy={"never"}`},
+		{"--config=chatgpt_base_url=https://provider.example"},
+		{"-c", `cli_auth_credentials_store="keyring"`},
+		{"-c", "check_for_update_on_startup=false"},
+		{"--profile", "other"},
+		{"--bypass-hook-trust"},
+		{"--enable", "hooks"},
+	} {
+		if standaloneOrdinaryLaunchOptions(append([]string{"codex"}, args...)) {
+			t.Errorf("unsupported override accepted: %v", args)
 		}
 	}
 }

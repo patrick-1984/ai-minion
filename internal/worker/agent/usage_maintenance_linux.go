@@ -177,7 +177,7 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 		defer func() { _ = bin.Close() }()
 	}
 	if m.sameSelection() && m.receipt.Phase == "installing" &&
-		(!ok || installedVersion != m.receipt.Available || install.dataHome != "" && m.receipt.Install != install.installID()) {
+		(!ok || installedVersion != m.receipt.Available || (install.dataHome != "" || install.profileLauncher != "") && m.receipt.Install != install.installID()) {
 		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
 	}
 	if !ok || compareHarnessVersions(installedVersion, install.running) < 0 {
@@ -214,6 +214,10 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 		return result
 	}
 	if installedVersion != available {
+		if install.profileLauncher != "" && !install.sharedPeersAllow(ctx, current.process.pid) {
+			result.Status, result.Detail = "unsupported", maintenanceManaged
+			return result
+		}
 		result.Status = m.installClaude(ctx, current, install, running, bin, installedInfo, installedVersion, available, wantedHashes)
 		if result.Status != "installed" {
 			if result.Status == "unsupported" {
@@ -256,7 +260,8 @@ func (m *usageMaintenanceRun) installClaude(ctx context.Context, current monitor
 	if !matchMaintenanceBinary(ctx, bin, claudeReleaseHashes(ctx, previous)) {
 		return "unsupported"
 	}
-	if !install.exclusive(ctx, current.process.pid) {
+	shared := install.profileLauncher != ""
+	if !shared && !install.exclusive(ctx, current.process.pid) {
 		return "busy"
 	}
 	verify := func() bool {
@@ -265,7 +270,7 @@ func (m *usageMaintenanceRun) installClaude(ctx context.Context, current monitor
 			return false
 		}
 		fresh, detail := readClaudeMaintenance(ctx, checked)
-		if detail != "" || fresh.policy != install.policy || !os.SameFile(fresh.binary, install.binary) {
+		if detail != "" || fresh.policy != install.policy || fresh.installID() != install.installID() || !os.SameFile(fresh.binary, install.binary) {
 			return false
 		}
 		file, now, v, ok := fresh.installedBinary()
@@ -276,6 +281,16 @@ func (m *usageMaintenanceRun) installClaude(ctx context.Context, current monitor
 	}
 	if !verify() || install.confirmAccount(ctx, running, m.args.Monitor) != "" || m.check(ctx) != "" {
 		return "busy"
+	}
+	var stagedHash string
+	if shared {
+		stagedHash = install.stageSharedVersion(ctx, running, desired)
+		if stagedHash == "" {
+			return "unavailable"
+		}
+		if !install.sharedPeersAllow(ctx, current.process.pid) {
+			return "busy"
+		}
 	}
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "installing", OldBinding: m.args.Monitor.Binding,
 		Running: install.running, Available: desired, Install: install.installID(), StartedAt: time.Now().UnixNano()}
@@ -289,9 +304,16 @@ func (m *usageMaintenanceRun) installClaude(ctx context.Context, current monitor
 		}
 		return "busy"
 	}
-	// The installer could have linked the new executable before it
-	// reported failure. Verify its actual output even on error.
-	install.install(ctx, bin, desired)
+	if shared {
+		if !install.activateSharedVersion(ctx, desired, stagedHash, func() bool {
+			return verify() && install.sharedPeersAllow(ctx, current.process.pid) && m.check(ctx) == ""
+		}) {
+			return "uncertain"
+		}
+	} else {
+		// Verify the installer output even when it reports failure.
+		install.install(ctx, bin, desired)
+	}
 	if !install.verifiedInstalled(ctx, desired, hashes) {
 		return "uncertain"
 	}
@@ -324,7 +346,8 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	}
 	defer unlock()
 	current, reason := m.locate(ctx, true)
-	if reason != "" || current.process != original.process || !current.pane.Same(original.pane) || m.check(ctx) != "" {
+	if reason != "" || current.process != original.process || !current.pane.Same(original.pane) ||
+		!claudeMaintenanceForeground(ctx, current) || m.check(ctx) != "" {
 		return result
 	}
 	fresh, detail := readClaudeMaintenance(ctx, current)
@@ -367,7 +390,8 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		return m.claudeRestartRefused(ctx, result)
 	}
 	checked, reason := m.locate(ctx, true)
-	if reason != "" || checked.process != current.process || !checked.pane.Same(current.pane) || m.executor.monitorIdle(ctx, checked) != "" {
+	if reason != "" || checked.process != current.process || !checked.pane.Same(current.pane) ||
+		!claudeMaintenanceForeground(ctx, checked) || m.executor.monitorIdle(ctx, checked) != "" {
 		return m.claudeRestartRefused(ctx, result)
 	}
 	checkedInstall, detail := readClaudeMaintenance(ctx, checked)

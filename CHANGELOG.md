@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.26
+
+- [Managed Linux sessions](docs/guides/usage.md#multiple-profiles-sharing-one-installation) can use separate verified logins and a common native installation. Updates preserve running siblings. Previously blocked checks can recover when a capable Worker reconnects.
+- [OpenTelemetry usage metrics](docs/guides/observability.md#subscription-usage-metrics) are enabled by default on a configured Hub metrics endpoint. Explicit metrics off remains effective. Administrators can match opaque account and allowance labels in Details.
+- This release updates the Hub image, Linux Worker archives and Linux packages.
+
 ## v0.35.25
 
 - In Subscription monitors, choose **Manage**, then optionally **Keep harness updated**. Routine status and private Haiku controls are in Details. Issues stay visible on the row.

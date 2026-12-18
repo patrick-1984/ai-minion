@@ -95,14 +95,24 @@ func usageSessionBucketFilter(accountExpr string) string {
 // reports over discovery and the newest among comparable observations.
 // bucketOwner is empty when private organization is outside the caller's rights.
 func (s *Store) ReadUsage(ctx context.Context, workers []ops.WorkerInfo, bucketOwner string, args ops.UsageListArgs, now time.Time) (ops.UsageListResult, error) {
+	return s.readUsageSnapshot(ctx, workers, bucketOwner, args, now, nil)
+}
+
+// ReadUsageWithMetricKeys decorates authorized account rows with the caller's
+// opaque metrics keys. Decoration is included in the existing page byte budget.
+func (s *Store) ReadUsageWithMetricKeys(ctx context.Context, workers []ops.WorkerInfo, bucketOwner string, args ops.UsageListArgs, now time.Time, addKeys func(*ops.UsageAccountRow)) (ops.UsageListResult, error) {
+	return s.readUsageSnapshot(ctx, workers, bucketOwner, args, now, addKeys)
+}
+
+func (s *Store) readUsageSnapshot(ctx context.Context, workers []ops.WorkerInfo, bucketOwner string, args ops.UsageListArgs, now time.Time, addMetricKeys func(*ops.UsageAccountRow)) (ops.UsageListResult, error) {
 	if args.Section != "sessions" && args.Section != "accounts" && args.Section != "overview" {
-		return s.readUsage(ctx, s.db, workers, bucketOwner, args, now, false)
+		return s.readUsage(ctx, s.db, workers, bucketOwner, args, now, false, nil)
 	}
 	// Compound reads must agree on visibility and bucket membership across
 	// the session order, account measurements, totals and summary.
 	var out ops.UsageListResult
 	err := s.Tx(ctx, func(tx *sql.Tx) (err error) {
-		out, err = s.readUsage(ctx, tx, workers, bucketOwner, args, now, false)
+		out, err = s.readUsage(ctx, tx, workers, bucketOwner, args, now, false, addMetricKeys)
 		return err
 	})
 	return out, err
@@ -114,10 +124,10 @@ func (s *Store) ReadUsageWorkerProfiles(ctx context.Context, workers []ops.Worke
 	if owner == "" || args.Section != "workers" {
 		return s.ReadUsage(ctx, workers, owner, args, now)
 	}
-	return s.readUsage(ctx, s.db, workers, owner, args, now, true)
+	return s.readUsage(ctx, s.db, workers, owner, args, now, true, nil)
 }
 
-func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.WorkerInfo, bucketOwner string, args ops.UsageListArgs, now time.Time, includeProfiles bool) (ops.UsageListResult, error) {
+func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.WorkerInfo, bucketOwner string, args ops.UsageListArgs, now time.Time, includeProfiles bool, addMetricKeys func(*ops.UsageAccountRow)) (ops.UsageListResult, error) {
 	out := ops.UsageListResult{Version: ops.UsageVersion, AsOf: now.UnixMilli()}
 	if err := args.Validate(); err != nil {
 		return out, err
@@ -160,10 +170,10 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 			return out, err
 		}
 		_ = rows.Close()
-		if err := mergeWorkerLimits(ctx, db, bind, all, now); err != nil {
+		if err := mergeWorkerLimits(ctx, db, usageVisible, bind, all, now); err != nil {
 			return out, err
 		}
-		checks, err := readUsageNativeChecks(ctx, db, bind, all, out.AsOf)
+		checks, err := readUsageNativeChecks(ctx, db, usageVisible, bind, all, out.AsOf)
 		if err != nil {
 			return out, err
 		}
@@ -410,17 +420,17 @@ page:
 	if args.Section == "accounts" {
 		_ = rows.Close()
 		bind := []any{visible, args.WorkerID, args.WorkerID}
-		if err = mergeWorkerLimits(ctx, db, bind, out.Accounts, now); err != nil {
+		if err = mergeWorkerLimits(ctx, db, usageVisible, bind, out.Accounts, now); err != nil {
 			return out, err
 		}
 		if err := addAccountTotals(ctx, db, visible, bucketOwner, args, out.Accounts); err != nil {
 			return out, err
 		}
-		checks, readErr := readUsageNativeChecks(ctx, db, bind, out.Accounts, out.AsOf)
+		checks, readErr := readUsageNativeChecks(ctx, db, usageVisible, bind, out.Accounts, out.AsOf)
 		if readErr != nil {
 			return out, readErr
 		}
-		err = enrichUsagePage(&out, accountPage, workers, checks)
+		err = enrichUsagePage(&out, accountPage, workers, checks, addMetricKeys)
 	}
 	return out, err
 }
@@ -429,19 +439,15 @@ page:
 // account across the visible Workers that report it, per window
 // (ops.MergeUsageWindows), and dates them by the newest of those readings. An
 // account the owner bound to one collector Worker or session takes its limits
-// from that source only. bind is the usageVisible binding.
-func mergeWorkerLimits(ctx context.Context, q usageQuerier, bind []any, accounts []ops.UsageAccountRow, now time.Time) error {
+// from that source only. workerScope is a static visible Workers CTE and bind
+// holds its parameters.
+func mergeWorkerLimits(ctx context.Context, q usageQuerier, workerScope string, bind []any, accounts []ops.UsageAccountRow, now time.Time) error {
 	for i := range accounts {
 		a := &accounts[i]
 		if a.AuthMode != "subscription" || !a.ClaudeQuotaSource() {
 			continue
 		}
-		rows, err := q.QueryContext(ctx, usageVisible+`SELECT a.body FROM visible v JOIN usage_accounts a ON a.worker_id=v.id
-		 LEFT JOIN usage_collectors c ON c.account_id=a.account_id
-		 WHERE a.account_id=? AND json_extract(a.body,'$.source') IN ('claude-statusline','claude-usage')
-		  AND (coalesce(c.preferred_worker,'')='' OR a.worker_id=c.preferred_worker
-		   AND (coalesce(c.preferred_session,'')='' OR json_extract(a.body,'$.source_session_id')=c.preferred_session))
-		 ORDER BY a.worker_id LIMIT 64`, append(slices.Clone(bind), a.ID)...)
+		rows, err := q.QueryContext(ctx, workerScope+usageWorkerLimitRows("?"), append(slices.Clone(bind), a.ID)...)
 		if err != nil {
 			return err
 		}
@@ -471,6 +477,16 @@ func mergeWorkerLimits(ctx context.Context, q usageQuerier, bind []any, accounts
 		}
 	}
 	return nil
+}
+
+// accountExpr is a static SQL expression identifying the ranked account.
+func usageWorkerLimitRows(accountExpr string) string {
+	return `SELECT a.body FROM visible v JOIN usage_accounts a ON a.worker_id=v.id
+		 LEFT JOIN usage_collectors c ON c.account_id=a.account_id
+		 WHERE a.account_id=` + accountExpr + ` AND json_extract(a.body,'$.source') IN ('claude-statusline','claude-usage')
+		  AND (coalesce(c.preferred_worker,'')='' OR a.worker_id=c.preferred_worker
+		   AND (coalesce(c.preferred_session,'')='' OR json_extract(a.body,'$.source_session_id')=c.preferred_session))
+		 ORDER BY a.worker_id LIMIT 64`
 }
 
 // addAccountTotals sums the sessions of every API-key and custom-endpoint

@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/logx"
 	"github.com/patrick-1984/ai-minion/internal/obs"
@@ -44,8 +45,8 @@ const (
 // Hub runs without a runtime-controllable logger (Config.LogLive, tests).
 type ObsService struct {
 	Manager *obs.Manager
-	// Traffic is the Worker traffic log and Metrics the Worker traffic
-	// metrics (both nil without a runtime logger).
+	// Traffic is the Worker traffic log. Metrics exports subscription usage
+	// and Worker traffic. Both are nil without a runtime logger.
 	Traffic *traffic.Log
 	Metrics *otelsink.Metrics
 	// Compliance sends session content to the OpenTelemetry sink at the level
@@ -104,9 +105,6 @@ func initObs(_ context.Context, env *Env) error {
 		defer cancel()
 		if svc.Traffic != nil {
 			svc.Traffic.Close(sctx) // queued traffic records first, bounded
-		}
-		if svc.Metrics != nil {
-			_ = svc.Metrics.Shutdown(sctx)
 		}
 		_ = svc.Manager.Shutdown(sctx) // a loss is written to the local log
 		return nil
@@ -196,11 +194,28 @@ func initLogging(ctx context.Context, env *Env) error {
 	if err != nil {
 		return err
 	}
+	st, err := Require[*store.Store](env)
+	if err != nil {
+		return err
+	}
 	svc.Traffic = traffic.New(traffic.SideHub, svc.live.Fanout)
 	svc.proc = obs.Process{Service: "minion-hub", Version: version.Version, InstanceID: hubInstanceID(cfg.DataDir)}
 	svc.Manager = obs.New(svc.live.Fanout, svc.proc)
-	svc.Metrics = otelsink.NewMetrics()
+	svc.Metrics = newHubMetrics(st)
+	// The final usage collection needs the store while it is still open.
+	env.OnStop(func(ctx context.Context) error {
+		sctx, cancel := obs.StopContext(ctx, obsStopLimit)
+		defer cancel()
+		_ = svc.Metrics.Shutdown(sctx)
+		return nil
+	})
 	return wireLogging(ctx, svc, settings, hubSinkFiles())
+}
+
+func newHubMetrics(st *store.Store) *otelsink.Metrics {
+	m := otelsink.NewMetrics()
+	m.SetUsage(st.ReadUsageTelemetry, st.Box().Derive(otelsink.UsageMetricsKeyPurpose))
+	return m
 }
 
 // wireLogging applies the panel's log level and sink settings now and on
@@ -357,7 +372,9 @@ func wireLogging(ctx context.Context, svc *ObsService, settings *SettingsService
 			if svc.Traffic != nil {
 				svc.Traffic.Configure(r.traffic)
 			}
-			return err
+			// Metrics have their own signal endpoint and exporter. Apply the
+			// committed settings even if a log sink could not be rebuilt.
+			return errors.Join(err, configureMetrics(ctx, svc, r.metrics, r.sinks.OTLP))
 		}
 		setCompliance(svc, eff, r.comp)
 		if svc.Traffic != nil {
@@ -383,7 +400,7 @@ func applyTraffic(svc *ObsService, res *config.Resolver, sinks config.Sinks, log
 	svc.Traffic.Configure(t)
 }
 
-// applyMetrics resolves and applies the traffic metrics at start; a setting
+// applyMetrics resolves and applies the Hub metrics at start; a setting
 // that does not resolve leaves them off and says so locally.
 func applyMetrics(ctx context.Context, svc *ObsService, res *config.Resolver, sinks config.Sinks, log *slog.Logger) {
 	if svc.Metrics == nil {
@@ -391,11 +408,11 @@ func applyMetrics(ctx context.Context, svc *ObsService, res *config.Resolver, si
 	}
 	lvl, err := config.ResolveMetricsLevel(res, sinks)
 	if err != nil {
-		log.Error("the Worker traffic metrics are off: their settings are not valid", "error", logx.ErrorText(err))
+		log.Error("the Hub metrics are off: their settings are not valid", "error", logx.ErrorText(err))
 		lvl = otelsink.MetricsOff
 	}
 	if err := configureMetrics(ctx, svc, lvl, sinks.OTLP); err != nil {
-		log.Error("the Worker traffic metrics could not be started", "error", logx.ErrorText(err))
+		log.Error("the Hub metrics could not be started", "error", logx.ErrorText(err))
 	}
 }
 

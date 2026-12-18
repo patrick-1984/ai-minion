@@ -29,7 +29,7 @@ const (
 	KeyTrafficLog        = "worker_traffic_log"
 	KeyTrafficLogTo      = "worker_traffic_log_to"
 	KeyTrafficLogWorkers = "worker_traffic_log_workers"
-	// KeyOTelMetrics is the level of the Hub's Worker traffic metrics.
+	// KeyOTelMetrics is the level of the Hub's usage and Worker traffic metrics.
 	KeyOTelMetrics = "otel_metrics"
 	// KeyCompliance is the compliance monitoring level (Hub): session content
 	// sent to the OpenTelemetry sink as minion.session.* events.
@@ -87,10 +87,11 @@ var sinkLevels = []string{"debug", "info", "warn", "error"}
 func init() { declareObs(Default) }
 
 func declareObs(r *Registry) {
-	r.Declare(Setting{Key: KeyOTelMetrics, Scope: ScopeHub, Default: "off", Choices: []string{"off", "basic", "detailed"},
-		Help: "Worker traffic metrics to the OpenTelemetry endpoint (needs otel on): off; basic (Hub-wide counters: " +
+	r.Declare(Setting{Key: KeyOTelMetrics, Scope: ScopeHub, Default: "auto", Choices: []string{"auto", "off", "basic", "detailed"},
+		Help: "Hub metrics to OpenTelemetry. Auto sends subscription usage when an OpenTelemetry metrics endpoint is enabled. Off disables metrics. " +
+			"Basic adds Hub-wide Worker traffic metrics (" +
 			"connections, Workers online, WebSocket and frame bytes, frames, ops, calls, stream admission, turns); " +
-			"detailed (basic per Worker, for the first 500 Workers, plus connection and op durations)"})
+			"detailed adds per-Worker series for the first 500 Workers and connection and op durations."})
 	r.Declare(Setting{Key: KeyCompliance, Scope: ScopeHub, Default: ComplianceOff,
 		Choices: []string{ComplianceOff, ComplianceActions, ComplianceOutput, ComplianceFull},
 		Help: "Compliance monitoring: send what happens in sessions through the Hub to the OpenTelemetry sink (needs otel on, " +

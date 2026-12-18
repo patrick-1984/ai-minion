@@ -71,7 +71,7 @@ func readMonitorProcess(harness string, pid int) (monitorProcess, string) {
 			return monitorProcess{}, "unsupported"
 		}
 	} else {
-		if !usageCodexDedicatedEnv(raw) || codexMonitorOverride(profile, args) {
+		if !usageCodexDedicatedEnv(raw) || codexMonitorOverride(profile, args, dir) {
 			return monitorProcess{}, "unsupported"
 		}
 		if p.processHome == "" {
@@ -144,7 +144,7 @@ func monitorExporterEnabled(p monitorProcess) bool {
 
 // Codex command-line config or a custom provider can override the native
 // login for model calls. Leave those configurations passive.
-func codexMonitorOverride(profile string, args []string) bool {
+func codexMonitorOverride(profile string, args []string, process *os.File) bool {
 	if codexProcessOverride(args) {
 		return true
 	}
@@ -156,17 +156,29 @@ func codexMonitorOverride(profile string, args []string) bool {
 	if !ok {
 		return true
 	}
+	explicitOpenAI := false
 	for line := range strings.SplitSeq(string(raw), "\n") {
 		line = strings.TrimSpace(line)
 		if strings.HasPrefix(line, "#") {
 			continue
 		}
-		key, _, _ := strings.Cut(line, "=")
+		key, value, _ := strings.Cut(line, "=")
 		switch strings.Trim(strings.TrimSpace(key), `"'`) {
-		case "model_provider", "base_url", "openai_base_url", "chatgpt_base_url", "api_key", "auth_token",
+		case "model_provider":
+			provider, ok := codexPreferenceString(strings.TrimSpace(codexPreferenceWithoutComment(value)))
+			if !ok || provider != "openai" {
+				return true
+			}
+			explicitOpenAI = true
+		case "base_url", "openai_base_url", "chatgpt_base_url", "api_key", "auth_token",
 			"forced_login_method", "forced_chatgpt_workspace_id", "experimental_realtime_ws_base_url", "profile":
 			return true
 		}
+	}
+	if explicitOpenAI {
+		// An explicit default can be attributed only when the rest of the
+		// config and its project and system layers retain that same route.
+		return process == nil || standaloneOrdinaryPolicy(profile, process, args).identity == ""
 	}
 	return false
 }

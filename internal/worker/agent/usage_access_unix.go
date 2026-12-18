@@ -171,21 +171,53 @@ func codexProcessOverride(args []string) bool {
 				i++
 				value = args[i]
 			}
-			key, setting, ok := strings.Cut(value, "=")
-			if !ok || strings.TrimSpace(key) != "sandbox_mode" {
-				return true
-			}
-			switch strings.TrimSpace(setting) {
-			case `"danger-full-access"`, `"read-only"`, `"workspace-write"`:
+			if codexNonRoutingPreference(value) {
 				continue
-			default:
-				return true
 			}
+			return true
 		}
 		if name == "--oss" || name == "--profile" || name == "--config" || strings.HasPrefix(name, "-c") || strings.HasPrefix(name, "-p") ||
 			runtime.GOOS == "linux" && (name == "--remote" || name == "--remote-auth-token" || name == "--local-provider") {
 			return true
 		}
+	}
+	return false
+}
+
+// These scalar CLI preferences neither select a profile nor route its auth.
+// Keep the Linux foreground inventory and maintenance eligibility in sync.
+func codexNonRoutingPreference(assignment string) bool {
+	key, value, ok := strings.Cut(assignment, "=")
+	if !ok {
+		return false
+	}
+	value = strings.TrimSpace(value)
+	if len(value) >= 2 && (value[0] == '"' || value[0] == '\'') && value[len(value)-1] == value[0] {
+		value = value[1 : len(value)-1]
+	}
+	switch strings.TrimSpace(key) {
+	case "sandbox_mode":
+		return value == "danger-full-access" || value == "read-only" || value == "workspace-write"
+	case "model_reasoning_effort":
+		switch value {
+		case "none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra":
+			return true
+		}
+	case "model_verbosity":
+		return value == "low" || value == "medium" || value == "high"
+	case "approval_policy":
+		return value == "on-request" || value == "never" || value == "on-failure"
+	case "model":
+		if len(value) == 0 || len(value) > 128 || value == "true" || value == "false" || value == "inf" || value == "nan" {
+			return false
+		}
+		for i, c := range value {
+			if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || i > 0 && (c >= '0' && c <= '9' || c == '-' || c == '_' || c == '.') {
+				continue
+			}
+			return false
+		}
+		return true
 	}
 	return false
 }

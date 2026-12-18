@@ -37,13 +37,13 @@ var runCodexNPM = runCodexNPMInstall
 type codexMaintenanceInstall struct {
 	home, prefix, packageDir, platform, triple string
 	standaloneLauncher                         string
-	standalonePolicy                           string
-	standaloneProbeConfig                      bool
+	commonLauncher, standaloneProfile          string
+	standalonePolicy                           standaloneProbePolicy
 }
 
 func (c codexMaintenanceInstall) standalone() bool { return c.standaloneLauncher != "" }
 
-func readCodexMaintenance(current monitorSession, receipt store.UsageMaintenanceReceipt) (codexMaintenanceInstall, string) {
+func readCodexMaintenance(ctx context.Context, current monitorSession, receipt store.UsageMaintenanceReceipt) (codexMaintenanceInstall, string) {
 	p := current.process
 	if os.Geteuid() == 0 || os.Geteuid() != os.Getuid() {
 		return codexMaintenanceInstall{}, maintenanceProtected
@@ -60,29 +60,24 @@ func readCodexMaintenance(current monitorSession, receipt store.UsageMaintenance
 	if !ok {
 		return codexMaintenanceInstall{}, maintenanceLaunchConfig
 	}
-	if protectedHarnessProcess(dir, raw) {
+	if !usageProcHasWorkerUID(dir) || protectedOrdinaryHarnessProcess(ctx, current, dir, raw) {
 		return codexMaintenanceInstall{}, maintenanceProtected
 	}
 	if maintenancePolicyRestricted(raw) {
 		return codexMaintenanceInstall{}, maintenanceManaged
 	}
 	args := procCommandArgs(dir)
-	if agentdetect.ProcessHarness(args) != "codex" {
+	if !ordinaryCodexArguments(args) {
 		return codexMaintenanceInstall{}, maintenanceLaunchConfig
-	}
-	for _, arg := range args[1:] {
-		if arg == "app-server" || arg == "exec" || arg == "mcp-server" || strings.HasPrefix(arg, "--remote") {
-			return codexMaintenanceInstall{}, maintenanceLaunchConfig
-		}
 	}
 	home := procEnvValue(raw, "HOME")
 	if !ownedMaintenanceDir(home) || !ownedMaintenanceDir(p.profile) ||
 		hasMonitorEnv(raw, "LD_PRELOAD", "LD_LIBRARY_PATH") {
 		return codexMaintenanceInstall{}, maintenanceLaunchConfig
 	}
-	if c, ok := standaloneCodexInstall(p, raw); ok && c.standaloneLaunchMatches(args[0], raw) {
-		c.standalonePolicy, c.standaloneProbeConfig = standaloneOrdinaryPolicy(p.profile, dir, args)
-		if c.standalonePolicy == "" {
+	if c, ok := ordinaryStandaloneCodexInstall(p, raw); ok && c.standaloneLaunchMatches(args[0], raw) {
+		c.standalonePolicy = standaloneOrdinaryPolicy(p.profile, dir, args)
+		if c.standalonePolicy.identity == "" {
 			return codexMaintenanceInstall{}, maintenanceLaunchConfig
 		}
 		if file, match := c.runningBinary(current, receipt); match {
@@ -106,6 +101,18 @@ func readCodexMaintenance(current monitorSession, receipt store.UsageMaintenance
 		detail = maintenanceManaged
 	}
 	return codexMaintenanceInstall{}, detail
+}
+
+func ordinaryCodexArguments(args []string) bool {
+	if agentdetect.ProcessHarness(args) != "codex" {
+		return false
+	}
+	for _, arg := range args[1:] {
+		if arg == "app-server" || arg == "exec" || arg == "mcp-server" || strings.HasPrefix(arg, "--remote") {
+			return false
+		}
+	}
+	return true
 }
 
 func codexMaintenanceCandidates(home string) []codexMaintenanceInstall {
@@ -318,8 +325,12 @@ func (c codexMaintenanceInstall) confirmAccount(ctx context.Context, exe *os.Fil
 	probe, stop := context.WithTimeout(ctx, 2*time.Second)
 	defer stop()
 	args := []string{"app-server", "--listen", "stdio://"}
-	if c.standaloneProbeConfig {
-		args = []string{"--disable", "hooks", "--disable", "plugins", "--disable", "apps", "app-server", "--listen", "stdio://", "--strict-config"}
+	if c.standalonePolicy.configured {
+		args = []string{"--disable", "hooks", "--disable", "plugins", "--disable", "apps"}
+		for _, server := range strings.Fields(c.standalonePolicy.mcpServers) {
+			args = append(args, "-c", "mcp_servers."+server+".enabled=false")
+		}
+		args = append(args, "app-server", "--listen", "stdio://", "--strict-config")
 	}
 	cmd := exec.CommandContext(probe, "/proc/self/fd/3", args...)
 	cmd.Args[0] = exe.Name()
@@ -487,7 +498,7 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 	if status != "" {
 		return maintenanceResult(status, maintenanceLaunchConfig)
 	}
-	c, detail := readCodexMaintenance(current, m.receipt)
+	c, detail := readCodexMaintenance(ctx, current, m.receipt)
 	if detail != "" {
 		return maintenanceResult("unsupported", detail)
 	}
@@ -540,11 +551,25 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 	if !candidateOK || result.RunningVersion == "" {
 		return result
 	}
-	if c.standaloneProbeConfig && compareHarnessVersions(result.RunningVersion, "0.178.0") < 0 {
+	if c.standalonePolicy.configured && compareHarnessVersions(result.RunningVersion, "0.178.0") < 0 {
 		result.Status, result.Detail = "unsupported", maintenanceLaunchConfig
 		return result
 	}
-	if reason := c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor); reason != "" {
+	confirm := func(ctx context.Context) string {
+		fresh, detail := readCodexMaintenance(ctx, current, m.receipt)
+		if detail != "" || fresh != c {
+			return "busy"
+		}
+		status := c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor)
+		if status == "" {
+			fresh, detail = readCodexMaintenance(ctx, current, m.receipt)
+			if detail != "" || fresh != c {
+				return "busy"
+			}
+		}
+		return status
+	}
+	if reason := confirm(ctx); reason != "" {
 		result.Status = reason
 		if reason == "unsupported" {
 			result.Detail = maintenanceLaunchConfig
@@ -587,7 +612,7 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 		return result
 	}
 	guard := func(ctx context.Context) bool {
-		return m.codexCommitReady(ctx, current, c) && c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor) == ""
+		return m.codexCommitReady(ctx, current, c) && confirm(ctx) == ""
 	}
 	result.Status = m.stageCodexPackage(ctx, c, result, executable, guard)
 	return result
@@ -658,7 +683,7 @@ func (m *usageMaintenanceRun) codexCommitReady(ctx context.Context, original mon
 	if err != nil || found && (state.State != ops.PaneStateStable || state.Reason != "") {
 		return false
 	}
-	fresh, detail := readCodexMaintenance(current, m.receipt)
+	fresh, detail := readCodexMaintenance(ctx, current, m.receipt)
 	return detail == "" && fresh == installation
 }
 

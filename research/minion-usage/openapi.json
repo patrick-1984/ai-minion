@@ -1314,6 +1314,9 @@
             "items": {
               "type": "object",
               "properties": {
+                "metric_account": {
+                  "type": "string"
+                },
                 "worker_short_id": {
                   "type": "string"
                 },
@@ -1328,6 +1331,9 @@
                   "items": {
                     "type": "object",
                     "properties": {
+                      "metric_window": {
+                        "type": "string"
+                      },
                       "native_check": {
                         "type": [
                           "null",

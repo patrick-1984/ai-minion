@@ -397,3 +397,56 @@ func TestUsageMaintenanceBackupNeverRearmsInstallation(t *testing.T) {
 		t.Fatal("restored an update")
 	}
 }
+
+func TestUsageMaintenanceRechecksBlockedInstallAfterReconnect(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	now := time.Now().Truncate(time.Millisecond)
+	f := enableMaintenance(t, s, now)
+	job := claimMaintenance(t, s, now)
+	ok, err := s.DispatchMaintenance(ctx, job, now)
+	if err != nil || !ok {
+		t.Fatal("missing initial maintenance", err)
+	}
+	if err := s.FinishUsageMaintenance(ctx, job, ops.UsageMaintenanceResult{Status: "unsupported", Detail: "protected"}, now); err != nil {
+		t.Fatal(err)
+	}
+	blocked := getMonitor(t, s, f)
+	if blocked.UpdateStatus != "protected" || blocked.NextUpdate != now.Add(6*time.Hour).UnixMilli() {
+		t.Fatal("missing old installation refusal")
+	}
+	recheck := func(owner string, at time.Time) {
+		t.Helper()
+		if err := s.RecheckUsageMaintenance(ctx, f.workerID, owner, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recheck("other", now.Add(time.Minute))
+	if getMonitor(t, s, f).NextUpdate != blocked.NextUpdate {
+		t.Fatal("another owner changed the schedule")
+	}
+	recheck(f.owner, now.Add(time.Minute))
+	pending := getMonitor(t, s, f)
+	if pending.NextUpdate != now.Add(5*time.Minute).UnixMilli() || pending.Revision != blocked.Revision || pending.NextCheck != blocked.NextCheck || !pending.AutoUpdate || pending.UpdateStatus != "protected" {
+		t.Fatal("reconnect changed intent or lost retry limit", pending)
+	}
+	if j, err := s.ClaimUsageMaintenance(ctx, now.Add(4*time.Minute)); err != nil || j.SessionID != "" {
+		t.Fatal("reconnect skipped retry floor", err)
+	}
+	for _, status := range []string{"current", "installed", "resumed", "uncertain", "managed", "checking", "changed", "busy"} {
+		if _, err := s.db.ExecContext(ctx, "UPDATE usage_monitors SET update_status=?,next_update=? WHERE session_id=?", status, blocked.NextUpdate, job.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		recheck(f.owner, now.Add(10*time.Minute))
+		if getMonitor(t, s, f).NextUpdate != blocked.NextUpdate {
+			t.Fatal("replayed existing state", status)
+		}
+	}
+	if _, err := s.db.ExecContext(ctx, "UPDATE usage_monitors SET update_status='installer_layout' WHERE session_id=?", job.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	recheck(f.owner, now.Add(10*time.Minute))
+	if getMonitor(t, s, f).NextUpdate != now.Add(10*time.Minute).UnixMilli() {
+		t.Fatal("old layout failure kept six-hour delay")
+	}
+}

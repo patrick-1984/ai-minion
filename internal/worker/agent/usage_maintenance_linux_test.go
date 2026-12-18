@@ -309,6 +309,11 @@ func TestUsageMaintenanceClaudeLaunchArgs(t *testing.T) {
 	if got, ok := parseClaudeMaintenanceArgs([]string{"claude", "--model", "opus[1m]"}); !ok || got.model != "opus[1m]" {
 		t.Fatal("supported long context alias refused")
 	}
+	for _, option := range []string{"--continue", "-c"} {
+		if got, ok := parseClaudeMaintenanceArgs([]string{"claude", option, "--model", "opus"}); !ok || !got.continueRecent || got.model != "opus" {
+			t.Fatalf("continue option %s was refused: %+v", option, got)
+		}
+	}
 	want := claudeMaintenanceArgs{model: "claude-opus-5-5", effort: "xhigh", resume: thread}
 	for _, args := range [][]string{
 		{"claude", "--model", "claude-opus-5-5", "--effort=xhigh", "--resume", thread},
@@ -325,13 +330,80 @@ func TestUsageMaintenanceClaudeLaunchArgs(t *testing.T) {
 		{"claude", "--model", "--dangerously-skip-permissions"},
 		{"claude", "--model=provider/opus"},
 		{"claude", "--effort=high\n--settings"},
-		{"claude", "--settings", `{"ultracode":true}`},
+		{"claude", "--settings="},
+		{"claude", "--settings", `{"ultracode":true}`, "--settings", `{"ultracode":true}`},
 		{"claude", "--model", "opus", "--", "/restart"},
 		{"claude", "--resume", "conversation title"},
+		{"claude", "--continue=1"},
+		{"claude", "--continue", "-c"},
+		{"claude", "--continue", "--resume", thread},
+		{"claude", "--resume", thread, "--continue"},
 	} {
 		if _, ok := parseClaudeMaintenanceArgs(args); ok {
 			t.Errorf("unverified launch options were accepted: %v", args)
 		}
+	}
+}
+
+func TestUsageMaintenanceClaudeStartupSettings(t *testing.T) {
+	for _, tc := range []struct {
+		name, data     string
+		packaged, want bool
+	}{
+		{"inline ultracode", `{"ultracode":true}`, false, true},
+		{"packaged hooks", `{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"/usr/bin/true"}]}]}}`, true, true},
+		{"inline hooks", `{"hooks":{}}`, false, false},
+		{"inline environment", `{"ultracode":true,"env":{"HTTPS_PROXY":"example.invalid"}}`, false, false},
+		{"packaged permission override", `{"hooks":{},"permissions":{"defaultMode":"bypassPermissions"}}`, true, false},
+		{"packaged update override", `{"hooks":{},"autoUpdatesChannel":"stable"}`, true, false},
+		{"duplicate", `{"ultracode":true,"ultracode":true}`, false, false},
+		{"wrong case", `{"UltraCode":true}`, false, false},
+		{"bad hook shape", `{"hooks":[]}`, true, false},
+		{"trailing object", `{"ultracode":true}{}`, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if claudeStartupSettingsAllowed([]byte(tc.data), tc.packaged) != tc.want {
+				t.Fatalf("startup settings acceptance differs from %v", tc.want)
+			}
+		})
+	}
+	userFile := filepath.Join(t.TempDir(), "claude-settings.json")
+	maintenanceTestWrite(t, userFile, []byte(`{"ultracode":true}`), 0o600)
+	if _, ok := claudeStartupSettings(userFile); ok {
+		t.Fatal("accepted an arbitrary user settings file")
+	}
+	launch, ok := parseClaudeMaintenanceArgs([]string{"claude", "--effort=ultracode", `--settings={"ultracode":true}`})
+	if !ok || launch.effort != "ultracode" || launch.settings != `{"ultracode":true}` {
+		t.Fatalf("startup model options = %+v, %t", launch, ok)
+	}
+}
+
+func TestUsageMaintenanceClaudeDisablePolicy(t *testing.T) {
+	for _, tc := range []struct {
+		entry   string
+		blocked bool
+	}{
+		{"DISABLE_AUTOUPDATER=0", false},
+		{"DISABLE_UPDATES=false", false},
+		{"DISABLE_NONESSENTIAL_TRAFFIC=FaLsE", false},
+		{"DISABLE_NONESSENTIAL_TRAFFIC=1", true},
+		{"DISABLE_AUTOUPDATER=off", true},
+		{"DISABLE_UPDATES=true", true},
+		{"CLAUDE_CODE_SKIP_UPDATE_CHECK=false", true},
+		{"HTTPS_PROXY=false", true},
+		{"SSL_CERT_FILE=0", true},
+	} {
+		if maintenanceEnvironmentBlocked([]byte(tc.entry+"\x00"), true) != tc.blocked {
+			t.Errorf("launch policy entry %s has the wrong disposition", tc.entry)
+		}
+	}
+	if !maintenancePolicyRestricted([]byte("DISABLE_UPDATES=0\x00")) {
+		t.Fatal("Claude boolean interpretation leaked into another harness")
+	}
+	m := claudeMaintenanceProcess{}
+	if !m.checkSettings([]byte(`{"env":{"DISABLE_UPDATES":"false"}}`), false) ||
+		m.checkSettings([]byte(`{"env":{"DISABLE_UPDATES":"true"}}`), false) {
+		t.Fatal("profile policy disagrees with Claude disable-flag semantics")
 	}
 }
 
@@ -383,6 +455,9 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 		"private_child_no_job_control": "launch_config",
 		"private_child_unknown_flag":   "launch_config",
 		"private_child_protected":      "protected",
+		"private_workbench_inference":  "protected",
+		"private_workbench_other_unit": "protected",
+		"private_workbench_proxy":      "managed",
 		"private_xdg_custom_launcher":  "installer_layout",
 		"private_xdg_other_home":       "launch_config",
 		"private_xdg_relative":         "launch_config",
@@ -403,6 +478,11 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 		{"private_child_exited_before_keys", maintenanceClaudeNew, "installed"},
 		{"private_child_lost_model", maintenanceClaudeNew, "uncertain"},
 		{"private_child_wrong_resume", maintenanceClaudeNew, "uncertain"},
+		{"private_workbench_nested", maintenanceClaudeNew, "resumed"},
+		{"private_workbench_draft", maintenanceClaudeNew, "installed"},
+		{"private_workbench_inference", maintenanceClaudeNew, "unsupported"},
+		{"private_workbench_other_unit", maintenanceClaudeNew, "unsupported"},
+		{"private_workbench_proxy", maintenanceClaudeNew, "unsupported"},
 		{"private_xdg_native", maintenanceClaudeNew, "resumed"},
 		{"private_xdg_exec_wrapper", maintenanceClaudeNew, "resumed"},
 		{"private_xdg_custom_launcher", maintenanceClaudeNew, "unsupported"},
@@ -457,6 +537,24 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 			})
 			workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
 			home := maintenanceFixtureHome(t, "")
+			workbench := strings.HasPrefix(tc.name, "private_workbench_")
+			if workbench {
+				group := "0::/coder"
+				switch tc.name {
+				case "private_workbench_inference":
+					group = "0::/coder/inference"
+				case "private_workbench_other_unit":
+					group = "0::/system.slice/coder-agent.service"
+				}
+				originalGroup := maintenanceProcessGroup
+				t.Cleanup(func() { maintenanceProcessGroup = originalGroup })
+				maintenanceProcessGroup = func(dir *os.File) (string, bool) {
+					if current, ok := originalGroup(dir); !ok || current != maintenanceFixtureService {
+						return current, ok
+					}
+					return group, true
+				}
+			}
 			profile := filepath.Join(home, ".claude")
 			launcher := filepath.Join(home, ".local", "bin", "claude")
 			dataHome := filepath.Join(home, ".local", "share")
@@ -475,7 +573,7 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 			if tc.name != "no_offer" {
 				maintenanceTestWrite(t, filepath.Join(home, "offer.fixture"), nil, 0o600)
 			}
-			if tc.name == "draft" || tc.name == "private_draft" {
+			if tc.name == "draft" || tc.name == "private_draft" || tc.name == "private_workbench_draft" {
 				maintenanceTestWrite(t, filepath.Join(home, "draft.fixture"), []byte("unsent fixture draft"), 0o600)
 			}
 			if tc.name == "private_child_lost_model" {
@@ -520,6 +618,12 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 				args[7] = `set -m; cd "$HOME" && "$@"; exit $?`
 				args = append(args, "--model", "opus", "--effort=medium")
 			}
+			if workbench {
+				args[5] = "/bin/bash"
+				args[7] = `cd "$HOME" && /bin/bash --noprofile --norc -ic '"$@"; exit $?' fixture-shell "$@"; exit $?`
+				args = append(args, "--model", "opus", "--effort=medium")
+				args = slices.Insert(args, 2, "CODER_SYNTHETIC_GUARD=1", "AI_WORKBENCH_SESSION=fixture")
+			}
 			switch tc.name {
 			case "private_xdg_native", "private_xdg_exec_wrapper", "private_xdg_custom_launcher",
 				"private_xdg_unverified_running", "private_xdg_unverified_installed":
@@ -531,14 +635,17 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 			case "private_child_no_job_control":
 				args[7] = `cd "$HOME" && "$@"; exit $?`
 			case "private_child_unknown_flag":
-				args = append(args, "--settings", `{"ultracode":true}`)
+				args = append(args, "--settings", `{"ultracode":true,"permissions":{"defaultMode":"bypassPermissions"}}`)
 			case "private_child_protected":
-				args = slices.Insert(args, 2, "CODER_SYNTHETIC_GUARD=1")
+				args = slices.Insert(args, 2, "CODER_SYNTHETIC_GUARD=1", "CLAUDE_CODE_ENTRYPOINT=sdk")
+			case "private_workbench_nested":
+				args = append(args, "--continue", "--settings", `{"ultracode":true}`)
+				args = slices.Insert(args, 2, "DISABLE_AUTOUPDATER=0")
 			case "private_child_exited_before_keys":
 				args[7] = `set -m; cd "$HOME" && "$@"; exec /bin/bash --noprofile --norc -i`
 			case "process_updates_disabled":
 				args = slices.Insert(args, 2, "DISABLE_UPDATES=1")
-			case "process_proxy_policy":
+			case "process_proxy_policy", "private_workbench_proxy":
 				args = slices.Insert(args, 2, "https_proxy=http://proxy.example.invalid:3012")
 			}
 			selected := srv.NewSession("maintenance", args...)
@@ -692,6 +799,9 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 			if other != "" {
 				srv.WaitFor(other, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
 			}
+			if tc.name == "private_workbench_draft" {
+				srv.WaitFor(selected, "unsent fixture draft", 5*time.Second)
+			}
 			attemptedRestart := got.Status == "resumed" || tc.name == "wrong_conversation" ||
 				tc.name == "private_child_lost_model" || tc.name == "private_child_wrong_resume"
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), attemptedRestart, "/restart\n")
@@ -703,6 +813,222 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 				assertMaintenanceFixtureFile(t, launcher, true, customLauncher)
 			case "private_xdg_exec_wrapper":
 				assertMaintenanceFixtureFile(t, start, true, externalWrapper)
+			}
+		})
+	}
+}
+
+func TestUsageMaintenanceClaudeSharedWorkbenchTmux(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
+	for _, tc := range []struct{ name, status, detail string }{
+		{"stage_with_foreground_wrapper", "installed", ""},
+		{"adopt_only_selected", "resumed", ""},
+		{"foreign_profile_link", "unsupported", "installer_layout"},
+		{"bad_artifact_digest", "unavailable", ""},
+		{"stable_peer", "unsupported", "managed"},
+		{"disabled_peer", "unsupported", "managed"},
+		{"pinned_peer", "unsupported", "managed"},
+		{"proxy_peer", "unsupported", "managed"},
+		{"policy_changes_during_download", "busy", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			platform := "linux-x64"
+			if runtime.GOARCH == "arm64" {
+				platform = "linux-arm64"
+			}
+			downloads := 0
+			var onDownload func()
+			maintenanceTestClient(t, func(req *http.Request) (string, bool) {
+				path, ok := strings.CutPrefix(req.URL.String(), claudeReleaseOrigin)
+				if !ok {
+					t.Error("unexpected release request")
+					return "", false
+				}
+				switch path {
+				case "latest":
+					return maintenanceClaudeNew + "\n", true
+				case maintenanceClaudeNew + "/" + platform + "/claude":
+					downloads++
+					if onDownload != nil {
+						onDownload()
+					}
+					if tc.name == "bad_artifact_digest" {
+						return string(old), true
+					}
+					return string(newer), true
+				}
+				for v, data := range map[string][]byte{maintenanceClaudeOld: old, maintenanceClaudeNew: newer} {
+					if path == v+"/manifest.json" {
+						return fmt.Sprintf(`{"version":%q,"platforms":{%q:{"checksum":%q}}}`, v, platform, fmt.Sprintf("%x", sha256.Sum256(data))), true
+					}
+				}
+				return "", false
+			})
+			var host *usageMaintenanceTestHost
+			ex, srv := realExecutorWith(t, func(_ *tmuxtest.Server, h term.SessionHost) term.SessionHost {
+				host = &usageMaintenanceTestHost{Host: h.(*tmux.Host)}
+				return host
+			})
+			workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+			if err := state.SaveShare(store.ShareSelection{Mode: store.ShareSelect}); err != nil {
+				t.Fatal(err)
+			}
+			common := maintenanceFixtureHome(t, "")
+			t.Setenv("HOME", common)
+			originalGroup := maintenanceProcessGroup
+			t.Cleanup(func() { maintenanceProcessGroup = originalGroup })
+			maintenanceProcessGroup = func(dir *os.File) (string, bool) {
+				if group, ok := originalGroup(dir); !ok || group != maintenanceFixtureService {
+					return group, ok
+				}
+				return "0::/user.slice/session-fixture.scope", true
+			}
+			commonBin := filepath.Join(common, ".local", "bin", "claude")
+			versions := filepath.Join(common, ".local", "share", "claude", "versions")
+			oldPath, newPath := filepath.Join(versions, maintenanceClaudeOld), filepath.Join(versions, maintenanceClaudeNew)
+			maintenanceTestWrite(t, oldPath, old, 0o700)
+			oldInode, err := os.Stat(oldPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			link := func(path, target string) {
+				t.Helper()
+				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(target, path); err != nil {
+					t.Fatal(err)
+				}
+			}
+			link(commonBin, oldPath)
+			wrapper := filepath.Join(common, ".local", "share", "ai-workbench", "bin", "claude")
+			maintenanceTestWrite(t, wrapper, []byte("#!/bin/bash\n\"$HOME/.local/bin/claude\" \"$@\"; exit $?\n"), 0o700)
+			type sessionFixture struct {
+				account, pane, home, launcher, target string
+				start                                 monitorSession
+			}
+			var pair []sessionFixture
+			for _, name := range []string{"first", "second"} {
+				home := filepath.Join(common, ".local", "share", "homes", name)
+				account := "fixture-claude-" + name
+				settings := `{"statusLine":{"command":"minion _claude-export"}}`
+				if name == "second" {
+					switch tc.name {
+					case "stable_peer":
+						settings = `{"autoUpdatesChannel":"stable"}`
+					case "disabled_peer":
+						settings = `{"autoUpdates":false}`
+					case "pinned_peer":
+						settings = `{"minimumVersion":"2.1.321"}`
+					}
+				}
+				maintenanceTestWrite(t, filepath.Join(home, ".claude", "settings.json"), []byte(settings), 0o600)
+				maintenanceTestWrite(t, filepath.Join(home, ".claude", ".credentials.json"), []byte("{}"), 0o600)
+				maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+				maintenanceTestWrite(t, filepath.Join(home, "claude-account.fixture"), []byte(account), 0o600)
+				maintenanceTestWrite(t, filepath.Join(home, "offer.fixture"), nil, 0o600)
+				launcher, target := filepath.Join(home, ".local", "bin", "claude"), commonBin
+				if name == "first" && tc.name == "foreign_profile_link" {
+					target = filepath.Join(common, "other", "claude")
+					link(target, commonBin)
+				}
+				link(launcher, target)
+				args := []string{"env", "-i", "HOME=" + home, "PATH=/usr/bin:/bin", "TERM=xterm-256color", "CODER_SYNTHETIC_GUARD=1", "/bin/bash"}
+				if name == "second" && tc.name == "proxy_peer" {
+					args = slices.Insert(args, 2, "HTTPS_PROXY=http://proxy.example.invalid:3012")
+				}
+				if tc.name == "stage_with_foreground_wrapper" {
+					args = append(args, wrapper)
+					if name == "second" {
+						maintenanceTestWrite(t, filepath.Join(home, "draft.fixture"), []byte("unsubmitted sibling draft"), 0o600)
+					}
+				} else {
+					args = append(args, "-c", `set -m; "$@"; exit $?`, "fixture-shell", launcher)
+				}
+				pane := srv.NewSession(name, args...)
+				srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
+				_, process := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", name)
+				pair = append(pair, sessionFixture{account, pane, home, launcher, target, process})
+			}
+			if pair[0].start.process.pid == pair[1].start.process.pid || pair[0].start.process.profile == pair[1].start.process.profile {
+				t.Fatal("fixtures do not have separate processes and profiles")
+			}
+			if tc.name == "policy_changes_during_download" {
+				onDownload = func() {
+					maintenanceTestWrite(t, filepath.Join(pair[1].home, ".claude", "settings.json"), []byte(`{"autoUpdatesChannel":"stable"}`), 0o600)
+				}
+			}
+			writeEvents := func(p monitorSession, sessionStart bool) {
+				t.Helper()
+				kinds := []string{"turn_succeeded", "heartbeat"}
+				if sessionStart {
+					kinds = append([]string{"session_start"}, kinds...)
+				}
+				for _, kind := range kinds {
+					ev := store.HarnessEvent{Harness: "claude", Session: p.session.Name, Pane: p.pane.ID, Created: p.session.Created.Unix(),
+						ProcessPID: p.process.pid, ProcessBirth: p.process.birth, At: time.Now(), Kind: kind,
+						NativeID: ops.UsageID("claude-state-session", grant, "f1643221-937d-4479-a6c5-ec9f3a5cc00b")}
+					if kind == "turn_succeeded" {
+						ev.Registry, ev.SchedulesKnown = map[string]string{}, true
+					}
+					if err := state.RecordHarnessEvent(t.Context(), grant, ev); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			maintain := func(p sessionFixture) ops.UsageMaintenanceResult {
+				t.Helper()
+				a, process := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", p.start.session.Name)
+				account, _ := subscriptionAccount("Anthropic", nativeAccount{AccountID: p.account}, time.Now().UnixMilli())
+				a.Monitor.AccountID = account.ID
+				writeEvents(process, false)
+				host.afterRestart = func() {
+					srv.WaitFor(p.pane, "Claude fixture "+maintenanceClaudeNew, 5*time.Second)
+					_, next := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", p.start.session.Name)
+					writeEvents(next, true)
+				}
+				return maintenanceTestCall(t, ex, owner, a)
+			}
+			if got := maintain(pair[0]); got.Status != tc.status || got.Detail != tc.detail {
+				t.Fatalf("first profile result = %+v, want %s %s", got, tc.status, tc.detail)
+			}
+			for _, p := range pair {
+				if got, err := os.Readlink(p.launcher); err != nil || got != p.target {
+					t.Fatalf("profile launcher changed: %q, %v", got, err)
+				}
+				assertMaintenanceFixtureFile(t, filepath.Join(p.home, "install.fixture"), false, "")
+				assertMaintenanceFixtureFile(t, filepath.Join(p.home, ".claude", ".credentials.json"), true, "{}")
+			}
+			assertMaintenanceFixtureFile(t, filepath.Join(pair[0].home, "restart.fixture"), tc.status == "resumed", "/restart\n")
+			assertMaintenanceFixtureFile(t, filepath.Join(pair[1].home, "restart.fixture"), false, "")
+			_, sibling := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "second")
+			siblingFile, err := os.Stat(filepath.Join(procRoot, fmt.Sprint(sibling.process.pid), "exe"))
+			if err != nil || sibling.process != pair[1].start.process || !os.SameFile(siblingFile, oldInode) {
+				t.Fatalf("the unselected sibling changed runtime identity or executable: %v", err)
+			}
+			if tc.name == "stage_with_foreground_wrapper" {
+				srv.WaitFor(pair[1].pane, "unsubmitted sibling draft", 5*time.Second)
+			}
+			if tc.status == "resumed" {
+				if got := maintain(pair[1]); got.Status != "resumed" {
+					t.Fatalf("second profile could not adopt the staged release: %+v", got)
+				}
+				assertMaintenanceFixtureFile(t, filepath.Join(pair[1].home, "restart.fixture"), true, "/restart\n")
+			}
+			wantLink, wantDownloads := oldPath, 0
+			if tc.status == "installed" || tc.status == "resumed" {
+				wantLink, wantDownloads = newPath, 1
+			} else if tc.name == "bad_artifact_digest" || tc.name == "policy_changes_during_download" {
+				wantDownloads = 1
+			}
+			if got, err := os.Readlink(commonBin); err != nil || got != wantLink || downloads != wantDownloads {
+				t.Fatalf("common launcher = %q, downloads = %d, want %q and %d: %v", got, downloads, wantLink, wantDownloads, err)
+			}
+			assertMaintenanceFixtureFile(t, newPath, wantLink == newPath || tc.name == "policy_changes_during_download", string(newer))
+			if info, err := os.Stat(oldPath); err != nil || !os.SameFile(info, oldInode) {
+				t.Fatalf("the previous release was removed or replaced: %v", err)
 			}
 		})
 	}

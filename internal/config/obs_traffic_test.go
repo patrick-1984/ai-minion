@@ -35,14 +35,27 @@ func TestResolveTraffic(t *testing.T) {
 
 func TestResolveMetricsLevel(t *testing.T) {
 	on := Sinks{OTLP: OTLPConfig{Enabled: true, MetricsURL: "http://c:4318/v1/metrics"}}
-	if l, err := ResolveMetricsLevel(hubRes(nil, map[string]string{"otel_metrics": "detailed"}), on); err != nil || l != "detailed" {
-		t.Fatalf("%q %v", l, err)
+	for setting, want := range map[string]string{"": "auto", "auto": "auto", "off": "off", "basic": "basic", "detailed": "detailed"} {
+		var panel map[string]string
+		if setting != "" {
+			panel = map[string]string{"otel_metrics": setting}
+		}
+		if got, err := ResolveMetricsLevel(hubRes(nil, panel), on); err != nil || got != want {
+			t.Errorf("configured sink and level %q: %q, %v", setting, got, err)
+		}
 	}
 	if _, err := ResolveMetricsLevel(hubRes(nil, map[string]string{"otel_metrics": "basic"}), Sinks{}); err == nil || !strings.Contains(err.Error(), `"otel"`) {
 		t.Fatalf("err = %v", err)
 	}
 	if l, err := ResolveMetricsLevel(hubRes(nil, nil), Sinks{}); err != nil || l != "off" {
 		t.Fatalf("default %q %v", l, err)
+	}
+	logsOnly := Sinks{OTLP: OTLPConfig{Enabled: true, LogsURL: "http://c:4318/v1/logs"}}
+	if got, err := ResolveMetricsLevel(hubRes(nil, nil), logsOnly); err != nil || got != "off" {
+		t.Fatalf("default with only a logs endpoint = %q, %v", got, err)
+	}
+	if got, err := ResolveMetricsLevel(hubRes(map[string]string{"MINION_OTEL_METRICS": "off"}, nil), on); err != nil || got != "off" {
+		t.Fatalf("environment off = %q, %v", got, err)
 	}
 }
 

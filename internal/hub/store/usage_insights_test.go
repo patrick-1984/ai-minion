@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"reflect"
@@ -11,6 +12,116 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
+
+func TestUsageTelemetrySnapshotApprovalAndBound(t *testing.T) {
+	s := openTest(t)
+	workers, _, now := usageFixture(t, s, 0)
+	a, b := workers[0], workers[1]
+	account := func(id string, consumed float64) ops.UsageAccount {
+		return ops.UsageAccount{ID: ops.UsageID("telemetry", id), Provider: "OpenAI", AuthMode: "subscription", Source: "codex-app-server",
+			Windows: []ops.UsageWindow{insightReportWindow("general", 168*time.Hour, now.Add(100*time.Hour), consumed)}}
+	}
+	shared := account("both", 20)
+	older := account("oldest", 11)
+	saveInsightReport(t, s, a, now.Add(-time.Hour), nil, older)
+	var batch []ops.UsageAccount
+	for i := range usageTelemetryAccountsLimit - 1 {
+		batch = append(batch, account(fmt.Sprint(i), 40))
+	}
+	batch = append(batch, shared)
+	saveInsightReport(t, s, a, now.Add(-time.Minute), nil, batch...)
+	other := shared
+	other.Windows = account("both", 91).Windows
+	unique := account("other-worker", 78)
+	saveInsightReport(t, s, b, now, nil, other, unique)
+
+	read := func(wantConsumed float64, wantUnique bool) {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+		defer cancel()
+		got, err := s.ReadUsageTelemetry(ctx, now)
+		if err != nil || len(got) != usageTelemetryAccountsLimit {
+			t.Fatalf("snapshot size %d, error %v", len(got), err)
+		}
+		seen := map[string]bool{}
+		for i, row := range got {
+			if seen[row.ID] || row.ID == older.ID || len(row.WindowInsights) != 1 || row.WindowInsights[0].Reading != "current" {
+				t.Fatalf("invalid or duplicate row %d: %+v", i, row)
+			}
+			seen[row.ID] = true
+			if row.ID == shared.ID && (row.Windows[0].UsedPercent == nil || *row.Windows[0].UsedPercent != wantConsumed) {
+				t.Fatalf("wrong source for shared account: %+v", row)
+			}
+		}
+		if !seen[shared.ID] || seen[unique.ID] != wantUnique {
+			t.Fatalf("unexpected source selection: shared %t, second Worker's unique account %t", seen[shared.ID], seen[unique.ID])
+		}
+	}
+	// An unrelated write transaction can hold SQLite's write lock while the
+	// telemetry reader takes a consistent deferred snapshot.
+	writing, err := s.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writing.Rollback() }()
+	read(91, true)
+	if err := writing.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(t.Context(), `UPDATE workers SET approval='pending' WHERE id=?`, b.ID); err != nil {
+		t.Fatal(err)
+	}
+	read(20, false)
+}
+
+func TestUsageTelemetryExpiredAccountsDoNotUseExportBudget(t *testing.T) {
+	s := openTest(t)
+	workers, _, now := usageFixture(t, s, 0)
+	a, b := workers[0], workers[1]
+	const week = 168 * time.Hour
+	account := func(name string, scope string, reset time.Time, used float64) ops.UsageAccount {
+		return ops.UsageAccount{ID: ops.UsageID("telemetry", name), Provider: "OpenAI", AuthMode: "subscription",
+			Source: "codex-app-server", Windows: []ops.UsageWindow{insightReportWindow(scope, week, reset, used)}}
+	}
+	valid := account("older-current", "general", now.Add(100*time.Hour), 19)
+	undated := account("no-reset", "general", now.Add(100*time.Hour), 0)
+	undated.Windows[0].ResetsAt = nil
+	selected := account("merged", "general", now.Add(-time.Minute), 98)
+	selected.Provider, selected.Source, selected.Plan = "Anthropic", "claude-statusline", "max"
+	peer := selected
+	peer.Windows = []ops.UsageWindow{insightReportWindow("general", week, now.Add(100*time.Hour), 31)}
+	saveInsightReport(t, s, b, now.Add(-5*time.Minute), nil, peer)
+	saveInsightReport(t, s, a, now.Add(-4*time.Minute), nil, valid, undated)
+	saveInsightReport(t, s, a, now.Add(-2*time.Minute), nil, selected)
+	expired := make([]ops.UsageAccount, 0, usageTelemetryAccountsLimit+1)
+	for i := range usageTelemetryAccountsLimit + 1 {
+		expired = append(expired, account(fmt.Sprintf("expired-%d", i), "general", now, 75))
+	}
+	saveInsightReport(t, s, a, now, nil, expired...)
+
+	read := func(want map[string]float64) {
+		t.Helper()
+		got, err := s.ReadUsageTelemetry(t.Context(), now)
+		if err != nil || len(got) != len(want) {
+			t.Fatalf("eligible account count %d, want %d, err %v", len(got), len(want), err)
+		}
+		for _, row := range got {
+			used, ok := want[row.ID]
+			if !ok || len(row.Windows) != 1 || row.Windows[0].UsedPercent == nil || *row.Windows[0].UsedPercent != used ||
+				len(row.WindowInsights) != 1 || row.WindowInsights[0].Reading != "current" {
+				t.Fatalf("expired window displaced eligible usage: %+v", row)
+			}
+			delete(want, row.ID)
+		}
+	}
+	read(map[string]float64{valid.ID: 19, undated.ID: 0, selected.ID: 31})
+	if _, err := s.SetUsageCollector(t.Context(), workers, ops.UsageCollectorSetArgs{AccountID: selected.ID, WorkerID: a.ID}); err != nil {
+		t.Fatal(err)
+	}
+	// An explicitly selected source's expired balance is not revived by a
+	// different Worker, even when that Worker's latest cycle is still open.
+	read(map[string]float64{valid.ID: 19, undated.ID: 0})
+}
 
 func saveInsightReport(t *testing.T, s *Store, w ops.WorkerInfo, at time.Time, sessions []ops.UsageSession, accounts ...ops.UsageAccount) {
 	t.Helper()
@@ -190,32 +301,51 @@ func TestUsageInsightsByteLimitCursorIncludesEveryAccount(t *testing.T) {
 	}
 	saveInsightReport(t, s, w, now, nil, accounts...)
 	slices.Sort(ids)
-	args := ops.UsageListArgs{Section: "accounts", Limit: 200}
-	var seen []string
-	for pageIndex := 0; ; pageIndex++ {
-		page, err := s.ReadUsage(t.Context(), workers[:1], w.OwnerID, args, now)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := json.Marshal(page)
-		if err != nil || len(body) > ops.UsageReportMaxBytes || len(page.Accounts) == 0 || pageIndex >= len(ids) {
-			t.Fatalf("invalid account page %d: %d bytes, %d accounts, err %v", pageIndex, len(body), len(page.Accounts), err)
-		}
-		for _, a := range page.Accounts {
-			if len(a.WindowInsights) != len(windows) || a.WindowInsights[0].MeasuredAt != now.UnixMilli() {
-				t.Fatalf("page %d account %s was not enriched", pageIndex, a.ID)
+	for _, mode := range []string{"ordinary", "metric-keys"} {
+		t.Run(mode, func(t *testing.T) {
+			args := ops.UsageListArgs{Section: "accounts", Limit: 200}
+			readPage := s.ReadUsage
+			if mode == "metric-keys" {
+				readPage = func(ctx context.Context, authorized []ops.WorkerInfo, owner string, args ops.UsageListArgs, now time.Time) (ops.UsageListResult, error) {
+					return s.ReadUsageWithMetricKeys(ctx, authorized, owner, args, now, func(row *ops.UsageAccountRow) {
+						const syntheticKey = "0123456789abcdef0123456789abcdef"
+						row.MetricAccount = syntheticKey
+						for i := range row.WindowInsights {
+							row.WindowInsights[i].MetricWindow = syntheticKey
+						}
+					})
+				}
 			}
-			seen = append(seen, a.ID)
-		}
-		if page.Next == "" {
-			if pageIndex == 0 {
-				t.Fatal("fixture did not exceed the enriched page byte budget")
+			var seen []string
+			for pageIndex := 0; ; pageIndex++ {
+				page, err := readPage(t.Context(), workers[:1], w.OwnerID, args, now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := json.Marshal(page.Accounts)
+				if err != nil || len(body) > (700<<10)+2 || len(page.Accounts) == 0 || pageIndex >= len(ids) {
+					t.Fatalf("invalid account page %d: %d bytes, %d accounts, err %v", pageIndex, len(body), len(page.Accounts), err)
+				}
+				for _, a := range page.Accounts {
+					if len(a.WindowInsights) != len(windows) || a.WindowInsights[0].MeasuredAt != now.UnixMilli() {
+						t.Fatalf("page %d account %s was not enriched", pageIndex, a.ID)
+					}
+					if (a.MetricAccount != "" && a.WindowInsights[0].MetricWindow != "") != (mode == "metric-keys") {
+						t.Fatalf("page %d account %s has missing or unexpected metric keys", pageIndex, a.ID)
+					}
+					seen = append(seen, a.ID)
+				}
+				if page.Next == "" {
+					if pageIndex == 0 {
+						t.Fatal("fixture did not exceed the enriched page byte budget")
+					}
+					break
+				}
+				args.After = page.Next
 			}
-			break
-		}
-		args.After = page.Next
-	}
-	if !slices.Equal(seen, ids) {
-		t.Fatalf("byte-limited pagination returned a gap, duplicate or wrong order: %d rows, want %d", len(seen), len(ids))
+			if !slices.Equal(seen, ids) {
+				t.Fatalf("byte-limited pagination returned a gap, duplicate or wrong order: %d rows, want %d", len(seen), len(ids))
+			}
+		})
 	}
 }
