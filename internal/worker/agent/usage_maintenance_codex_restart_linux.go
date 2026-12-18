@@ -509,14 +509,16 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 		}
 	}
 	// The editor's further rows (a multiline draft) must be empty up to
-	// the footer hint below it; without a recognizable footer, refuse.
+	// the rule or footer hint below it; without one, refuse.
 	footer := false
 	for i := c.Row + 1; i < len(screen.Lines) && i <= c.Row+4; i++ {
 		row := strings.TrimSpace(screen.Lines[i])
 		if row == "" {
 			continue
 		}
-		if strings.Contains(row, "⏎") || strings.Contains(row, "? for shortcuts") {
+		// Codex draws a rule under the editor; older layouts show the
+		// hint directly.
+		if strings.Trim(row, "─") == "" || strings.Contains(row, "⏎") || strings.Contains(row, "? for shortcuts") {
 			footer = true
 		}
 		break

@@ -257,6 +257,18 @@ func TestCodexMonitorComposerRefusesMultilineDraft(t *testing.T) {
 	if _, ok := codexMonitorComposer(screen("Codex", "› ", "", "")); ok {
 		t.Fatal("an editor without its footer was accepted")
 	}
+	// The layout of Codex 0.178: a rule under the editor, a status row and
+	// the hint; the placeholder is dim text.
+	rule := strings.Repeat("─", 40)
+	real := screen(rule, "› Ask Codex to do anything", rule, "  GPT medium · ~/code", "  ← for agents · ? for shortcuts")
+	real.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+	if _, ok := codexMonitorComposer(real); !ok {
+		t.Fatal("the empty editor of the current layout was refused")
+	}
+	draft := screen(rule, "› ", "  second line of a draft", rule, "  ? for shortcuts")
+	if _, ok := codexMonitorComposer(draft); ok {
+		t.Fatal("a multiline draft above the rule was accepted")
+	}
 }
 
 // Review fixes of the restart: an installed version that cannot be
