@@ -2,6 +2,7 @@ package web
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -116,4 +117,36 @@ func TestUsageMonitorContextOffReportsAnUnrecalledClear(t *testing.T) {
 		"monitor_revision": {onbInviteID}, "monitor_action": {"context"}}
 	res := onbPost(t, onbUser(t), "/usage/monitor", form)
 	mustHave(t, res.Body.String(), "Keep context small turned off", "already sent to the Worker and cannot be recalled")
+}
+
+// TestUsageMonitorPlainFormsReportAnUnrecalledClear submits Stop managing and
+// the no-script checkbox without htmx: the redirected page shows the notice.
+func TestUsageMonitorPlainFormsReportAnUnrecalledClear(t *testing.T) {
+	capable := []string{proto.FeatureUsageContextClearV1, proto.FeatureUsageMonitorV1} // sorted, as announced
+	for _, action := range []string{"disable", "context"} {
+		t.Run(action, func(t *testing.T) {
+			f, monitor := contextMonitorFixture(capable, nil)
+			f.on(ops.OpUsageMonitorSet, func(map[string]any) (any, error) {
+				return ops.UsageMonitorSetResult{Enabled: action != "disable", ClearUnresolved: true}, nil
+			})
+			connect(t, f)
+			srv := onbUser(t)
+			form := url.Values{"for_user": {onbUserID}, "view": {"monitors"}, "monitor_worker": {onbWorkerID}, "monitor_session": {monitor.SessionID},
+				"monitor_revision": {onbInviteID}, "monitor_action": {action}}
+			req := httptest.NewRequest(http.MethodPost, "/usage/monitor", strings.NewReader(form.Encode()))
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			res := httptest.NewRecorder()
+			srv.ServeHTTP(res, req)
+			if res.Code != http.StatusSeeOther {
+				t.Fatalf("plain form answered %d: %s", res.Code, res.Body.String())
+			}
+			next := httptest.NewRequest(http.MethodGet, res.Header().Get("Location"), nil)
+			for _, c := range res.Result().Cookies() {
+				next.AddCookie(c)
+			}
+			page := httptest.NewRecorder()
+			srv.ServeHTTP(page, next)
+			mustHave(t, page.Body.String(), "already sent to the Worker and cannot be recalled")
+		})
+	}
 }

@@ -809,7 +809,7 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 #### Scenario: Refuse a busy, private or different session without typing
 
 - **WHEN** the editor has a draft, a turn is running or begins while the receipt is written, a wakeup is pending, a client is attached, the session is unshared, preview-only or renamed to an unshared name before the keys, the profile is signed out or reports another login, or the request names another session or binding
-- **THEN** the Worker types nothing and answers busy, not shared, signed out or changed
+- **THEN** the Worker types nothing and answers busy, not shared, signed out or changed. A share change or hook event that arrives during the final checks waits for the store's write lock and lands after the keys
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)
 

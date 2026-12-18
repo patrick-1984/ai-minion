@@ -70,7 +70,8 @@ func (s *usageMonitorScheduler) clearContext(ctx context.Context, j store.Monito
 // contextClearRefusedBeforeInput classifies an error frame of the Worker
 // that proves the clear handler typed nothing: the Worker refused the
 // request before running it (preview-only, unshared, origin or access
-// refusal, unknown operation or arguments), or the handler refused before
+// refusal, no free operation slot, unknown operation or arguments), or the
+// handler refused before
 // any input. A withdrawal of access while the request ran, a lost stream
 // or a timeout proves nothing and stays uncertain.
 func contextClearRefusedBeforeInput(err error) (string, bool) {
@@ -83,6 +84,9 @@ func contextClearRefusedBeforeInput(err error) (string, bool) {
 		return "not_shared", true
 	case proto.CodeUnsupportedOp:
 		return "worker_update", true
+	case proto.CodeRateLimited:
+		// All operation slots were busy: the handler never ran.
+		return "busy", true
 	case proto.CodeInvalidArgument:
 		return "unavailable", true
 	}

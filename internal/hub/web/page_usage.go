@@ -952,12 +952,17 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 				}
 			}
 			if clearUnresolved {
-				message += " A context clear was already sent to the Worker and cannot be recalled. Its outcome is recorded when the Worker answers."
+				message += " " + clearUnresolvedNotice
 			}
 			w.Header().Set("HX-Trigger", "usage-monitor-changed")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = fmt.Fprint(w, `<p class="notice notice-positive">`+template.HTMLEscapeString(message)+`</p>`)
 			return
+		}
+		if clearUnresolved {
+			// A plain form (Stop managing, the no-script checkbox) is
+			// redirected: the next page shows the notice.
+			AddFlash(w, r, FlashWarning, clearUnresolvedNotice)
 		}
 	case "refresh":
 		usageRefresh(w, r, c)

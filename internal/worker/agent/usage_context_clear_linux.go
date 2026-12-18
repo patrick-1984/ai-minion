@@ -26,6 +26,13 @@ const (
 	usageContextClearCommand = "/clear"
 )
 
+// usageContextClearState adds the store's write lock, held across the final
+// checks and the keys.
+type usageContextClearState interface {
+	usageMaintenanceState
+	HoldWrites(context.Context) (func(), error)
+}
+
 type usageContextClearHost interface {
 	usageMonitorHost
 	ClearUsageMonitor(context.Context, term.PaneRef, string, string, ops.Cursor, string) error
@@ -33,7 +40,7 @@ type usageContextClearHost interface {
 
 func (e *Executor) registerUsageContextClear() {
 	host, hostOK := e.host.(usageContextClearHost)
-	state, stateOK := e.state.(usageMaintenanceState)
+	state, stateOK := e.state.(usageContextClearState)
 	if hostOK && stateOK && host.UsageMonitorSupported() && host.UsageMonitorInputSupported() &&
 		os.Geteuid() != 0 && os.Geteuid() == os.Getuid() {
 		e.Handle(ops.OpUsageContextClear, func(ctx context.Context, rq Request) (any, error) {
@@ -48,7 +55,7 @@ func usageContextClearKey(session string) string {
 	return ops.UsageID("usage-context-clear", session)
 }
 
-func (e *Executor) usageContextClear(ctx context.Context, rq Request, host usageContextClearHost, state usageMaintenanceState) (ops.UsageContextClearResult, error) {
+func (e *Executor) usageContextClear(ctx context.Context, rq Request, host usageContextClearHost, state usageContextClearState) (ops.UsageContextClearResult, error) {
 	result := func(status string) (ops.UsageContextClearResult, error) {
 		return ops.UsageContextClearResult{Status: status}, nil
 	}
@@ -125,12 +132,22 @@ func (e *Executor) usageContextClear(ctx context.Context, rq Request, host usage
 type usageContextClearRun struct {
 	executor *Executor
 	host     usageContextClearHost
-	state    usageMaintenanceState
+	state    usageContextClearState
 	args     ops.UsageContextClearArgs
 	grant    string
 	key      string
 	check    func(context.Context) string
 	receipt  store.UsageMaintenanceReceipt
+	// credentials is the profile's credential generation around the last
+	// exact-account proof.
+	credentials profileIdentityFiles
+}
+
+// credentialGeneration identifies the profile's stored login. Bookkeeping in
+// the metadata file is ignored; only the credential file counts.
+func credentialGeneration(p monitorProcess) profileIdentityFiles {
+	files := profileFiles(usageAccountProfile{"claude", p.profile}, p.home)
+	return profileIdentityFiles{first: files.first, valid: files.valid}
 }
 
 // record keeps a local outcome of the attempt. It holds no conversation
@@ -184,8 +201,14 @@ func (r *usageContextClearRun) verify(ctx context.Context, original *monitorSess
 	}
 	// The same exact-account proof as the guarded quota path: a sign-out
 	// or another login keeps the process binding but not the selection.
+	before := credentialGeneration(found.process)
 	switch status := nativeMonitorStatus(ctx, r.args.Monitor, found.process); status {
 	case "ready":
+		r.credentials = credentialGeneration(found.process)
+		if !before.matches(r.credentials) {
+			// The login changed while it was being checked.
+			return monitorSession{}, store.HarnessState{}, "unavailable"
+		}
 	case "signed_out", "changed", "unsupported":
 		return monitorSession{}, store.HarnessState{}, status
 	default:
@@ -277,17 +300,47 @@ func (r *usageContextClearRun) clear(ctx context.Context) string {
 	if composer.digest != empty.digest || composer.cursor != empty.cursor || composer.row != empty.row {
 		return r.finish(ctx, "busy")
 	}
-	if status := r.check(ctx); status != "" {
+	// Hold the store's write lock from the last checks through the keys.
+	// A share change (Hub or local command) and a lifecycle hook event are
+	// committed through this store, so they land either before the re-reads
+	// below, which then refuse, or after the keys. The pane lock is held too.
+	release, err := r.state.HoldWrites(ctx)
+	if err != nil {
+		return r.finish(ctx, "busy")
+	}
+	sent, status := r.submit(ctx, checked, again, composer)
+	release()
+	if status != "" {
 		return r.finish(ctx, status)
+	}
+	return r.finish(ctx, r.confirm(ctx, checked, evidence.NativeID, sent))
+}
+
+// submit makes the last re-reads, in this order: the credential generation
+// of the account proof, one lifecycle snapshot and the share and access
+// policy. Then it sends the keys in the tmux command queue that checks the
+// editor and the session name again. A change that lands within the few
+// milliseconds between these re-reads and the keys and is not serialized by
+// the store (a credential file written by another process) is not caught.
+func (r *usageContextClearRun) submit(ctx context.Context, checked monitorSession, evidence store.HarnessState, composer monitorComposer) (time.Time, string) {
+	if !r.credentials.matches(credentialGeneration(checked.process)) {
+		return time.Time{}, "changed"
+	}
+	final, ok, err := r.state.MonitorHarnessState(ctx, checked.session.Name, checked.pane.ID, "claude", checked.session.Created.Unix(), time.Now())
+	if err != nil || !ok || final.ProcessPID != checked.process.pid || final.ProcessBirth != checked.process.birth || !sameEvidence(evidence, final) {
+		return time.Time{}, "busy"
+	}
+	if status := r.check(ctx); status != "" {
+		return time.Time{}, status
 	}
 	sent := time.Now()
 	if err := r.host.ClearUsageMonitor(ctx, checked.pane, checked.session.HostID, checked.session.Name, composer.cursor, composer.row); err != nil {
 		if errors.Is(err, term.ErrPaneChanged) || errors.Is(err, term.ErrNotFound) {
-			return r.finish(ctx, "busy")
+			return time.Time{}, "busy"
 		}
-		return r.finish(ctx, "uncertain")
+		return time.Time{}, "uncertain"
 	}
-	return r.finish(ctx, r.confirm(ctx, checked, evidence.NativeID, sent))
+	return sent, ""
 }
 
 // confirm accepts only the start of a different conversation that the

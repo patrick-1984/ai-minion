@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -25,6 +26,19 @@ type usageContextClearTestHost struct {
 	*tmux.Host
 	beforeClear func()
 	afterClear  func()
+	// lastRead runs once on the first editor read after armed is set: the
+	// last read before the Worker's final checks.
+	armed    bool
+	lastRead func()
+}
+
+func (h *usageContextClearTestHost) UsageMonitorSnapshot(ctx context.Context, p term.PaneRef) (ops.Screen, error) {
+	screen, err := h.Host.UsageMonitorSnapshot(ctx, p)
+	if h.armed && h.lastRead != nil {
+		h.armed = false
+		h.lastRead()
+	}
+	return screen, err
 }
 
 func (h *usageContextClearTestHost) ClearUsageMonitor(ctx context.Context, p term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
@@ -162,6 +176,11 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 		{"turn_after_receipt", "busy", false},
 		{"signed_out", "signed_out", false},
 		{"other_account", "changed", false},
+		{"share_after_last_read", "not_shared", false},
+		{"turn_after_last_read", "busy", false},
+		{"login_after_last_read", "changed", false},
+		{"share_during_keys", "cleared", true},
+		{"turn_during_keys", "cleared", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var host *usageContextClearTestHost
@@ -216,6 +235,13 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 				otherHome, _ = start("other")
 			}
 
+			type commitResult struct {
+				at  time.Time
+				err error
+			}
+			committed := make(chan commitResult, 1)
+			var keysSent time.Time
+			var hook func()
 			record := func(p monitorSession, conversation string, kinds ...string) {
 				t.Helper()
 				for _, kind := range kinds {
@@ -231,8 +257,9 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 					case "session_clear":
 						event.Kind, event.Entity = "session_start", store.HarnessClearStart
 					}
-					if err := state.RecordHarnessEvent(t.Context(), grant, event); err != nil {
-						t.Fatal(err)
+					if err := state.RecordHarnessEvent(context.Background(), grant, event); err != nil {
+						t.Error(err)
+						return
 					}
 				}
 			}
@@ -284,6 +311,42 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+			case "share_after_last_read", "turn_after_last_read", "login_after_last_read":
+				// The change lands after every check but the final re-reads.
+				host.lastRead = func() {
+					switch tc.name {
+					case "share_after_last_read":
+						if err := state.SaveShare(store.ShareSelection{Mode: store.ShareNone}); err != nil {
+							t.Fatal(err)
+						}
+					case "turn_after_last_read":
+						record(current, thread, "turn_start")
+					default:
+						// Another process replaces the profile's stored login.
+						maintenanceTestWrite(t, filepath.Join(home, ".claude", ".credentials.json"), []byte(`{"replaced":true}`), 0o600)
+					}
+				}
+				wrapped := &usageContextClearTestState{Store: state, afterReceipt: func() { host.armed = true }}
+				ex.Handle(ops.OpUsageContextClear, func(ctx context.Context, rq Request) (any, error) {
+					return ex.usageContextClear(ctx, rq, host, wrapped)
+				})
+			case "share_during_keys", "turn_during_keys":
+				// A share change or a hook event that arrives while the Worker
+				// holds the store's write lock commits only after the keys.
+				host.beforeClear = func() {
+					go func() {
+						var err error
+						if tc.name == "share_during_keys" {
+							err = state.SaveShare(store.ShareSelection{Mode: store.ShareNone})
+						} else {
+							err = state.RecordHarnessEvent(context.Background(), grant, store.HarnessEvent{Harness: "claude", Session: current.session.Name,
+								Pane: current.pane.ID, Created: current.session.Created.Unix(), ProcessPID: current.process.pid, ProcessBirth: current.process.birth,
+								NativeID: ops.UsageID("claude-state-session", grant, thread), At: time.Now(), Kind: "turn_start", Entity: ops.UsageID("fixture-turn")})
+						}
+						committed <- commitResult{time.Now(), err}
+					}()
+					time.Sleep(300 * time.Millisecond)
+				}
 			case "turn_after_receipt":
 				// A wakeup starts a turn while the receipt is written.
 				wrapped := &usageContextClearTestState{Store: state, afterReceipt: func() { record(current, thread, "turn_start") }}
@@ -291,7 +354,15 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 					return ex.usageContextClear(ctx, rq, host, wrapped)
 				})
 			}
+			// The hooks of the harness run in other processes. They commit after
+			// the Worker releases the store's write lock.
+			var hooks sync.WaitGroup
+			t.Cleanup(hooks.Wait)
 			host.afterClear = func() {
+				keysSent = time.Now()
+				hooks.Go(func() { hook() })
+			}
+			hook = func() {
 				switch tc.name {
 				case "unconfirmed":
 				case "generic_start":
@@ -304,7 +375,7 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 						Created: current.session.Created.Unix(), ProcessPID: os.Getpid(), ProcessBirth: "another-generation",
 						NativeID: ops.UsageID("claude-state-session", grant, "a different synthetic conversation"), At: time.Now(), Kind: "session_start",
 						Entity: store.HarnessClearStart}
-					_ = state.RecordHarnessEvent(t.Context(), grant, event)
+					_ = state.RecordHarnessEvent(context.Background(), grant, event)
 				default:
 					record(current, "a new synthetic conversation", "session_clear", "heartbeat")
 				}
@@ -333,6 +404,12 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 				t.Fatalf("result = %q, want %q", got.Status, tc.wanted)
 			}
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "clear.fixture"), tc.cleared, "/clear\n")
+			if strings.HasSuffix(tc.name, "_during_keys") {
+				c := <-committed
+				if c.err != nil || !c.at.After(keysSent) {
+					t.Fatalf("a competing write committed before the keys: %v", c.err)
+				}
+			}
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), false, "")
 			if otherHome != "" {
 				assertMaintenanceFixtureFile(t, filepath.Join(otherHome, "clear.fixture"), false, "")
@@ -352,11 +429,12 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 					t.Fatalf("local record = %+v", receipt)
 				}
 				// A repeated attempt reports the recorded outcome and types nothing.
-				if again := contextClearTestCall(t, ex, owner, a); again.Status != tc.wanted {
+				// After the late share change the session refuses before the record is read.
+				if again := contextClearTestCall(t, ex, owner, a); again.Status != tc.wanted && (tc.name != "share_during_keys" || again.Status != "not_shared") {
 					t.Fatalf("replayed attempt = %q", again.Status)
 				}
 				assertMaintenanceFixtureFile(t, filepath.Join(home, "clear.fixture"), true, "/clear\n")
-			} else if late := tc.name == "renamed_unshared" || tc.name == "turn_after_receipt"; late {
+			} else if late := tc.name == "renamed_unshared" || tc.name == "turn_after_receipt" || strings.HasSuffix(tc.name, "_after_last_read"); late {
 				// Refused after the receipt: the record names the refusal.
 				if receipt.Attempt != a.AttemptID || receipt.Phase != tc.wanted {
 					t.Fatalf("late refusal record = %+v", receipt)

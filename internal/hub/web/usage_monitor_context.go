@@ -22,6 +22,10 @@ func contextClearHint(saved usageMonitorView, worker ops.WorkerInfo) string {
 	return ""
 }
 
+// clearUnresolvedNotice tells the owner that withdrawing could not recall a
+// clear that was already sent.
+const clearUnresolvedNotice = "A context clear was already sent to the Worker and cannot be recalled. Its outcome is recorded when the Worker answers."
+
 // ContextClearLine is the one passive line beside the setting.
 func (p usagePage) ContextClearLine() string {
 	return fmt.Sprintf("Minion types /clear about every %d hours, only when the session has been idle for %d minutes with no attached client and an empty editor. Switch it off here.",
