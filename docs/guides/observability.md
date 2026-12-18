@@ -147,7 +147,7 @@ The Hub uses SQLite. It retains a bounded set of comparable samples for the prec
 
 1. As a Hub administrator, open **Usage → Subscriptions → Details → OpenTelemetry series**. The same disclosure is available in **Accounts** while export is active.
 2. Copy the account key and a specific allowance key. Use those values to filter `minion.usage.account` and `minion.usage.window`. The authenticated `usage_list` account response exposes these as `metric_account` and `window_insights[i].metric_window` to administrators acting as themselves with full authority.
-3. Plot `minion.usage.consumed` and `minion.usage.expected` together, then plot `minion.usage.budget_gap` around a zero line. For a six-hour forecast select `minion.usage.hours=6`. Keep `minion.usage.evidence` separate when comparing a measured series with an estimate.
+3. Plot `minion.usage.consumed` and `minion.usage.expected` together, then plot `minion.usage.budget_gap` around a zero line. For a forecast six hours ahead select `minion.usage.hours=6`. Use `minion.usage.reset_forecast_consumed` for the forecast immediately before reset. Keep `minion.usage.evidence` separate when comparing a measured series with an estimate.
 4. Use `reading_age` and `native_check_age` to check freshness. A reset begins a new budget period. Do not sum percentages over time, across accounts, or between a general allowance and its model-specific sublimit.
 
 The Hub derives the opaque keys from a dedicated secret unique to that Hub. An alias edit or ordinary reset leaves them stable. The exporter uses bounded provider and scope categories. Unknown or model-specific labels use `other` and remain distinguishable by their opaque keys. Usage labels exclude account names, addresses, Worker identifiers, session and model names, paths, prompts and credentials. Access to the metrics backend still exposes utilization patterns.
@@ -162,11 +162,13 @@ All instruments below are gauges with prefix `minion.usage.`. Data can be absent
 | `window_duration`, `reset_in` | Length of the interval and time to reset in seconds |
 | `reading_age`, `native_check_age` | Seconds since measurement and since the matching native reply |
 | `forecast_consumed`, `forecast_risk` | Predicted percent used in 6, 12 or 24 hours. Risk 1 means green, 2 amber and 3 red. A reset at or before a horizon suppresses its projection |
+| `reset_forecast_consumed`, `reset_forecast_demand` | Projected percent used immediately before reset at the recent six-hour rate, using a shorter qualifying interval when needed. Consumption stops at 100%, and uncapped demand can exceed it |
+| `reset_forecast_risk`, `reset_forecast_coverage` | Exhaustion risk at reset (1 green, 3 red) and the actual seconds between readings used in the estimate. An exhausted allowance with no qualifying pair reports 100% and red. Demand and coverage are omitted |
 | `lookback_consumed`, `lookback_expected`, `lookback_budget_gap` | Points spent, budgeted and ahead or behind over the actual interval for a 1, 6, 12 or 24 hour comparison |
 | `lookback_relative_rate`, `lookback_coverage` | Change against the interval's budget in percent and the actual time between observations in seconds |
 | `lookback_compared_age` | Seconds since an earlier native check that returned the same balance. Actual spending remains unknown |
 
-`measured` uses the original observation. `if_unchanged` assumes an older balance still held when the same allowance was returned again. `native_reported` compares amounts from two qualifying native replies. Read [the budget calculation](usage.md#read-your-budget-at-a-glance) for examples.
+`measured` uses the original observation. `if_unchanged` assumes the returned balances were current when checked. `native_reported` uses qualifying native replies to establish the comparison. Reset forecasts carry the selected evidence and omit `minion.usage.hours`. [Budget calculation examples](usage.md#read-your-budget-at-a-glance)
 
 Each collection evaluates up to 128 distinct recent subscription candidates from approved Workers with a potentially usable allowance and up to 32 allowances per account. The same source and cycle rules as the dashboard still apply. The snapshot has a two-second read budget. A failed read omits usage from that collection.
 

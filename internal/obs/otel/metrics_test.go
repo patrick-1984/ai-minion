@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -183,6 +184,61 @@ func TestUsageMetricsRolloverAndSnapshotFailure(t *testing.T) {
 		}
 		if seenUsed != tc.present || seenRisk != tc.present || !seenTraffic {
 			t.Errorf("phase %d exported consumed=%t risk=%t traffic=%t", i, seenUsed, seenRisk, seenTraffic)
+		}
+	}
+}
+
+func TestUsageMetricsResetForecastEvidence(t *testing.T) {
+	t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "60000")
+	receiver := newMetricsReceiver(t)
+	m := NewMetrics()
+	var phase atomic.Int32
+	m.SetUsage(func(_ context.Context, now time.Time) ([]ops.UsageAccountRow, error) {
+		w := ops.UsageWindow{Scope: "general", Period: "rolling", UsedPercent: new(40.0),
+			DurationMS: new((7 * 24 * time.Hour).Milliseconds()), ResetsAt: new(now.Add(48 * time.Hour).UnixMilli())}
+		f := &ops.UsageResetForecast{Status: "estimated", Evidence: "native_reported", LookbackHours: 6, CoveredMS: 21600000,
+			UsedPercent: new(56.0), DemandPercent: new(56.0), Risk: "green"}
+		in := ops.UsageWindowInsight{Reading: "current", MeasuredAt: now.UnixMilli(), ResetForecast: f,
+			Forecasts: []ops.UsageForecast{{Status: "estimated", Hours: 6, UsedPercent: new(42.0), Risk: "green"}}}
+		switch phase.Load() {
+		case 1:
+			f.Status = "stale"
+		case 2:
+			f.Evidence = "private-unregistered-evidence"
+		case 3:
+			w.ResetsAt = new(now.UnixMilli())
+		case 4:
+			in.ResetForecast = nil
+		}
+		return []ops.UsageAccountRow{{UsageAccount: ops.UsageAccount{ID: "synthetic-account", Provider: "Anthropic", AuthMode: "subscription",
+			Windows: []ops.UsageWindow{w}}, WindowInsights: []ops.UsageWindowInsight{in}}}, nil
+	}, []byte("synthetic Hub key for reset forecast unit test"))
+	if err := m.Configure(t.Context(), metricsConfig(t, receiver.srv.URL, MetricsBasic), nil); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = m.Configure(context.Background(), MetricsConfig{Level: MetricsOff}, nil) })
+	for i, desc := range []string{"native reported", "stale", "private evidence", "reset passed", "absent"} {
+		phase.Store(int32(i))
+		if err := m.cur.Load().mp.ForceFlush(t.Context()); err != nil {
+			t.Fatalf("%s export: %v", desc, err)
+		}
+		want := map[string]float64{}
+		if i == 0 {
+			want = map[string]float64{"consumed": 56, "demand": 56, "risk": 1, "coverage": 21600}
+		}
+		for _, p := range receiver.points() {
+			name, ok := strings.CutPrefix(p.name, "minion.usage.reset_forecast_")
+			if !ok {
+				continue
+			}
+			value, ok := want[name]
+			if !ok || p.value != value || p.attrs["minion.usage.evidence"] != "native_reported" || p.attrs["minion.usage.hours"] != "" {
+				t.Errorf("%s: unexpected or duplicate point %v", desc, p)
+			}
+			delete(want, name)
+		}
+		if len(want) != 0 {
+			t.Errorf("%s: missing points %v", desc, want)
 		}
 	}
 }

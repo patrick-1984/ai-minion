@@ -37,7 +37,7 @@ windows:
 			w.MeasuredAt != 0 && w.MeasuredAt != checkedAt {
 			continue
 		}
-		point := Point{At: checkedAt, Used: *w.UsedPercent}
+		point := Point{At: checkedAt, Used: *w.UsedPercent, NativeRepeat: new(false)}
 		series := NativeWindow{
 			AccountID: raw.ID, Plan: raw.Plan, Scope: w.Scope, Unit: w.Unit, Period: w.Period,
 			Duration: *w.DurationMS, Reset: *w.ResetsAt, Points: []Point{point},
@@ -50,7 +50,8 @@ windows:
 			if last.At >= checkedAt || last.Used > point.Used {
 				continue windows
 			}
-			series.Points = checkpoints(n.Points, last.At, last.Used, point.At, point.Used)
+			point.NativeRepeat = new(last.Used == point.Used)
+			series.Points = checkpoints(n.Points, last, point)
 			break
 		}
 		out = append(out, series)
@@ -62,10 +63,22 @@ windows:
 // A repeated CLI response may be cached, so it cannot advance the measurement
 // clock or produce a zero-consumption measurement. Never mix in a session's trend.
 func MatchNative(a ops.UsageAccount, w ops.UsageWindow, native []NativeWindow, now int64) *ops.UsageNativeCheck {
+	return MatchNativeWithReset(a, w, native, now).Check
+}
+
+// NativeMatch keeps the reset candidate private until ResolveResetForecast
+// selects the evidence for the entire window insight.
+type NativeMatch struct {
+	Check         *ops.UsageNativeCheck
+	resetForecast *ops.UsageResetForecast
+}
+
+// MatchNativeWithReset derives both projections from the same authorized reply.
+func MatchNativeWithReset(a ops.UsageAccount, w ops.UsageWindow, native []NativeWindow, now int64) NativeMatch {
 	measured := w.MeasurementTime(a.ObservedAt)
 	if a.AuthMode != "subscription" || a.CustomEndpoint || a.EndpointOrigin != "" || a.Provider != "Anthropic" ||
 		!a.ClaudeQuotaSource() || w.MeasuredAt < 0 || w.MeasuredAt > a.ObservedAt || !w.InMeasuredCycle(measured, now) {
-		return nil
+		return NativeMatch{}
 	}
 	for _, series := range native {
 		if !series.matches(a, w) || len(series.Points) == 0 {
@@ -96,9 +109,37 @@ func MatchNative(a ops.UsageAccount, w ops.UsageWindow, native []NativeWindow, n
 				}
 			}
 		}
-		return &ops.UsageNativeCheck{CheckedAt: last.At, Pace: estimated.Pace,
-			ExpectedUsedPercent: estimated.ExpectedUsedPercent, BudgetDeltaPoints: estimated.BudgetDeltaPoints,
-			PaceDeltaPercent: estimated.PaceDeltaPercent, Forecasts: estimated.Forecasts, Lookbacks: estimated.Lookbacks}
+		return NativeMatch{
+			Check: &ops.UsageNativeCheck{CheckedAt: last.At, Pace: estimated.Pace,
+				ExpectedUsedPercent: estimated.ExpectedUsedPercent, BudgetDeltaPoints: estimated.BudgetDeltaPoints,
+				PaceDeltaPercent: estimated.PaceDeltaPercent, Forecasts: estimated.Forecasts, Lookbacks: estimated.Lookbacks},
+			resetForecast: nativeResetEstimate(w, measured, last, series.Points),
+		}
 	}
-	return nil
+	return NativeMatch{}
+}
+
+func nativeResetEstimate(w ops.UsageWindow, measured int64, last Point, points []Point) *ops.UsageResetForecast {
+	forecast := resetEstimate(w, last, points, "if_unchanged")
+	if forecast == nil || forecast.CoveredMS == 0 || last.At != measured || nativeMayBeCached(last) {
+		return forecast
+	}
+	// An equal check and measurement can anchor a change in returned
+	// amounts. An earlier endpoint that repeated its predecessor still
+	// depends on the freshness of that provider balance.
+	for _, p := range points {
+		if p.At == forecast.From {
+			if p.Used < last.Used && !nativeMayBeCached(p) {
+				forecast.Evidence = "native_reported"
+			}
+			break
+		}
+	}
+	return forecast
+}
+
+func nativeMayBeCached(p Point) bool {
+	// Legacy checkpoints could have replaced the first reply in the same
+	// slot, making an older repeat impossible to distinguish.
+	return p.NativeRepeat == nil || *p.NativeRepeat
 }

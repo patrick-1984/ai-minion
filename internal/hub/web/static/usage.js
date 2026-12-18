@@ -17,6 +17,7 @@
   let progressTimer;
   let openReadOnly = [];
   let restore = null;
+  let pointerStart = null;
 
   function text(node, value) {
     if (node.textContent !== value) node.textContent = value;
@@ -130,8 +131,19 @@
     const active = document.activeElement;
     if (!active || !target?.contains(active)) return;
     const row = active.closest('[data-key]');
-    if (row) restore = {key: row.dataset.key, control: active.dataset.control, details: active.closest('.usage-details:popover-open')?.id};
-    else if (active.id) restore = {id: active.id};
+    if (row) {
+      const own = active.popoverTargetElement;
+      const panel = active.closest('.usage-details:popover-open') || (own?.matches('.usage-details:popover-open') && own);
+      restore = {key: row.dataset.key, control: active.dataset.control, details: panel?.id};
+    } else if (active.id) restore = {id: active.id};
+  }
+
+  function openRowDetails(row, panel) {
+    const opener = row?.querySelector('button[type="button"][data-control="details"][popovertarget]');
+    if (!opener || opener.disabled || (panel && opener.popoverTargetElement !== panel)) return false;
+    opener.focus({preventScroll: true});
+    opener.click();
+    return true;
   }
 
   function restoreFocus() {
@@ -144,17 +156,36 @@
     }
     const row = Array.from(page.querySelectorAll('[data-key]')).find((item) => item.dataset.key === saved.key);
     const panel = saved.details && document.getElementById(saved.details);
-    if (panel && !panel.matches(':popover-open') && typeof panel.showPopover === 'function') panel.showPopover();
+    if (panel && !panel.matches(':popover-open') && !openRowDetails(row, panel)) panel.showPopover?.();
     const control = saved.control && Array.from(row?.querySelectorAll('[data-control]') || [])
       .find((item) => item.dataset.control === saved.control);
     const fallback = el('available-h') || page.querySelector('h1');
     if (fallback) fallback.setAttribute('tabindex', '-1');
-    (control || row || fallback)?.focus({preventScroll: true});
+    (control || panel || row || fallback)?.focus({preventScroll: true});
   }
 
+  // A drag across cells can yield a click on their common row even if
+  // the browser ends up selecting no text.
+  page.addEventListener('pointerdown', (event) => {
+    pointerStart = event.button === 0 ? {x: event.clientX, y: event.clientY} : null;
+  });
+  page.addEventListener('pointercancel', () => { pointerStart = null; });
   page.addEventListener('click', (event) => {
-    if (event.target.closest('#usage-batch-open')) bucketMode(true, true);
-    if (event.target.closest('#usage-batch-cancel')) bucketMode(false, true);
+    const start = pointerStart;
+    pointerStart = null;
+    const target = event.target;
+    if (target.closest('#usage-batch-open')) return bucketMode(true, true);
+    if (target.closest('#usage-batch-cancel')) return bucketMode(false, true);
+
+    // Keep the table semantics and the native popover button. Resolve it on
+    // each click so a sort or HTMX replacement cannot leave stale targets.
+    if (moving || event.defaultPrevented || event.button !== 0 || event.detail > 1 ||
+        event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    if (start && event.detail && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
+    const row = target.closest('.usage-table > tbody > tr');
+    if (!row || target.closest('a, button, input, select, textarea, label, form, details, summary, [popover], [data-control], [data-usage-choice], [contenteditable], [data-no-row]')) return;
+    if (document.getSelection()?.isCollapsed === false) return;
+    openRowDetails(row);
   });
   page.addEventListener('change', (event) => {
     if (!event.target.matches(selector)) return;
@@ -219,7 +250,9 @@
     for (const id of openReadOnly) {
       const panel = document.getElementById(id);
       if (panel?.tagName === 'DETAILS') panel.open = true;
-      else panel?.showPopover?.();
+      // Reopen the focused panel through its replacement button in
+      // restoreFocus, so Escape still has a live element to return to.
+      else if (restore?.details !== id) panel?.showPopover?.();
     }
     openReadOnly = [];
     if (el('batch-open')) bucketMode(false);

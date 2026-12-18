@@ -167,6 +167,102 @@ func readInsightWindow(t *testing.T, s *Store, w ops.WorkerInfo, now time.Time, 
 	return ops.UsageAccountRow{}, ops.UsageWindow{}, ops.UsageWindowInsight{}
 }
 
+func TestUsageResetForecastStoredSelection(t *testing.T) {
+	t.Run("first reply retained an older balance", func(t *testing.T) {
+		testUsageResetForecastStoredSelection(t, 20, "if_unchanged", true)
+	})
+	t.Run("first reply changed the balance", func(t *testing.T) {
+		testUsageResetForecastStoredSelection(t, 19, "measured", false)
+	})
+}
+
+func testUsageResetForecastStoredSelection(t *testing.T, initialUsed float64, firstEvidence string, firstRepeat bool) {
+	t.Helper()
+	s := openTest(t)
+	now, account, session := nativeCheckAccountFixture()
+	const owner = "usage-reset-observer"
+	w := ops.WorkerInfo{ID: monitorWorker(t, s, owner, 1), OwnerID: owner, Online: true}
+	const week = 7 * 24 * time.Hour
+	first := now.Add(time.Minute)
+	measured := first.Add(6 * time.Hour)
+	checked := measured.Add(30 * time.Minute)
+	reset := measured.Add(90 * time.Minute)
+	account.Windows = []ops.UsageWindow{insightReportWindow("general", week, reset, initialUsed)}
+	seedNativeCheckAccount(t, s, w, now, account, session)
+
+	check := func(at time.Time, used float64) {
+		t.Helper()
+		lease := claimNativeCheck(t, s, w, account.ID, at)
+		reply := account
+		reply.Windows = []ops.UsageWindow{insightReportWindow("general", week, reset, used)}
+		reply.ObservedAt = at.UnixMilli()
+		if err := s.CompleteUsagePoll(t.Context(), lease, &reply, "ready", 0, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(first, 20)
+	var repeated bool
+	if err := s.db.QueryRowContext(t.Context(), `SELECT json_extract(windows,'$[0].points[0].repeated') FROM usage_native_checks
+		WHERE worker_id=? AND account_id=?`, w.ID, account.ID).Scan(&repeated); err != nil || repeated != firstRepeat {
+		t.Fatalf("first accepted checkpoint repeat = %t, want %t (%v)", repeated, firstRepeat, err)
+	}
+	check(first.Add(30*time.Minute), 20)
+	check(measured, 32)
+	_, _, changed := readInsightWindow(t, s, w, measured, account.ID, week)
+	if f := changed.ResetForecast; f == nil || f.Evidence != firstEvidence || f.From != first.UnixMilli() ||
+		f.To != measured.UnixMilli() || f.DemandPercent == nil || *f.DemandPercent != 35 {
+		t.Fatalf("change with a matching check and native history: %+v", f)
+	}
+
+	check(checked, 32)
+	row, window, recent := readInsightWindow(t, s, w, checked, account.ID, week)
+	if window.UsedPercent == nil || *window.UsedPercent != 32 || recent.MeasuredAt != measured.UnixMilli() || recent.Reading != "older" ||
+		len(recent.Forecasts) != 3 || recent.Forecasts[0].Status != "reset" || recent.Forecasts[0].UsedPercent != nil || recent.NativeCheck == nil ||
+		recent.NativeCheck.CheckedAt != checked.UnixMilli() {
+		t.Fatalf("the check altered the measured or fixed-horizon evidence: %+v / %+v", window, recent)
+	}
+	f := recent.ResetForecast
+	if f == nil || f.Status != "estimated" || f.Evidence != "if_unchanged" || f.Partial || f.LookbackHours != 6 ||
+		f.From != first.Add(30*time.Minute).UnixMilli() || f.To != checked.UnixMilli() || f.CoveredMS != (6*time.Hour).Milliseconds() ||
+		f.UsedPoints == nil || *f.UsedPoints != 12 || f.UsedPercent == nil || *f.UsedPercent != 34 ||
+		f.DemandPercent == nil || *f.DemandPercent != 34 || f.Risk != "green" {
+		t.Fatalf("stored forecast used the wrong history or amount: %+v", f)
+	}
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded ops.UsageAccountRow
+	if err := json.Unmarshal(encoded, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(encoded), `"reset_forecast"`) != 1 || len(decoded.WindowInsights) != 1 ||
+		!reflect.DeepEqual(decoded.WindowInsights[0].ResetForecast, f) {
+		t.Fatalf("serialized account has a different or duplicate reset forecast: %s", encoded)
+	}
+	telemetry, err := s.ReadUsageTelemetry(t.Context(), checked)
+	if err != nil || len(telemetry) != 1 || len(telemetry[0].WindowInsights) != 1 ||
+		!reflect.DeepEqual(telemetry[0].WindowInsights[0].ResetForecast, f) {
+		t.Fatalf("telemetry snapshot disagrees with selected forecast: %+v, %v", telemetry, err)
+	}
+
+	expiredCheck := checked.Add(ops.UsageMeterMaxAge + time.Millisecond)
+	_, _, old := readInsightWindow(t, s, w, expiredCheck, account.ID, week)
+	if old.NativeCheck != nil || old.ResetForecast == nil || old.ResetForecast.Status != "stale" ||
+		old.ResetForecast.UsedPercent != nil || old.ResetForecast.DemandPercent != nil {
+		t.Fatalf("past freshness limit retained a forecast: %+v", old)
+	}
+	missing, err := json.Marshal(old.ResetForecast)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(missing, &fields); err != nil || len(fields) != 4 ||
+		string(fields["used_percent"]) != "null" || string(fields["demand_percent"]) != "null" {
+		t.Fatalf("unavailable projection must use null values and omit the evidence: %s (%v)", missing, err)
+	}
+}
+
 func TestUsageInsightsLegacyRedrawKeepsMeasurementAge(t *testing.T) {
 	s := openTest(t)
 	workers, _, started := usageFixture(t, s, 0)
@@ -269,6 +365,10 @@ func TestUsageInsightsCarriedWindowCannotSeedAnotherSession(t *testing.T) {
 		}
 		if !reflect.DeepEqual(got.Forecasts, want.Forecasts) || !reflect.DeepEqual(got.Lookbacks, want.Lookbacks) {
 			t.Errorf("%dh: B's forecast or history differs from an independent account given only B's samples", i+1)
+		}
+		if f := got.ResetForecast; !reflect.DeepEqual(f, want.ResetForecast) || f == nil ||
+			i == 0 && f.Status != "insufficient_history" || i == 1 && (f.Evidence != "measured" || !f.Partial || f.From != at.Add(-time.Hour).UnixMilli()) {
+			t.Errorf("%dh: reset forecast borrowed the carried endpoint or missed measured history: %+v", i+1, f)
 		}
 	}
 }

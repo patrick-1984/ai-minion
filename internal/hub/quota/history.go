@@ -11,13 +11,16 @@ import (
 // This limits each allowance to 146 checkpoints even under rapid updates.
 const spacing = hourMS / 6
 
+const resetLookbackHours = 6
+
 type Point struct {
-	At   int64   `json:"t"`
-	Used float64 `json:"p"`
+	At           int64   `json:"t"`
+	Used         float64 `json:"p"`
+	NativeRepeat *bool   `json:"repeated,omitempty"` // absent on measurements and legacy native checkpoints
 }
 
-func checkpoints(points []Point, then int64, old float64, now int64, used float64) []Point {
-	first := now - 24*hourMS - spacing
+func checkpoints(points []Point, previous, current Point) []Point {
+	first := current.At - 24*hourMS - spacing
 	out := make([]Point, 0, len(points)+2)
 	add := func(p Point) {
 		if p.At < first {
@@ -30,12 +33,12 @@ func checkpoints(points []Point, then int64, old float64, now int64, used float6
 		}
 	}
 	for _, p := range points {
-		if p.At < then {
+		if p.At < previous.At {
 			add(p)
 		}
 	}
-	add(Point{At: then, Used: old})
-	add(Point{At: now, Used: used})
+	add(previous)
+	add(current)
 	return out
 }
 
@@ -140,6 +143,58 @@ func near(points []Point, target int64) (Point, bool) {
 		}
 	}
 	return best, distance <= spacing
+}
+
+// resetEstimate uses the actual endpoint dates and preserves demand above the
+// cap. The caller has already checked the endpoint's identity and freshness.
+func resetEstimate(w ops.UsageWindow, end Point, points []Point, evidence string) *ops.UsageResetForecast {
+	status := "estimated"
+	if end.Used == 100 {
+		status = "exhausted"
+	}
+	first, partial := resetForecastStart(w, end, points)
+	if first.At == 0 {
+		if status == "exhausted" {
+			return &ops.UsageResetForecast{Status: status, LookbackHours: resetLookbackHours,
+				Evidence: evidence, UsedPercent: new(100.0), Risk: "red"}
+		}
+		return nil
+	}
+	covered := end.At - first.At
+	spent := end.Used - first.Used
+	estimate := end.Used + spent*float64(*w.ResetsAt-end.At)/float64(covered)
+	demand := round(estimate)
+	risk := "green"
+	if demand >= 100 {
+		risk = "red"
+	}
+	return &ops.UsageResetForecast{Status: status, Evidence: evidence, LookbackHours: resetLookbackHours,
+		From: first.At, To: end.At, CoveredMS: covered, Partial: partial, UsedPoints: new(round(spent)),
+		UsedPercent: new(min(100, demand)), DemandPercent: &demand, Risk: risk}
+}
+
+func resetForecastStart(w ops.UsageWindow, end Point, points []Point) (Point, bool) {
+	start := *w.ResetsAt - *w.DurationMS
+	minimum := max(1, min(hourMS, *w.DurationMS/20))
+	target := end.At - resetLookbackHours*hourMS
+	var full, partial Point
+	distance := spacing + 1
+	for _, p := range points {
+		if p.At < start || p.At > end.At-minimum || !(p.Used >= 0 && p.Used <= end.Used) {
+			continue
+		}
+		d := max(p.At, target) - min(p.At, target)
+		if target >= start && d < distance {
+			full, distance = p, d
+		}
+		if p.At >= target && (partial.At == 0 || p.At < partial.At) {
+			partial = p
+		}
+	}
+	if full.At != 0 {
+		return full, false
+	}
+	return partial, true
 }
 
 // Summary operates on the full authorized, deduplicated account projection

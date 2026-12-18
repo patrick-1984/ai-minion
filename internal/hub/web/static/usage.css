@@ -104,6 +104,8 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 .usage-table tbody th { font-weight: 600; }
 
 .usage-table tbody tr:hover { background: var(--row-hover); }
+.usage-page:not(:has(#usage-batch:not([hidden]))) .usage-table tbody tr:has(button[data-control="details"]) { cursor: pointer; }
+.usage-table [popover] { cursor: auto; }
 .usage-table tbody tr:focus-visible { outline-offset: -3px; }
 .usage-table .usage-numeric { text-align: end; font-variant-numeric: tabular-nums; }
 .usage-table .usage-choice { width: 1%; padding-inline: 8px; text-align: center; }
@@ -175,6 +177,18 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 }
 .usage-forecast[data-risk="amber"] .usage-estimate::before { border-radius: 0; transform: rotate(45deg); }
 .usage-forecast[data-risk="red"] .usage-estimate::before { border-radius: 1px; }
+.usage-reset-forecast { display: inline-flex; gap: 4px; align-items: baseline; white-space: nowrap; }
+.usage-reset-forecast-head { color: var(--text); font-weight: 650; }
+.usage-reset-value {
+  padding: .12em .35em; line-height: 1.15; border-radius: 4px;
+  border: 1px solid var(--border); background: var(--surface-subtle); color: var(--muted); font-weight: 700;
+}
+.usage-reset-forecast[data-risk="green"] .usage-reset-value { color: var(--positive); }
+.usage-reset-forecast[data-risk="red"] .usage-reset-value { color: var(--danger); }
+.usage-reset-value sup { position: relative; top: -.25em; font-size: .85em; line-height: 0; vertical-align: baseline; }
+.usage-reset-qualifier { font-size: .9em; font-weight: 550; }
+.usage-reset-forecast-details { margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; }
+.usage-reset-forecast-details .help { margin: 4px 0; }
 .usage-worker-inline { display: none; }
 .usage-worker-id { position: relative; display: inline-block; white-space: nowrap; font: 12px var(--mono, monospace); cursor: help; border-bottom: 1px dotted var(--muted); }
 .usage-worker-tip {
@@ -370,9 +384,27 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 /* A complete comparison row for each limit. Keep the titles on the same
    tracks so a second model never drifts into another allowance's forecast. */
 @container usage (min-width: 1260px) {
-  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(7.5rem, 9.25rem) minmax(4rem, 1fr) 3.8rem 4.3rem 5.7rem 16.5rem repeat(3, 4.2rem); }
-  #usage-subscriptions .usage-limits-cell, #usage-accounts .usage-account-usage { width: 57%; }
-  #usage-subscriptions th[scope="row"], #usage-accounts th[scope="row"] { width: 15%; }
+  #usage-subscriptions, #usage-accounts {
+    --usage-tracks: minmax(7.5rem, 9.25rem) minmax(3rem, 1fr) 3.8rem 4.3rem 5.7rem 16.5rem repeat(3, 4.2rem) 8rem;
+    --usage-comparison-width: 62%;
+    --usage-account-width: 11%;
+  }
+  #usage-accounts { --usage-account-width: 10%; }
+  .usage-page :is(#usage-subscriptions, #usage-accounts) { table-layout: fixed; }
+  .usage-page :is(#usage-subscriptions, #usage-accounts) :is(td, th) { padding-inline: 8px; }
+  .usage-page :is(#usage-subscriptions, #usage-accounts) th:has(> .th-sort) { padding-inline: 0; }
+  .usage-page :is(#usage-subscriptions, #usage-accounts) .usage-allowance-head { width: var(--usage-comparison-width); }
+  .usage-page :is(#usage-subscriptions, #usage-accounts) thead :is(th:first-child:not(.usage-choice), .usage-choice + th) { width: var(--usage-account-width); }
+  .usage-page :is(#usage-subscriptions, #usage-accounts) thead th:last-child,
+  .usage-page #usage-subscriptions thead .usage-extra, .usage-page #usage-accounts thead .usage-secondary { width: 5rem; }
+  .usage-page :is(#usage-subscriptions, #usage-accounts) thead :is(.usage-subscription-checked, .usage-account-checked) { width: 8rem; }
+  .usage-page #usage-accounts thead .usage-account-mode { width: 5.75rem; }
+  .usage-page #usage-accounts td.usage-wide { overflow-wrap: anywhere; }
+  .usage-page :is(#usage-subscriptions, #usage-accounts) thead .usage-choice { width: 2rem; }
+  .usage-page :is(#usage-subscriptions, #usage-accounts) .th-sort {
+    grid-template-columns: minmax(0, auto) 5px; align-items: center; gap: 4px;
+    min-width: 0; padding: 4px 6px; white-space: normal; font-size: 12px; line-height: 1.2;
+  }
   .usage-page :is(.usage-limit, .usage-limit-titles) {
     display: grid; grid-template-columns: var(--usage-tracks); column-gap: 8px; align-items: center;
   }
@@ -386,24 +418,30 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   .usage-page .usage-limit-used { grid-column: 3; }
   .usage-page .usage-limit-meta, .usage-limit .usage-prognosis { display: contents; }
   .usage-page .usage-header-compact, .usage-limit .usage-horizon, .usage-limit .usage-unit { display: none; }
-  .usage-limit .usage-forecast { justify-content: center; }
+  .usage-limit :is(.usage-forecast, .usage-reset-forecast) { justify-content: center; }
+  .usage-limit .usage-reset-value { flex: 1; text-align: center; }
   .usage-limit .usage-estimate { flex: 1; }
   .usage-page .usage-limit .usage-rate { font-size: 12px; font-weight: 550; }
 }
 @container usage (min-width: 1260px) and (max-width: 1760px) {
-  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3.6rem, 1fr) 3.25rem 3.75rem 5.3rem 7.25rem repeat(3, 3.85rem); }
-  .usage-page :is(#usage-subscriptions, #usage-accounts) :is(td, th) { padding-inline: 8px; }
+  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3rem, 1fr) 3.25rem 3.75rem 5.3rem 7.25rem repeat(3, 3.85rem) 7.25rem; }
   .usage-page :is(.usage-limit, .usage-limit-titles) { column-gap: 6px; }
   .usage-limit .usage-estimate { padding-inline: .24em; }
-  .usage-limit .usage-forecast { font-size: 11.5px; }
-  #usage-subscriptions th[scope="row"], #usage-accounts th[scope="row"] { min-width: 10.25rem; }
+  .usage-limit :is(.usage-forecast, .usage-reset-forecast) { font-size: 11.5px; }
 }
-@container usage (min-width: 1260px) and (max-width: 1500px) {
+@container usage (min-width: 1260px) and (max-width: 1599px) {
   #usage-accounts .usage-account-checked { display: none; }
   #usage-accounts .usage-checked-below { display: block; }
 }
+@container usage (min-width: 1260px) and (max-width: 1359px) {
+  #usage-subscriptions, #usage-accounts { --usage-comparison-width: 67%; }
+  #usage-subscriptions { --usage-account-width: 10.5%; }
+}
+@container usage (min-width: 1541px) and (max-width: 1599px) {
+  #usage-subscriptions { --usage-account-width: 10%; }
+}
 @container usage (min-width: 2100px) {
-  .usage-page .usage-limit-titles, .usage-limit .usage-forecast, .usage-page .usage-limit .usage-rate { font-size: 13px; }
+  .usage-page .usage-limit-titles, .usage-limit :is(.usage-forecast, .usage-reset-forecast), .usage-page .usage-limit .usage-rate { font-size: 13px; }
   .usage-page :is(.usage-limit, .usage-limit-titles) { column-gap: 12px; }
 }
 @container usage (max-width: 1259px) {
@@ -412,7 +450,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   .usage-limit .usage-prognosis { justify-content: space-between; gap: 3px 6px; }
   .usage-limit .usage-estimate { padding-inline: .3em; }
   .usage-limit-meta { justify-content: space-between; gap: 3px 6px; }
-  .usage-limit .usage-forecast { font-size: 11px; }
+  .usage-limit :is(.usage-forecast, .usage-reset-forecast) { font-size: 11px; }
 }
 @container usage (min-width: 601px) and (max-width: 879px) {
   .usage-page .usage-limit { grid-template-columns: minmax(5rem, 8rem) minmax(1.75rem, 1fr) max-content; }
@@ -483,9 +521,9 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 @container usage (min-width: 2100px) {
   #usage-subscriptions, #usage-accounts {
     /* Leave room for the reading age and gap while the meter takes the remaining space. */
-    --usage-tracks: minmax(8rem, 11rem) minmax(4rem, 1fr) 4rem 5rem 6.3rem clamp(17rem, 12cqi, 20rem) 15.5rem repeat(3, 5rem);
+    --usage-tracks: minmax(8rem, 11rem) minmax(3rem, 1fr) 4rem 5rem 6.3rem clamp(17rem, 11cqi, 20rem) 13.5rem repeat(3, 4.5rem) 8rem;
+    --usage-comparison-width: 67%;
   }
-  #usage-subscriptions .usage-limits-cell, #usage-accounts .usage-account-usage { width: 63%; }
   .usage-past-title { display: block; }
   .usage-past-title > span, .usage-lookbacks {
     display: grid; grid-template-columns: repeat(4, minmax(0,1fr)); gap: 3px; text-align: center;
@@ -511,13 +549,11 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   #usage-accounts .usage-worker-inline { display: block; margin-top: 3px; }
 }
 @container usage (min-width: 1260px) {
-  .usage-limit-titles .usage-forecast-head { grid-column: span 3; }
-  .usage-forecast-head > span {
-    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-top: 2px; font-size: 11px;
+  .usage-limit-titles .usage-forecast-head {
+    grid-column: span 4; display: grid; grid-template-columns: subgrid; row-gap: 2px;
   }
-}
-@container usage (min-width: 1750px) {
-  #usage-subscriptions tbody td:nth-child(2) { white-space: nowrap; }
+  .usage-forecast-head > :first-child { grid-column: 1 / -1; }
+  .usage-forecast-head > :not(:first-child) { font-size: 11px; }
 }
 @container usage (max-width: 600px) {
   #usage-limit-summary, #usage-limit-summary thead, #usage-limit-summary tbody { display: block; }
@@ -559,11 +595,11 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 @container usage (min-width: 2100px) {
   .usage-page .usage-rate .usage-budget-gap { font-size: 12px; }
 }
-@container usage (min-width: 1541px) {
-  #usage-subscriptions .usage-xl { min-width: 6rem; }
-}
 @container usage (min-width: 1600px) and (max-width: 1760px) {
-  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3.6rem, 1fr) 3.25rem 3.75rem 5.3rem 14.5rem repeat(3, 3.85rem); }
+  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3rem, 1fr) 3.25rem 3.75rem 5.3rem 14.5rem repeat(3, 3.85rem) 7.25rem; }
+  #usage-accounts { --usage-comparison-width: 61%; }
+  .usage-page #usage-accounts thead .usage-account-checked { width: 7.75rem; }
+  .usage-page #usage-accounts td.usage-account-checked { font-size: 12px; }
 }
 .usage-series .copy-field { margin: 4px 0 10px; }
 .usage-series .copy-value { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }

@@ -62,10 +62,16 @@ func acceptedUsageNativeWindows(body string, native []quota.NativeWindow) ([]quo
 		}
 		last := n.Points[len(n.Points)-1]
 		for _, w := range a.Windows {
+			measured := w.MeasurementTime(a.ObservedAt)
 			if w.Scope == n.Scope && w.Unit == n.Unit && w.Period == n.Period &&
 				w.DurationMS != nil && *w.DurationMS == n.Duration && w.ResetsAt != nil && *w.ResetsAt == n.Reset &&
 				w.UsedPercent != nil && *w.UsedPercent == last.Used &&
-				w.MeasuredAt >= 0 && w.MeasuredAt <= a.ObservedAt && w.MeasurementTime(a.ObservedAt) <= last.At {
+				w.MeasuredAt >= 0 && w.MeasuredAt <= a.ObservedAt && measured <= last.At {
+				// The merge retained an older measurement of this amount.
+				// This reply may be cached, even when it is the first receipt.
+				if measured < last.At {
+					n.Points[len(n.Points)-1].NativeRepeat = new(true)
+				}
 				return false
 			}
 		}

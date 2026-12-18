@@ -136,7 +136,12 @@ func addUsageWindowInsights(a *ops.UsageAccountRow, source storedUsageAccount, n
 			}
 		}
 		in := quota.Insight(w, a.ObservedAt, asOf, tr)
-		in.NativeCheck = native.match(a.UsageAccount, w, asOf)
+		matched := quota.MatchNativeWithReset(a.UsageAccount, w, native.windows, asOf)
+		in.NativeCheck = matched.Check
+		if in.NativeCheck != nil {
+			in.NativeCheck.WorkerID = native.workerID
+		}
+		in.ResetForecast = quota.ResolveResetForecast(w, a.ObservedAt, asOf, tr, matched)
 		a.WindowInsights = append(a.WindowInsights, in)
 	}
 }

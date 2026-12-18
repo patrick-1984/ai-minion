@@ -7219,6 +7219,64 @@
         ],
         "type": "object"
       },
+      "UsageResetForecast": {
+        "properties": {
+          "covered_ms": {
+            "type": "integer"
+          },
+          "demand_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "evidence": {
+            "type": "string"
+          },
+          "from": {
+            "type": "integer"
+          },
+          "lookback_hours": {
+            "type": "integer"
+          },
+          "partial": {
+            "type": "boolean"
+          },
+          "risk": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "to": {
+            "type": "integer"
+          },
+          "used_percent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "used_points": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "demand_percent",
+          "lookback_hours",
+          "status",
+          "used_percent"
+        ],
+        "type": "object"
+      },
       "UsageResponseTokens": {
         "properties": {
           "cache_read_tokens": {
@@ -7826,6 +7884,9 @@
           },
           "reading": {
             "type": "string"
+          },
+          "reset_forecast": {
+            "$ref": "#/components/schemas/UsageResetForecast"
           },
           "reset_in_ms": {
             "type": "integer"

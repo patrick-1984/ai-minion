@@ -64,6 +64,108 @@ func weekly(used float64, left int64) ops.UsageWindow {
 	return ops.UsageWindow{Scope: "general", Period: "rolling", DurationMS: new(weekMS), ResetsAt: new(instant + left*hourMS), UsedPercent: &used}
 }
 
+func TestResetForecastMeasured(t *testing.T) {
+	for _, tc := range []struct {
+		name                                  string
+		span, resetIn                         int64
+		previous, used, demand, capped, spent float64
+		risk                                  string
+	}{
+		{"six hours ending at measurement", 6 * hourMS, 3 * hourMS / 2, 20, 32, 35, 35, 12, "green"},
+		{"actual endpoint inside tolerance", 6*hourMS - 7*hourMS/60, 3 * hourMS / 2, 20, 32, 35.06, 35.06, 12, "green"},
+		{"uncapped demand from raw balances", 6 * hourMS, 60 * hourMS, 19.996, 32, 152.04, 100, 12, "red"},
+		{"exact cap", 6 * hourMS, 34 * hourMS, 20, 32, 100, 100, 12, "red"},
+		{"measured idle interval", 6 * hourMS, 60 * hourMS, 32, 32, 32, 32, 0, "green"},
+		{"exhausted with measured demand", 6 * hourMS, 6 * hourMS, 80, 100, 120, 100, 20, "red"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := weekly(tc.used, 0)
+			w.ResetsAt = new(instant + tc.resetIn)
+			points := []Point{{At: instant - tc.span, Used: tc.previous}, {At: instant, Used: tc.used}}
+			status := "estimated"
+			if tc.used == 100 {
+				status = "exhausted"
+			}
+			for _, now := range []int64{instant, instant + spacing} {
+				got := ResolveResetForecast(w, instant, now, Trend{Points: points}, NativeMatch{})
+				if got.Status != status || got.Evidence != "measured" || got.LookbackHours != 6 || got.Partial ||
+					got.From != points[0].At || got.To != instant || got.CoveredMS != tc.span || got.Risk != tc.risk ||
+					got.UsedPoints == nil || *got.UsedPoints != tc.spent || got.UsedPercent == nil || *got.UsedPercent != tc.capped ||
+					got.DemandPercent == nil || *got.DemandPercent != tc.demand {
+					t.Fatalf("reset forecast = %+v, want %g%% used, %g%% demand, %g points", got, tc.capped, tc.demand, tc.spent)
+				}
+			}
+		})
+	}
+}
+
+func TestResetForecastBoundaries(t *testing.T) {
+	reset := instant + hourMS
+	const fifteenMinutes = hourMS / 4
+	for _, tc := range []struct {
+		name, status        string
+		duration, from, now int64
+		used                float64
+		change              func(*ops.UsageWindow)
+	}{
+		{name: "first balance", status: "insufficient_history", duration: weekMS, now: instant, used: 30},
+		{name: "outside tolerance", status: "insufficient_history", duration: weekMS, from: instant - 6*hourMS - spacing - 1, now: instant, used: 30},
+		{name: "weekly interval too short", status: "insufficient_history", duration: weekMS, from: instant - hourMS + 1, now: instant, used: 30},
+		{name: "five-hour minimum", status: "estimated", duration: 5 * hourMS, from: instant - fifteenMinutes, now: instant, used: 30},
+		{name: "five-hour interval too short", status: "insufficient_history", duration: 5 * hourMS, from: instant - fifteenMinutes + 1, now: instant, used: 30},
+		{name: "oldest eligible within five-hour cycle", status: "estimated", duration: 5 * hourMS, from: instant - 4*hourMS, now: instant, used: 30},
+		{name: "cross-cycle point", status: "insufficient_history", duration: 5 * hourMS, from: instant - 4*hourMS - 1, now: instant, used: 30},
+		{name: "earlier amount regressed", status: "insufficient_history", duration: weekMS, from: instant - 6*hourMS, now: instant, used: 10},
+		{name: "expired", status: "reset", duration: weekMS, from: instant - 6*hourMS, now: reset, used: 30},
+		{name: "stale", status: "stale", duration: weekMS, from: instant - 6*hourMS, now: instant + ops.UsageMeterMaxAge.Milliseconds() + 1, used: 30},
+		{name: "future measurement", status: "unknown", duration: weekMS, from: instant - 6*hourMS, now: instant - 1, used: 30},
+		{name: "unbounded period", status: "unknown", duration: weekMS, now: instant, used: 30, change: func(w *ops.UsageWindow) { w.Period = "total" }},
+		{name: "unknown reset", status: "unknown", duration: weekMS, now: instant, used: 30, change: func(w *ops.UsageWindow) { w.ResetsAt = nil }},
+		{name: "unknown usage", status: "unknown", duration: weekMS, now: instant, used: 30, change: func(w *ops.UsageWindow) { w.UsedPercent = nil }},
+		{name: "invalid duration", status: "unknown", duration: 0, now: instant, used: 30},
+		{name: "invalid amount", status: "unknown", duration: weekMS, now: instant, used: math.NaN()},
+		{name: "invalid measurement clock", status: "unknown", duration: weekMS, now: instant, used: 30, change: func(w *ops.UsageWindow) { w.MeasuredAt = -1 }},
+		{name: "exhausted without interval", status: "exhausted", duration: weekMS, now: instant, used: 100},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := weekly(tc.used, 1)
+			w.DurationMS = new(tc.duration)
+			if tc.change != nil {
+				tc.change(&w)
+			}
+			var points []Point
+			if tc.from != 0 {
+				points = append(points, Point{At: tc.from, Used: 20})
+				if tc.status == "estimated" && tc.from < instant-hourMS {
+					points = append(points, Point{At: instant - hourMS, Used: 28})
+				}
+			}
+			points = append(points, Point{At: instant, Used: tc.used})
+			got := ResolveResetForecast(w, instant, tc.now, Trend{Points: points}, NativeMatch{})
+			if got.Status != tc.status || got.LookbackHours != 6 {
+				t.Fatalf("reset forecast = %+v, want status %q", got, tc.status)
+			}
+			switch tc.status {
+			case "estimated":
+				if !got.Partial || got.From != tc.from || got.To != instant || got.CoveredMS != instant-tc.from ||
+					got.UsedPoints == nil || *got.UsedPoints != 10 {
+					t.Fatalf("short interval did not retain the oldest eligible observation: %+v", got)
+				}
+			case "exhausted":
+				if got.Evidence != "measured" || got.Risk != "red" || got.UsedPercent == nil || *got.UsedPercent != 100 ||
+					got.DemandPercent != nil || got.From != 0 || got.To != 0 || got.CoveredMS != 0 || got.UsedPoints != nil {
+					t.Fatalf("exhaustion invented history or omitted the cap: %+v", got)
+				}
+			default:
+				if got.Evidence != "" || got.Risk != "" || got.UsedPercent != nil || got.DemandPercent != nil || got.From != 0 ||
+					got.To != 0 || got.CoveredMS != 0 || got.UsedPoints != nil || got.Partial {
+					t.Fatalf("unavailable evidence produced a forecast or interval: %+v", got)
+				}
+			}
+		})
+	}
+}
+
 func TestInsightBoundaries(t *testing.T) {
 	for _, tc := range []struct {
 		used  float64
@@ -220,7 +322,7 @@ func TestTrendIsolation(t *testing.T) {
 func TestLookbacksUseMeasuredIntervals(t *testing.T) {
 	// At 12 hours the start sample is five minutes late. The budget must
 	// use actual covered milliseconds, including across clock changes.
-	points := []Point{{instant - 24*hourMS, 30}, {instant - 12*hourMS + spacing/2, 44}, {instant - 6*hourMS, 50}, {instant - hourMS, 50}}
+	points := []Point{{At: instant - 24*hourMS, Used: 30}, {At: instant - 12*hourMS + spacing/2, Used: 44}, {At: instant - 6*hourMS, Used: 50}, {At: instant - hourMS, Used: 50}}
 	in := Insight(weekly(50, 84), instant, instant, Trend{Points: points})
 	if len(in.Lookbacks) != 4 {
 		t.Fatal("missing horizons")
@@ -242,14 +344,14 @@ func TestLookbacksUseMeasuredIntervals(t *testing.T) {
 			t.Errorf("comparison +%dh is %+v", want.hours, p)
 		}
 	}
-	v := Insight(weekly(4, 160), instant, instant, Trend{Points: []Point{{instant - hourMS - spacing - 1, 2}}})
+	v := Insight(weekly(4, 160), instant, instant, Trend{Points: []Point{{At: instant - hourMS - spacing - 1, Used: 2}}})
 	if v.Lookbacks[0].Status != "insufficient_history" || v.Lookbacks[2].Status != "reset_boundary" || v.Lookbacks[2].Observation != nil {
 		t.Error("invented history")
 	}
 	var samples []Point
 	for i := int64(0); i < 3600; i++ {
 		at := instant - (3600-i)*60000
-		samples = checkpoints(samples, at, 40, at+60000, 41)
+		samples = checkpoints(samples, Point{At: at, Used: 40}, Point{At: at + 60000, Used: 41})
 	}
 	if len(samples) > 146 || samples[0].At < instant-24*hourMS-spacing || samples[len(samples)-1].At != instant {
 		t.Errorf("unbounded or lost samples: %d", len(samples))
