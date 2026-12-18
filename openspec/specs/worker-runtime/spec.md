@@ -166,3 +166,12 @@ The Worker SHALL use private state storage, keep a backup before applying pendin
 [Source](../../../internal/cli/worker_status.go) · [TestWorkerStatusDoesNotInitializeDatabase](../../../internal/cli/worker_status_test.go)
 
 <!-- transition {"id":"worker-runtime.inspect-missing","from":"worker-runtime.inspect","to":"worker-runtime.state-absent","actor":"operator","event":"read-state","outcome":"absent","entry":true,"end":true,"expect":{"database_created":false},"source":["code:internal/cli/worker_status.go","cli:worker status"],"paths":["internal/worker/store/read.go","internal/worker/agent/status.go"],"test":"internal/cli/worker_status_test.go::TestWorkerStatusDoesNotInitializeDatabase","via":["test"],"logs":[],"noLog":"The test checks the filesystem after status."} -->
+
+#### Scenario: Upgrade and roll back a populated store of an earlier release
+
+- **WHEN** the current Worker opens a populated store of v0.35.15 (enrollment, saved sharing, usage policy and an attributed native observation), and the v0.35.15 executable later opens it again
+- **THEN** a private backup precedes migration 0021, the data and the attribution survive, the old executable refuses the newer schema with schema_too_new, and the restored backup opens in the old executable with its data
+
+[Source](../../../internal/worker/store/migrate.go) · [TestPopulatedV03515StoreUpgradesAndRollsBack](../../../internal/worker/store/upgrade_v03515_test.go)
+
+<!-- transition {"id":"worker-runtime.migration-populated","from":"worker-runtime.state-locked","to":"worker-runtime.state-open","actor":"worker","event":"open-db","outcome":"migrated","guard":"populated store of an earlier release","expect":{"backup_private":true,"data_preserved":true,"attribution_preserved":true,"old_executable_refused":true,"backup_restores":true},"source":["code:internal/worker/store/migrate.go","migration:worker/0021_usage_maintenance"],"paths":["internal/worker/store/db.go","internal/worker/agent/selfupdate.go"],"test":"internal/worker/store/upgrade_v03515_test.go::TestPopulatedV03515StoreUpgradesAndRollsBack","via":["test"],"logs":[],"noLog":"The test opens the upgraded, refused and restored stores directly."} -->
