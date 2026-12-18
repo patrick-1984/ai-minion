@@ -831,6 +831,7 @@ internal/hub/api/h_workers_remove.go	runtime	hub-worker-supervision
 internal/hub/api/h_workers_remove_test.go	test	hub-worker-supervision
 internal/hub/api/handlers.go	runtime	hub-operation-dispatch
 internal/hub/api/handlers_test.go	test	hub-operation-dispatch
+internal/hub/api/held_reply_test.go	test	hub-worker-routing
 internal/hub/api/helpers_test.go	fixture	hub-operation-dispatch
 internal/hub/api/json.go	runtime	hub-operation-dispatch
 internal/hub/api/json_test.go	test	hub-operation-dispatch
@@ -1119,6 +1120,7 @@ internal/hub/server/rdp_access.go	runtime	rdp-desktops
 internal/hub/server/rdp_connect.go	runtime	rdp-desktops
 internal/hub/server/rdp_desktop_api_test.go	test	rdp-desktops
 internal/hub/server/rdp_desktop_fix_test.go	test	rdp-desktops
+internal/hub/server/rdp_desktop_round2_test.go	test	rdp-desktops
 internal/hub/server/rdp_desktop_test.go	test	rdp-desktops
 internal/hub/server/rdp_drag.go	runtime	rdp-desktops
 internal/hub/server/rdp_effects.go	runtime	rdp-desktops
@@ -1726,6 +1728,7 @@ internal/hub/workers/fence_test.go	test	hub-worker-connection
 internal/hub/workers/final_admission_test.go	test	hub-session-access
 internal/hub/workers/grant_use.go	runtime	hub-session-access
 internal/hub/workers/grant_use_test.go	test	hub-session-access
+internal/hub/workers/held_reply_test.go	test	hub-worker-routing
 internal/hub/workers/helpers_test.go	fixture	hub-worker-connection
 internal/hub/workers/hidden.go	runtime	hub-session-events
 internal/hub/workers/hidden_test.go	test	hub-session-events
