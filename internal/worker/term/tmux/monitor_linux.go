@@ -142,6 +142,47 @@ func (h *Host) RestartUsageMonitor(ctx context.Context, pane term.PaneRef, sid s
 	return errors.New("tmux did not confirm the harness restart command")
 }
 
+// ClearUsageMonitor accepts only Claude's fixed local clear command. Like
+// [Host.RestartUsageMonitor], the check of its empty composer on a detached,
+// single-pane window runs in the same tmux command queue as the keys, with no
+// intervening Worker write or pane lookup. A refusal sends nothing.
+func (h *Host) ClearUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) ||
+		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
+		return term.ErrPaneChanged
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return err
+	}
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	okToken, err := newToken("ok")
+	if err != nil {
+		return err
+	}
+	refusedToken, err := newToken("refused")
+	if err != nil {
+		return err
+	}
+	composer := monitorPredicate(pane, sid, cursor, row)
+	predicate := "#{==:" + composer + "#{==:#{window_panes},1}#{==:#{session_windows},1},111}"
+	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
+		"send-keys -t "+quoted+" -l /clear ; send-keys -t "+quoted+" Enter ; display-message -p "+okToken,
+		"display-message -p "+refusedToken)
+	if lines := strings.Fields(string(out)); len(lines) > 0 {
+		switch lines[len(lines)-1] {
+		case okToken:
+			return nil
+		case refusedToken:
+			return term.ErrPaneChanged
+		}
+	}
+	return errors.New("tmux did not confirm the harness clear command")
+}
+
 // UsageMonitorDetached checks the detached, single-pane boundary for a
 // dedicated account reader. It never writes terminal input.
 func (h *Host) UsageMonitorDetached(ctx context.Context, pane term.PaneRef, sid string) bool {

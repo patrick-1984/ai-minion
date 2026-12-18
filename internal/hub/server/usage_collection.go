@@ -150,6 +150,7 @@ func registerUsageCollection(ctx context.Context, env *Env, st *store.Store, r *
 	env.OnStart(func(context.Context) error {
 		group.Go(func() { monitors.run(run) })
 		group.Go(func() { monitors.runMaintenance(run) })
+		group.Go(func() { monitors.runContextClear(run) })
 		return nil
 	})
 	svc.Registry().OnAdd(func(w workers.Online, sess workers.OpSession) {

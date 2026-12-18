@@ -1129,6 +1129,8 @@ internal/hub/server/tls_served.go	runtime	hub-runtime
 internal/hub/server/tls_served_test.go	test	hub-runtime
 internal/hub/server/usage_collection.go	runtime	hub-usage
 internal/hub/server/usage_collector_boundary_test.go	test	hub-usage
+internal/hub/server/usage_context_clear.go	runtime	subscription-monitors
+internal/hub/server/usage_context_clear_test.go	test	subscription-monitors
 internal/hub/server/usage_http_verification_test.go	test	hub-usage
 internal/hub/server/usage_inventory_refresh_test.go	test	hub-usage
 internal/hub/server/usage_legacy_endpoint_test.go	test	hub-usage
@@ -1274,6 +1276,7 @@ internal/hub/store/migrations/0068_usage_maintenance.sql	migration	subscription-
 internal/hub/store/migrations/0069_usage_private_prompt.sql	migration	subscription-monitors
 internal/hub/store/migrations/0070_usage_monitor_handoff.sql	migration	subscription-monitors
 internal/hub/store/migrations/0071_usage_native_checks.sql	migration	hub-usage
+internal/hub/store/migrations/0072_usage_context_clear.sql	migration	subscription-monitors
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
 internal/hub/store/oidc_refresh.go	runtime	hub-federation
@@ -1335,6 +1338,8 @@ internal/hub/store/usage_buckets.go	runtime	hub-usage
 internal/hub/store/usage_claude.go	runtime	hub-usage
 internal/hub/store/usage_claude_test.go	test	hub-usage
 internal/hub/store/usage_collector.go	runtime	hub-usage
+internal/hub/store/usage_context_clear.go	runtime	subscription-monitors
+internal/hub/store/usage_context_clear_test.go	test	subscription-monitors
 internal/hub/store/usage_insights.go	runtime	hub-usage
 internal/hub/store/usage_insights_test.go	test	hub-usage
 internal/hub/store/usage_limits_test.go	test	hub-usage
@@ -1653,6 +1658,8 @@ internal/hub/web/usage_display_order_test.go	test	hub-usage
 internal/hub/web/usage_forecast.go	runtime	hub-usage
 internal/hub/web/usage_forecast_basis_test.go	test	hub-usage
 internal/hub/web/usage_limit_rows_test.go	test	hub-usage
+internal/hub/web/usage_monitor_context.go	runtime	subscription-monitors
+internal/hub/web/usage_monitor_context_test.go	test	subscription-monitors
 internal/hub/web/usage_monitor_group.go	runtime	subscription-monitors
 internal/hub/web/usage_monitor_group_test.go	test	subscription-monitors
 internal/hub/web/usage_monitor_status.go	runtime	subscription-monitors
@@ -2048,6 +2055,8 @@ internal/ops/testdata/derived.golden	fixture	hub-operation-dispatch
 internal/ops/testdata/openapi.golden.json	fixture	hub-operation-dispatch
 internal/ops/testdata/screen.golden.json	fixture	worker-session-host
 internal/ops/usage.go	contract	hub-usage
+internal/ops/usage_context_clear.go	contract	subscription-monitors
+internal/ops/usage_context_clear_test.go	test	subscription-monitors
 internal/ops/usage_label_test.go	test	hub-usage
 internal/ops/usage_maintenance.go	contract	subscription-monitors
 internal/ops/usage_maintenance_test.go	test	subscription-monitors
@@ -2561,6 +2570,9 @@ internal/worker/agent/usage_active_exporter_test.go	test	worker-linux-profiles
 internal/worker/agent/usage_claude_quota.go	runtime	worker-usage
 internal/worker/agent/usage_claude_quota_test.go	test	worker-usage
 internal/worker/agent/usage_claude_recovery_linux_test.go	test	worker-usage
+internal/worker/agent/usage_context_clear_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_context_clear_linux_test.go	test	worker-session-operations
+internal/worker/agent/usage_context_clear_other.go	runtime	worker-session-operations
 internal/worker/agent/usage_credential_boundary_test.go	test	worker-usage
 internal/worker/agent/usage_enrollment_verification_test.go	test	worker-usage
 internal/worker/agent/usage_maintenance.go	runtime	worker-session-operations
@@ -3293,6 +3305,7 @@ test/e2e/share_hub_unix_test.go	test	hub-session-events
 test/e2e/share_privacy_unix_test.go	test	hub-session-events
 test/e2e/share_residual_unix_test.go	test	hub-session-events
 test/e2e/usage_claude_quota_linux_test.go	test	hub-usage
+test/e2e/usage_context_clear_linux_test.go	test	subscription-monitors
 test/e2e/usage_maintenance_linux_test.go	test	subscription-monitors
 test/e2e/usage_monitor_linux_test.go	test	subscription-monitors
 test/e2e/usage_native_unix_test.go	test	worker-usage

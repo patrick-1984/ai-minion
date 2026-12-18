@@ -29,6 +29,7 @@ type usageMonitorView struct {
 	OfferPrivate     bool
 	FirstAccount     bool
 	UpdateHint       string
+	ClearHint        string
 	ProcessHint      string
 	hasStart, recent bool
 	customEndpoint   bool
@@ -156,6 +157,7 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 		}
 		view.UpdateHint = monitorUpdateHint(view, current, worker)
 		view.CanMaintain = view.UpdateHint == ""
+		view.ClearHint = contextClearHint(view, worker)
 		monitors.noteSelection(&view, current, worker)
 		monitors.sessions[key] = view
 		monitors.SavedMonitors = append(monitors.SavedMonitors, view)
@@ -590,6 +592,15 @@ func setUsageMonitor(r *http.Request, c OpCaller) string {
 			return "Reload Subscription monitors to review the current session and account before resuming."
 		}
 	case "disable":
+		args.Revision = r.PostForm.Get("monitor_revision")
+	case "context":
+		choice := r.PostForm.Get("monitor_keep_small")
+		if choice != "" && choice != "yes" {
+			return "Choose whether to keep the conversation context small."
+		}
+		enabled := choice == "yes"
+		args.Enabled = true
+		args.KeepSmall = &enabled
 		args.Revision = r.PostForm.Get("monitor_revision")
 	case "maintenance":
 		choice := r.PostForm.Get("monitor_auto_update")

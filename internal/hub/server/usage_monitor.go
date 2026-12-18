@@ -26,6 +26,7 @@ type usageMonitorScheduler struct {
 	log             *slog.Logger
 	wake            chan struct{}
 	maintenanceWake chan struct{}
+	clearWake       chan struct{}
 }
 
 func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *workers.Service, rt *workers.Router) (*usageMonitorScheduler, error) {
@@ -40,6 +41,7 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 	s := &usageMonitorScheduler{
 		db: st, online: svc.Registry().Get, call: rt.CallUsageMonitor,
 		audit: alog.Record, log: cfg.logger(), wake: make(chan struct{}, 1), maintenanceWake: make(chan struct{}, 1),
+		clearWake: make(chan struct{}, 1),
 	}
 	err = api.HandleTyped(r, ops.OpUsageMonitorSet, func(ctx context.Context, c *api.Call, a ops.UsageMonitorSetArgs) (ops.UsageMonitorSetResult, error) {
 		owner := c.Principal.UserID
@@ -79,6 +81,12 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 		if a.SavedAction == "resume_and_update" {
 			action = "usage_monitor.resume_and_update"
 		}
+		if a.KeepSmall != nil {
+			action = "usage_monitor.context_off"
+			if *a.KeepSmall {
+				action = "usage_monitor.context_on"
+			}
+		}
 		record := func(tx store.Execer) error {
 			return alog.RecordTx(ctx, tx, audit.Event{Actor: owner, Action: action, Target: a.WorkerID, Outcome: "success"})
 		}
@@ -101,6 +109,10 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 				case s.maintenanceWake <- struct{}{}:
 				default:
 				}
+			}
+			select {
+			case s.clearWake <- struct{}{}:
+			default:
 			}
 			select {
 			case s.wake <- struct{}{}:

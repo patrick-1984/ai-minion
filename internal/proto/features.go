@@ -93,6 +93,11 @@ const (
 	// FeatureUsageMaintenanceV1 adds a separate owner opt-in and guarded
 	// release check, update and restart of an eligible monitored harness.
 	FeatureUsageMaintenanceV1 = "usage.maintenance.v1"
+	// FeatureUsageContextClearV1: a Linux Worker whose host supports guarded
+	// monitor input serves usage_context_clear. It types only the harness's
+	// fixed clear command into a verified idle, empty editor of a managed
+	// monitor. The Hub schedules no clear for a Worker without it.
+	FeatureUsageContextClearV1 = "usage.context_clear.v1"
 	// FeatureSessionInstanceV1 is reserved for the whole instance contract:
 	// instance ids in sessions_list, instance-aware session events, and the
 	// refusal of a target that names another instance than the session behind

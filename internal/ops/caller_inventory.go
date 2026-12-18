@@ -373,6 +373,8 @@ var callerInventory = []OpCallers{
 		MaxArgs: proto.StreamFrameLimit, Enforcement: EnforceOpServer},
 	{Op: OpTargetResolve, Classes: []CallerClass{CallerWorkerSelf, CallerNomination, CallerDirectGrant, CallerBoundKey},
 		Resource: CallResourceWorkers, Target: TargetFromNone, HubAnswers: true, MaxArgs: smallArgs, Enforcement: EnforceHub},
+	{Op: OpUsageContextClear, Classes: []CallerClass{CallerUser},
+		Resource: CallResourceSession, Target: TargetFromTarget, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: OpUsageMaintenance, Classes: []CallerClass{CallerUser},
 		Resource: CallResourceSession, Target: TargetFromTarget, MaxArgs: smallArgs, Enforcement: EnforceOpServer},
 	{Op: OpWorkerDebug, Classes: []CallerClass{CallerUser, CallerAPIKey},

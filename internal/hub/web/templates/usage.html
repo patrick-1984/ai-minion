@@ -633,6 +633,7 @@
   <p>The Hub checks monitors about every five minutes. Compatible native quota checks work with unshared sessions. The Hub skips refresh prompts when it has quota readings or account activity from the past 15 minutes.</p>
   <p>Codex reads limits without a model call. Claude Code tries the native reader first. An eligible Claude monitor can use one isolated Haiku turn with the fixed message <q>{{$p.MonitorPrompt}}</q>. It uses a small amount of quota and leaves the conversation and its selected model alone. The Worker rechecks Haiku and the current login before every attempt, including after updates.</p>
   <p>Manage enables native checks for private sessions. An eligible private session can separately allow the Haiku fallback in Details. The Worker requires an idle session with no attached client or draft. Console sharing stays as you set it.</p>
+  <p>Manage also keeps a Claude Code conversation small: about every 12 hours the Worker types /clear into an idle session that allows input, with no attached client and an empty editor. Switch it off in Details.</p>
   <p>Keep harness updated lets the Worker update a supported installation. It can restart an idle native Claude Code session or a dedicated Codex monitor. A standard Codex conversation continues running its current version until you restart it.</p>
 {{end}}
 
@@ -749,6 +750,23 @@
         {{if or $m.CanMaintain $m.AutoUpdate}}
         <p class="help">{{if eq $m.Harness "codex"}}Only dedicated readers restart automatically. For a dedicated reader, run <code>minion worker codex-monitor</code> in its own eligible tmux pane. An ordinary Codex conversation keeps running until you restart it.{{else}}The Worker can restart an idle Claude Code session and resume the same conversation after verifying the installation and session.{{end}}</p>
         {{else}}<p class="muted">{{$m.UpdateHint}}. Automatic updates require an eligible subscription session and a Worker that supports harness maintenance.</p>{{end}}
+      </section>
+      <section class="usage-window" aria-labelledby="context-{{$id}}">
+        <h4 id="context-{{$id}}">Conversation context</h4>
+        {{if $m.Selected}}
+        <form class="usage-auto-inline" method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-trigger="change" hx-target="#usage-result" hx-disabled-elt="find input[type=checkbox]">
+          {{template "usage_form_state" $p}}{{template "usage_monitor_target" $m}}
+          <input type="hidden" name="monitor_action" value="context">
+          <label class="usage-check"><input type="checkbox" name="monitor_keep_small" value="yes" data-control="keep-small"{{if $m.KeepSmall}} checked{{end}}>Keep context small<span class="sr-only"> for {{$m.Name}} on {{$m.WorkerName}}</span></label>
+          <noscript><button type="submit" class="btn btn-secondary usage-compact">Save context setting</button></noscript>
+        </form>
+        <p class="help" data-context-line>{{$p.ContextClearLine}}</p>
+        {{end}}
+        <p data-context-status>{{$m.ContextLabel}}</p>
+        {{with $m.ContextHelp}}<p class="help">{{.}}</p>{{end}}
+        {{if or $m.LastClear (and $m.KeepSmall $m.NextClear $m.Selected)}}
+        <dl class="usage-facts">{{if $m.LastClear}}<div><dt>Last cleared</dt><dd>{{$p.At $m.LastClear}}</dd></div>{{end}}{{if and $m.KeepSmall $m.NextClear $m.Selected}}<div><dt>Next clear check</dt><dd>{{$p.At $m.NextClear}}</dd></div>{{end}}</dl>
+        {{end}}
       </section>
       {{else}}<p>{{$m.Mode}}</p>{{end}}
       {{if and $m.OfferPrivate (or (not $m.PrivatePrompt) (and $m.Retired (ne $m.Binding $m.ResumeBinding)))}}
