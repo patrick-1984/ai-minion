@@ -45,16 +45,29 @@ func TestMonitorDashboardDistinguishesIntentAndOutcome(t *testing.T) {
 	srv := onbUser(t)
 	view := func() string { return mainOf(t, onbGet(t, srv, "/usage?view=monitors").Body.String()) }
 	body := view()
-	mustHave(t, body, "1</strong> active", "3</strong> paused", "1 update blocked", "Resume 3 verified sessions",
-		"Resume 3 with auto-updates", "Allow Haiku", "Next update check", "Blocked · Installation not verified", "No prompt needed for native reads")
+	mustHave(t, body, "1</strong> managed", "3</strong> paused", "1 update blocked", "Resume 3 verified sessions",
+		"Resume 3 with auto-updates", "Allow Haiku", "Next update check", `data-monitor-issue>Installation not verified`, "No prompt needed for native reads")
 	mustNotHave(t, body, "Check the installation and launch policy", "Checking eligibility")
-	if n := strings.Count(body, `data-control="quick-update"`); n != 4 {
-		t.Fatalf("expected a direct setting for each verified row, got %d", n)
+	if n := strings.Count(body, `data-control="quick-update" checked`); n != 1 {
+		t.Fatalf("expected one checked preference for the managed row, got %d", n)
+	}
+	if n := strings.Count(body, `data-control="resume-update"`); n != 3 {
+		t.Fatalf("expected three paused sessions with optional resume and update, got %d", n)
 	}
 	doc := parse(t, body)
+	issues := find(doc, func(n *html.Node) bool { return hasAttr(n, "data-monitor-issue") })
+	if len(issues) != 1 || text(issues[0]) != "Installation not verified" {
+		t.Fatalf("expected one actionable issue, got %d", len(issues))
+	}
 	batches := find(doc, func(n *html.Node) bool { return n.Data == "button" && attr(n, "data-control") == "update-verified" })
 	if len(batches) != 1 {
 		t.Fatal("missing explicit update choices")
+	}
+	bulk := find(doc, func(n *html.Node) bool {
+		return n.Data == "details" && attr(n, "class") == "usage-monitor-bulk" && !hasAttr(n, "open")
+	})
+	if len(bulk) != 1 || len(find(bulk[0], func(n *html.Node) bool { return n == batches[0] })) != 1 {
+		t.Fatal("bulk controls are outside the closed disclosure")
 	}
 	targets := find(batches[0].Parent, func(n *html.Node) bool { return n.Data == "input" && attr(n, "name") == "monitor_target" })
 	if len(targets) != 3 {
@@ -81,11 +94,14 @@ func TestMonitorDashboardDistinguishesIntentAndOutcome(t *testing.T) {
 	rows.Monitors[1].Status = "model_unavailable"
 	f.reply(ops.OpUsageList, rows)
 	active := view()
-	mustHave(t, active, "4</strong> active", "0</strong> paused", "Waiting for the restarted session",
+	mustHave(t, active, "Waiting for the restarted session",
 		"Haiku check skipped", "Native · no model call", "No model turn was sent")
 	mustNotHave(t, active, `data-control="update-verified"`, `data-control="resume-verified"`)
 	if n := strings.Count(active, `data-control="quick-update" checked`); n != 4 {
 		t.Fatalf("expected four checked preferences, got %d", n)
+	}
+	if n := strings.Count(active, `data-monitor-issue`); n != 1 {
+		t.Fatalf("routine statuses appeared as issues: %d marked, want only the blocked installation", n)
 	}
 }
 

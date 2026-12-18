@@ -303,6 +303,38 @@ func (m usageMonitorView) Retired() bool {
 	return false
 }
 
+func (m usageMonitorView) Issue() string {
+	if m.LoginRequired && !m.Retired() {
+		return "Sign in again"
+	}
+	if m.UpdateBlocked() {
+		return m.MaintenanceLabel()
+	}
+	if m.ProcessHint == "Worker offline" {
+		return "Worker offline"
+	}
+	if m.Retired() && m.ResumeBinding == "" {
+		switch m.ProcessHint {
+		case "Account differs", "Session changed", "Update the Worker", "Session not detected":
+			return m.ProcessHint
+		}
+		return m.StatusLabel()
+	}
+	switch m.Status {
+	case "failed", "forbidden", "no_exporter", "signed_out", "terminal_upgrade", "worker_update":
+		return m.StatusLabel()
+	case "uncertain":
+		return "Automatic checks paused"
+	case "unsupported":
+		return "Automatic checks unavailable"
+	case "not_shared":
+		if m.PrivatePrompt {
+			return "Blocked by Worker policy"
+		}
+	}
+	return ""
+}
+
 func (m usageMonitorView) StatusLabel() string {
 	if m.LoginRequired && !m.Retired() {
 		return "Sign in again"
@@ -445,7 +477,7 @@ func (m usageMonitorView) StatusHelp() string {
 			return "The original selection had no verified login. Select the account shown here to begin monitoring this session. Automatic updates stay off."
 		}
 		if m.ResumeBinding != "" {
-			return "The session and verified account match. Resume monitoring to use the current process. Automatic updates stay off."
+			return "The session and verified account match. Resume managing to use the current process. Automatic updates stay off."
 		}
 		switch m.ProcessHint {
 		case "Waiting for process verification", "Waiting for account verification", "Waiting for a fresh scan":
@@ -493,7 +525,7 @@ func (m usageMonitorView) MaintenanceLabel() string {
 	case "worker_update":
 		return "Update the Worker to enable maintenance"
 	case "protected":
-		return "Host-managed session"
+		return "The host manages harness updates"
 	case "managed":
 		return "Updates controlled by policy"
 	case "launch_config":
@@ -501,7 +533,7 @@ func (m usageMonitorView) MaintenanceLabel() string {
 	case "installer_layout":
 		return "Installation not verified"
 	case "unsupported":
-		return "Update blocked · see Details"
+		return "The Worker could not update this harness"
 	case "not_shared":
 		return "Maintenance blocked by Worker policy"
 	case "signed_out":
@@ -581,20 +613,4 @@ func setUsageMonitor(r *http.Request, c OpCaller) string {
 		return "The Hub could not confirm the requested monitoring change."
 	}
 	return ""
-}
-
-func (m usageMonitorView) ShortMode() string {
-	switch {
-	case m.AuthMode != "subscription" || m.AccountID == "":
-		return "Passive tracking"
-	case m.Harness == "codex":
-		return "Native quota check"
-	case m.Harness == "claude" && m.Provider == "Anthropic" && m.Binding != "":
-		if !m.OfferPrivate {
-			return "Native checks first"
-		}
-		return "Native first · Haiku fallback"
-	default:
-		return "Passive tracking"
-	}
 }

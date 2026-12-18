@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/net/html"
+
 	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -60,7 +62,7 @@ func TestUsageMonitorOwnerControlsAndSignInAlert(t *testing.T) {
 	body := res.Body.String()
 	mustHave(t, body,
 		"Subscription sign-in required", "Saved &lt;plan&gt;", "Workstation", "Session ended",
-		"Monitored sessions", "Available sessions", "Last quota reading", "Last refresh attempt",
+		`id="usage-monitored-h">Sessions`, "Last quota reading", "Last refresh attempt",
 		"about every five minutes", "past 15 minutes", "one isolated Haiku turn", ops.UsageMonitorPrompt,
 		"Native checks only. Update the Linux Worker for isolated Haiku checks.",
 		"Passive tracking for API keys and custom endpoints. Automatic quota checks, refresh prompts and sign-in alerts are unavailable.",
@@ -70,13 +72,13 @@ func TestUsageMonitorOwnerControlsAndSignInAlert(t *testing.T) {
 		`name="monitor_revision" value="`+saved.Revision+`"`,
 		`usage-monitor-changed from:body`, `id="usage-saved-monitors"`,
 		`hx-select-oob="#usage-monitor-alerts:innerHTML"`)
-	if got := strings.Count(body, "Start monitoring"); got != 3 {
+	if got := strings.Count(body, `data-control="start-monitor">Manage`); got != 3 {
 		t.Errorf("mark buttons = %d, want one each for the current subscription, key and legacy sessions", got)
 	}
 	if got := strings.Count(body, `data-control="stop-monitor"`); got != 2 {
 		t.Errorf("withdrawal buttons = %d, want one each for the ended and saved sessions", got)
 	}
-	mustHave(t, body, "Stop monitoring", `data-control="stop-monitor">Remove`)
+	mustHave(t, body, "Stop managing", `data-control="stop-monitor">Remove`)
 	if strings.Contains(body, `name="monitor_session" value="`+foreign.ID) {
 		t.Error("administrator can mark another user's session")
 	}
@@ -237,7 +239,7 @@ func TestUsageMonitorResumeCurrentSelection(t *testing.T) {
 			t.Fatalf("monitors page returned %d", page.Code)
 		}
 		body := page.Body.String()
-		mustHave(t, body, resume, "Resume monitoring", `data-control="stop-monitor">Remove`, "Account verified", "Monitoring stopped", current.NativeLabel, "Automatic updates stay off.")
+		mustHave(t, body, resume, "Resume managing", `data-control="stop-monitor">Remove`, "Account verified", "Monitoring stopped", current.NativeLabel)
 		mustNotHave(t, body, "Login changed", `hx-confirm`)
 		_, action, ok := strings.Cut(body, `name="monitor_action" value="resume"`)
 		if !ok {
@@ -291,7 +293,7 @@ func TestUsageMonitorResumeCurrentSelection(t *testing.T) {
 		monitor.Provider, row.Provider = "OpenAI", "OpenAI"
 		monitor.Harness, row.Harness = "codex", "codex"
 		srv, _ := fixture(t, worker, row, monitor)
-		mustHave(t, onbGet(t, srv, path).Body.String(), resume, "Resume monitoring", `data-control="stop-monitor">Remove`, "Account verified")
+		mustHave(t, onbGet(t, srv, path).Body.String(), resume, "Resume managing", `data-control="stop-monitor">Remove`, "Account verified")
 	})
 
 	t.Run("read_only_and_retry_statuses", func(t *testing.T) {
@@ -373,12 +375,16 @@ func TestMonitorPrivateActionsAndRecovery(t *testing.T) {
 		StartedAt: &now, AccountID: ops.UsageID("current-account"), MonitorBinding: ops.UsageID("new-process")}}
 	m := ops.UsageMonitor{WorkerID: w.ID, SessionID: r.ID, Revision: onbInviteID, Name: r.Name, AccountID: r.AccountID, NativeLabel: r.NativeLabel,
 		Harness: r.Harness, Provider: r.Provider, AuthMode: r.AuthMode, Status: "reselect"}
-	for _, name := range []string{"new", "resume without old process", "survived", "first account", "legacy", "active", "wrong process", "missing process", "offline", "old worker", "mismatch", "unknown", "blank current"} {
+	for _, name := range []string{"new", "resume without old process", "survived", "same binding consent", "changed binding consent", "first account", "legacy", "active", "wrong process", "missing process", "offline", "old worker", "mismatch", "unknown", "blank current"} {
 		t.Run(name, func(t *testing.T) {
 			w, r, m := w, r, m
 			switch name {
 			case "survived":
 				m.Status, m.Binding = "ended", r.MonitorBinding
+			case "same binding consent":
+				m.PrivatePrompt, m.Binding = true, r.MonitorBinding
+			case "changed binding consent":
+				m.PrivatePrompt, m.Binding = true, ops.UsageID("old-process")
 			case "first account", "unknown":
 				m.AuthMode, m.AccountID, m.NativeLabel = "unknown", "", ""
 				if name == "unknown" {
@@ -412,19 +418,52 @@ func TestMonitorPrivateActionsAndRecovery(t *testing.T) {
 			const private = `name="monitor_private_prompt" value="yes"`
 			const active = `data-control="quick-update"`
 			const resume = `data-control="resume-monitor"`
+			doc := parse(t, body)
+			checkForm := func(control string, paid, inDetails bool) {
+				t.Helper()
+				buttons := find(doc, func(n *html.Node) bool { return n.Data == "button" && attr(n, "data-control") == control })
+				if len(buttons) != 1 || buttons[0].Parent.Data != "form" {
+					t.Fatalf("expected one %s form, found %d controls", control, len(buttons))
+				}
+				form := buttons[0].Parent
+				fields := find(form, func(n *html.Node) bool { return n.Data == "input" && attr(n, "name") == "monitor_private_prompt" })
+				if (len(fields) != 0) != paid {
+					t.Errorf("unexpected private prompt permission in %s", control)
+				}
+				insidePopover := false
+				for parent := form.Parent; parent != nil; parent = parent.Parent {
+					insidePopover = insidePopover || hasAttr(parent, "popover")
+				}
+				if insidePopover != inDetails {
+					t.Errorf("%s in Details = %t, want %t", control, insidePopover, inDetails)
+				}
+			}
 			switch name {
 			case "new":
-				mustHave(t, body, "Start monitoring", private, "console stays private")
-			case "resume without old process", "survived":
+				mustHave(t, body, `data-control="start-monitor">Manage`, "Console sharing stays as you set it")
+				mustHave(t, body, `class="usage-monitor-account"><span class="usage-identity">`+r.NativeLabel+`</span>`,
+					`class="usage-identity usage-monitor-account-inline">`+r.NativeLabel+`</small>`)
+				mustNotHave(t, body, active)
+				checkForm("start-monitor", false, false)
+				checkForm("allow-refresh", true, true)
+			case "resume without old process", "survived", "changed binding consent":
 				mustHave(t, body, resume, private, "Resume to enable updates")
+				checkForm("resume-monitor", false, false)
+				checkForm("allow-refresh", true, true)
+			case "same binding consent":
+				checkForm("resume-monitor", true, false)
+				mustNotHave(t, body, `data-control="allow-refresh"`)
 			case "first account":
-				mustHave(t, body, "Select account", r.NativeLabel, private, `name="monitor_account" value="`+r.AccountID+`"`)
+				mustHave(t, body, "Manage this account", r.NativeLabel, private, `name="monitor_account" value="`+r.AccountID+`"`)
+				checkForm("resume-monitor", false, false)
+				checkForm("allow-refresh", true, true)
 			case "legacy":
 				mustHave(t, body, resume)
 				mustNotHave(t, body, private)
 			case "active":
-				mustHave(t, body, active, "Auto-update and restart")
+				mustHave(t, body, active, "Keep harness updated", "Session is busy")
 				mustNotHave(t, body, private)
+				mustNotHave(t, body, `data-monitor-issue`)
 			default:
 				mustNotHave(t, body, active, resume, private)
 				if name == "missing process" {

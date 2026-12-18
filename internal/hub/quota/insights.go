@@ -4,6 +4,7 @@ package quota
 
 import (
 	"math"
+	"strings"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -14,6 +15,49 @@ const (
 	weekMS     = 7 * 24 * hourMS
 	decayHours = 6.0
 )
+
+// PlanDisplay describes a known provider-reported subscription tier for readback.
+func PlanDisplay(a ops.UsageAccount) (label, detail string) {
+	if a.AuthMode != "subscription" || a.CustomEndpoint || a.EndpointOrigin != "" {
+		return "", ""
+	}
+	plan := strings.ToLower(strings.TrimSpace(a.Plan))
+	switch ops.UsageProvider(a.Provider) {
+	case "OpenAI":
+		const codexTier = "Codex subscription tier."
+		switch plan {
+		case "pro":
+			return "Pro 200", codexTier
+		case "prolite":
+			return "Pro 100", codexTier
+		case "promax":
+			return "Pro 500", codexTier
+		}
+	case "Anthropic":
+		switch plan {
+		case "pro", "claude pro":
+			return "Pro", ""
+		case "max", "claude max":
+			return "Max", "Published Max includes 5× the weekly Pro usage. Confirm the tier for legacy Max reports."
+		case "max_5x":
+			return "Max 5×", "5× the Pro weekly usage."
+		case "ultra", "claude ultra", "max_20x":
+			return "Ultra 10×", "10× the Pro weekly usage. Formerly Max 20×."
+		}
+	default:
+		return "", ""
+	}
+	const reportedTier = "Provider-reported plan tier."
+	switch plan {
+	case "pro_5x":
+		return "Pro 5×", reportedTier
+	case "pro_10x":
+		return "Pro 10×", reportedTier
+	case "pro_20x":
+		return "Pro 20×", reportedTier
+	}
+	return "", ""
+}
 
 // Trend is a compact, private per-cycle statistic kept with a Worker
 // observation. WeightedRate is in percentage points per hour. Weight

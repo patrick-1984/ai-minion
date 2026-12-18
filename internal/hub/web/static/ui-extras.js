@@ -461,8 +461,12 @@
     try { window.sessionStorage.setItem(sortStorageKey, JSON.stringify(sorts)); } catch (error) { /* Optional preference. */ }
   }
 
+  function isUsageAccountTable(id) {
+    return id === 'usage-subscriptions' || id === 'usage-accounts';
+  }
+
   function savedOrderButton(table) {
-    if (table.id !== 'usage-subscriptions' && table.id !== 'usage-accounts') { return null; }
+    if (!isUsageAccountTable(table.id)) { return null; }
     return document.querySelector('[data-usage-reset-sort="' + table.id + '"]');
   }
 
@@ -541,6 +545,24 @@
   refreshTables();
   document.addEventListener('htmx:afterSwap', refreshTables);
   document.addEventListener('htmx:sseMessage', refreshTables);
+
+  // The account editor redirects after saving. Drop both column sorts before the next page applies them.
+  document.addEventListener('htmx:beforeOnLoad', function (event) {
+    var form = requestForm(event);
+    var xhr = event.detail && event.detail.xhr;
+    if (!form || !form.matches('.usage-display form[hx-post="/usage/account"]') ||
+        !xhr || xhr.status < 200 || xhr.status >= 300) { return; }
+    var redirect = xhr.getResponseHeader('HX-Redirect');
+    if (!redirect || redirect.split('?')[0] !== '/usage') { return; }
+    Object.keys(sorts).forEach(function (key) {
+      try {
+        var family = JSON.parse(JSON.parse(key)[0]);
+        if (isUsageAccountTable(family[0])) { delete sorts[key]; }
+      } catch (error) { /* Ignore obsolete keys. */ }
+    });
+    persistSorts();
+  }, true);
+
   function make(tag, className, text) {
     var element = document.createElement(tag);
     if (className) { element.className = className; }

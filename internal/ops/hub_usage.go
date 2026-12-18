@@ -144,6 +144,8 @@ type UsageAccountRow struct {
 	WorkerShortID  string               `json:"worker_short_id,omitempty"`
 	WorkerName     string               `json:"worker_name,omitempty"`
 	WindowInsights []UsageWindowInsight `json:"window_insights,omitempty"`
+	PlanLabel      string               `json:"plan_label,omitempty"`
+	PlanDetail     string               `json:"plan_detail,omitempty"`
 	Alias          string               `json:"alias,omitempty"`
 	Position       int                  `json:"position"`
 	Sources        []UsageSource        `json:"sources,omitempty"`

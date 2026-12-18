@@ -64,6 +64,21 @@ func (v *usageWindowView) describeInsight(in ops.UsageWindowInsight) {
 	}
 	v.RateState = in.Pace
 	if in.ExpectedUsedPercent != nil && in.BudgetDeltaPoints != nil {
+		// Display the Hub's comparison at its own evidence time. The
+		// live week marker can have advanced since that measurement.
+		if v.Bar != "" {
+			v.ExampleUsed = strings.TrimRight(strings.TrimRight(v.Bar, "0"), ".") + "%"
+			v.ExampleBudget = strconv.FormatFloat(*in.ExpectedUsedPercent, 'f', -1, 64) + "%"
+			if d := in.PaceDeltaPercent; d != nil {
+				sign := ""
+				if *d > 0 {
+					sign = "+"
+				} else if *d < 0 {
+					sign = "−"
+				}
+				v.ExampleRate = sign + strconv.FormatFloat(math.Abs(*d), 'f', -1, 64) + "%"
+			}
+		}
 		v.Expected = fmt.Sprintf("%.1f%%", *in.ExpectedUsedPercent)
 		v.BudgetText = budgetText(*in.BudgetDeltaPoints)
 		if in.Reading == "older" {

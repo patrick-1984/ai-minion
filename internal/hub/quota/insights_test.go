@@ -12,6 +12,54 @@ import (
 
 var instant = time.Date(2026, 10, 25, 3, 0, 0, 0, time.UTC).UnixMilli()
 
+func TestUsagePlanDisplay(t *testing.T) {
+	for _, tc := range []struct {
+		provider, plan, label, detail string
+	}{
+		{"OpenAI", "pro", "Pro 200", "Codex subscription tier."},
+		{"OpenAI", "prolite", "Pro 100", "Codex subscription tier."},
+		{"OpenAI", "promax", "Pro 500", "Codex subscription tier."},
+		{"Open AI", " PRO_5X ", "Pro 5×", "Provider-reported plan tier."},
+		{"OpenAI", "pro_10x", "Pro 10×", "Provider-reported plan tier."},
+		{"OpenAI", "pro_20x", "Pro 20×", "Provider-reported plan tier."},
+		{"Anthropic", "pro_20x", "Pro 20×", "Provider-reported plan tier."},
+		{"Anthropic", "Claude Pro", "Pro", ""},
+		{"Anthropic", "max", "Max", "Published Max includes 5× the weekly Pro usage. Confirm the tier for legacy Max reports."},
+		{"Anthropic", "max_5x", "Max 5×", "5× the Pro weekly usage."},
+		{"Anthropic", "ultra", "Ultra 10×", "10× the Pro weekly usage. Formerly Max 20×."},
+		{"Anthropic", "max_20x", "Ultra 10×", "10× the Pro weekly usage. Formerly Max 20×."},
+		{"OpenAI", "ultra", "", ""},
+		{"Anthropic", "promax", "", ""},
+		{"Anthropic", "pro_15x", "", ""},
+		{"Anthropic", "<unknown>", "", ""},
+		{"Unknown", "pro_20x", "", ""},
+		{"OpenAI", "", "", ""},
+	} {
+		t.Run(tc.provider+"/"+tc.plan, func(t *testing.T) {
+			a := ops.UsageAccount{AuthMode: "subscription", Provider: tc.provider, Plan: tc.plan}
+			label, detail := PlanDisplay(a)
+			if label != tc.label || detail != tc.detail {
+				t.Errorf("display = (%q, %q), want (%q, %q)", label, detail, tc.label, tc.detail)
+			}
+		})
+	}
+	for _, tc := range []struct {
+		name    string
+		account ops.UsageAccount
+	}{
+		{"API key", ops.UsageAccount{AuthMode: "api", Provider: "OpenAI", Plan: "pro"}},
+		{"unknown access", ops.UsageAccount{AuthMode: "unknown", Provider: "Anthropic", Plan: "max_5x"}},
+		{"custom endpoint", ops.UsageAccount{AuthMode: "subscription", Provider: "OpenAI", Plan: "pro", CustomEndpoint: true}},
+		{"legacy endpoint", ops.UsageAccount{AuthMode: "subscription", Provider: "OpenAI", Plan: "pro", EndpointOrigin: "https://example.invalid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if label, detail := PlanDisplay(tc.account); label != "" || detail != "" {
+				t.Errorf("display = (%q, %q), want both empty", label, detail)
+			}
+		})
+	}
+}
+
 func weekly(used float64, left int64) ops.UsageWindow {
 	return ops.UsageWindow{Scope: "general", Period: "rolling", DurationMS: new(weekMS), ResetsAt: new(instant + left*hourMS), UsedPercent: &used}
 }

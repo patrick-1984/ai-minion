@@ -5899,6 +5899,12 @@
           "plan": {
             "type": "string"
           },
+          "plan_detail": {
+            "type": "string"
+          },
+          "plan_label": {
+            "type": "string"
+          },
           "position": {
             "type": "integer"
           },
