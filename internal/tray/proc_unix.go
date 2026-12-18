@@ -3,8 +3,9 @@
 package tray
 
 import (
-	"errors"
+	"fmt"
 	"os/exec"
+	"runtime"
 	"syscall"
 )
 
@@ -18,5 +19,24 @@ func hideWindow(cmd *exec.Cmd, detach bool) {
 	}
 }
 
-// openAddress is used by the sign-in message box of Windows only.
-func openAddress(string) error { return errors.ErrUnsupported }
+// openAddress hands the address to the browser opener of the desktop:
+// xdg-open on Linux and the other Unix desktops, open on macOS. The caller
+// ([OpenAddress]) has checked that it is an http or https address, so the
+// argument never starts with a dash. The program is started and not waited
+// for.
+func openAddress(address string) error {
+	name, hint := "xdg-open", " (install the xdg-utils package)"
+	if runtime.GOOS == "darwin" {
+		name, hint = "/usr/bin/open", ""
+	}
+	path, err := exec.LookPath(name)
+	if err != nil {
+		return fmt.Errorf("cannot open the browser: %s was not found%s; open %s yourself", name, hint, address)
+	}
+	cmd := exec.Command(path, address)
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go func() { _ = cmd.Wait() }()
+	return nil
+}
