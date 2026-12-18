@@ -5923,6 +5923,12 @@
           "totals": {
             "$ref": "#/components/schemas/UsageAccountTotals"
           },
+          "window_insights": {
+            "items": {
+              "$ref": "#/components/schemas/UsageWindowInsight"
+            },
+            "type": "array"
+          },
           "windows": {
             "items": {
               "$ref": "#/components/schemas/UsageWindow"
@@ -5930,6 +5936,12 @@
             "type": "array"
           },
           "worker_id": {
+            "type": "string"
+          },
+          "worker_name": {
+            "type": "string"
+          },
+          "worker_short_id": {
             "type": "string"
           }
         },
@@ -6111,6 +6123,37 @@
         },
         "required": [
           "updated"
+        ],
+        "type": "object"
+      },
+      "UsageBudgetSummary": {
+        "properties": {
+          "ahead": {
+            "type": "integer"
+          },
+          "behind": {
+            "type": "integer"
+          },
+          "exhausted": {
+            "type": "integer"
+          },
+          "older": {
+            "type": "integer"
+          },
+          "on_target": {
+            "type": "integer"
+          },
+          "waiting": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ahead",
+          "behind",
+          "exhausted",
+          "older",
+          "on_target",
+          "waiting"
         ],
         "type": "object"
       },
@@ -6349,6 +6392,27 @@
         ],
         "type": "object"
       },
+      "UsageForecast": {
+        "properties": {
+          "hours": {
+            "type": "integer"
+          },
+          "risk": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "used_percent": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "hours",
+          "status"
+        ],
+        "type": "object"
+      },
       "UsageHarness": {
         "properties": {
           "account_status": {
@@ -6409,6 +6473,29 @@
           "observed_at",
           "session_id",
           "worker_id"
+        ],
+        "type": "object"
+      },
+      "UsageLastKnownMean": {
+        "properties": {
+          "accounts": {
+            "type": "integer"
+          },
+          "mean_used_percent": {
+            "type": "number"
+          },
+          "newest_at": {
+            "type": "integer"
+          },
+          "oldest_at": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "accounts",
+          "mean_used_percent",
+          "newest_at",
+          "oldest_at"
         ],
         "type": "object"
       },
@@ -6495,6 +6582,24 @@
         "required": [
           "as_of",
           "version"
+        ],
+        "type": "object"
+      },
+      "UsageLookback": {
+        "properties": {
+          "hours": {
+            "type": "integer"
+          },
+          "observation": {
+            "$ref": "#/components/schemas/UsagePaceComparison"
+          },
+          "status": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hours",
+          "status"
         ],
         "type": "object"
       },
@@ -6888,11 +6993,17 @@
           "accounts": {
             "type": "integer"
           },
+          "budget": {
+            "$ref": "#/components/schemas/UsageBudgetSummary"
+          },
           "groups": {
             "items": {
               "$ref": "#/components/schemas/UsageWindowGroup"
             },
             "type": "array"
+          },
+          "tokens": {
+            "$ref": "#/components/schemas/UsageTokenSummary"
           },
           "without_windows": {
             "type": "integer"
@@ -6902,6 +7013,45 @@
           "accounts",
           "groups",
           "without_windows"
+        ],
+        "type": "object"
+      },
+      "UsagePaceComparison": {
+        "properties": {
+          "budget_delta_points": {
+            "type": "number"
+          },
+          "covered_ms": {
+            "type": "integer"
+          },
+          "expected_points": {
+            "type": "number"
+          },
+          "from": {
+            "type": "integer"
+          },
+          "pace": {
+            "type": "string"
+          },
+          "pace_delta_percent": {
+            "type": "number"
+          },
+          "to": {
+            "type": "integer"
+          },
+          "used_points": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "budget_delta_points",
+          "covered_ms",
+          "expected_points",
+          "from",
+          "pace",
+          "pace_delta_percent",
+          "to",
+          "used_points"
         ],
         "type": "object"
       },
@@ -7452,6 +7602,44 @@
         ],
         "type": "object"
       },
+      "UsageTokenSummary": {
+        "properties": {
+          "input_overflow": {
+            "type": "boolean"
+          },
+          "input_sessions": {
+            "type": "integer"
+          },
+          "input_tokens": {
+            "type": "integer"
+          },
+          "observed_at": {
+            "type": "integer"
+          },
+          "oldest_observed_at": {
+            "type": "integer"
+          },
+          "output_overflow": {
+            "type": "boolean"
+          },
+          "output_sessions": {
+            "type": "integer"
+          },
+          "output_tokens": {
+            "type": "integer"
+          },
+          "sessions": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "input_sessions",
+          "observed_at",
+          "output_sessions",
+          "sessions"
+        ],
+        "type": "object"
+      },
       "UsageWindow": {
         "properties": {
           "duration_ms": {
@@ -7499,6 +7687,9 @@
           "known": {
             "type": "integer"
           },
+          "latest_known": {
+            "$ref": "#/components/schemas/UsageLastKnownMean"
+          },
           "mean_used_percent": {
             "type": "number"
           },
@@ -7528,6 +7719,60 @@
           "scope",
           "stale",
           "unknown"
+        ],
+        "type": "object"
+      },
+      "UsageWindowInsight": {
+        "properties": {
+          "basis": {
+            "type": "string"
+          },
+          "budget_delta_points": {
+            "type": "number"
+          },
+          "elapsed_percent": {
+            "type": "number"
+          },
+          "expected_used_percent": {
+            "type": "number"
+          },
+          "forecasts": {
+            "items": {
+              "$ref": "#/components/schemas/UsageForecast"
+            },
+            "type": "array"
+          },
+          "lookbacks": {
+            "items": {
+              "$ref": "#/components/schemas/UsageLookback"
+            },
+            "type": "array"
+          },
+          "measured_at": {
+            "type": "integer"
+          },
+          "pace": {
+            "type": "string"
+          },
+          "pace_delta_percent": {
+            "type": "number"
+          },
+          "reading": {
+            "type": "string"
+          },
+          "reset_in_ms": {
+            "type": "integer"
+          },
+          "week_position_percent": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "forecasts",
+          "lookbacks",
+          "measured_at",
+          "pace",
+          "reading"
         ],
         "type": "object"
       },

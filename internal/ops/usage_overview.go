@@ -8,23 +8,61 @@ import (
 
 // UsageWindowGroup groups comparable provider pools; it never adds utilization
 // percentages across unequal plans or double-counts a Worker reporting the
-// same account. Percentages are an unweighted mean of fresh known accounts.
+// same account. The fresh mean and the last-known mean each give every
+// contributing account equal weight.
 type UsageWindowGroup struct {
-	Unit            string   `json:"unit,omitempty"`
-	Provider        string   `json:"provider"`
-	Scope           string   `json:"scope"`
-	Period          string   `json:"period"`
-	DurationMS      *int64   `json:"duration_ms"`
-	MeanUsedPercent *float64 `json:"mean_used_percent"`
-	Known           int      `json:"known"`
-	Stale           int      `json:"stale"`
-	Unknown         int      `json:"unknown"`
+	Unit            string              `json:"unit,omitempty"`
+	Provider        string              `json:"provider"`
+	Scope           string              `json:"scope"`
+	Period          string              `json:"period"`
+	DurationMS      *int64              `json:"duration_ms"`
+	MeanUsedPercent *float64            `json:"mean_used_percent"`
+	Known           int                 `json:"known"`
+	Stale           int                 `json:"stale"`
+	Unknown         int                 `json:"unknown"`
+	LatestKnown     *UsageLastKnownMean `json:"latest_known,omitempty"`
+}
+
+// UsageLastKnownMean describes the stale observations from the current
+// allowance cycles of their respective accounts. Its dates are the oldest
+// and newest contributing measurement times in Unix milliseconds.
+type UsageLastKnownMean struct {
+	MeanUsedPercent float64 `json:"mean_used_percent"`
+	Accounts        int     `json:"accounts"`
+	OldestAt        int64   `json:"oldest_at"`
+	NewestAt        int64   `json:"newest_at"`
+}
+
+// UsageBudgetSummary counts each visible subscription once. A more urgent
+// measured limit takes priority when the account reports multiple allowances.
+type UsageBudgetSummary struct {
+	Exhausted int `json:"exhausted"`
+	Ahead     int `json:"ahead"`
+	OnTarget  int `json:"on_target"`
+	Behind    int `json:"behind"`
+	Older     int `json:"older"`
+	Waiting   int `json:"waiting"`
 }
 
 type UsageOverview struct {
-	Accounts       int                `json:"accounts"`
-	WithoutWindows int                `json:"without_windows"`
-	Groups         []UsageWindowGroup `json:"groups"`
+	Tokens         *UsageTokenSummary  `json:"tokens,omitempty"`
+	Budget         *UsageBudgetSummary `json:"budget,omitempty"`
+	Accounts       int                 `json:"accounts"`
+	WithoutWindows int                 `json:"without_windows"`
+	Groups         []UsageWindowGroup  `json:"groups"`
+}
+
+// InMeasuredCycle reports whether the measurement and current time lie in the
+// same provider-reported allowance cycle with a known utilization. Both times
+// use Unix milliseconds.
+func (w UsageWindow) InMeasuredCycle(at, now int64) bool {
+	if w.Period != "rolling" && w.Period != "fixed" || w.DurationMS == nil || *w.DurationMS <= 0 ||
+		w.ResetsAt == nil || *w.ResetsAt <= now || at <= 0 || at > now ||
+		w.UsedPercent == nil || !usagePercent(w.UsedPercent) {
+		return false
+	}
+	start := *w.ResetsAt - *w.DurationMS
+	return start > 0 && at >= start
 }
 
 func summarizeUsage(rows []UsageAccountRow, now time.Time) UsageOverview {
@@ -43,6 +81,8 @@ func summarizeUsage(rows []UsageAccountRow, now time.Time) UsageOverview {
 		row          UsageWindowGroup
 		sum          float64
 		freshPresent int
+		staleSum     float64
+		latestKnown  UsageLastKnownMean
 	}
 	groups := map[key]*group{}
 	unknownAccounts := map[string]int{}
@@ -76,18 +116,34 @@ func summarizeUsage(rows []UsageAccountRow, now time.Time) UsageOverview {
 			if w.UsedPercent == nil {
 				continue
 			}
-			if nowMS-w.MeasurementTime(a.ObservedAt) > UsageMeterMaxAge.Milliseconds() || w.ResetsAt != nil && *w.ResetsAt <= nowMS {
+			at := w.MeasurementTime(a.ObservedAt)
+			valid := at <= nowMS && w.MeasuredAt >= 0 && w.MeasuredAt <= a.ObservedAt && usagePercent(w.UsedPercent)
+			if nowMS-at > UsageMeterMaxAge.Milliseconds() || w.ResetsAt != nil && *w.ResetsAt <= nowMS {
 				g.row.Stale++
+				if valid && w.InMeasuredCycle(at, nowMS) {
+					g.staleSum += *w.UsedPercent
+					if g.latestKnown.Accounts == 0 {
+						g.latestKnown.OldestAt = at
+					}
+					g.latestKnown.OldestAt = min(g.latestKnown.OldestAt, at)
+					g.latestKnown.NewestAt = max(g.latestKnown.NewestAt, at)
+					g.latestKnown.Accounts++
+				}
 				continue
 			}
-			g.sum += *w.UsedPercent
-			g.row.Known++
+			if valid {
+				g.sum += *w.UsedPercent
+				g.row.Known++
+			}
 		}
 	}
 	for _, g := range groups {
 		if g.row.Known > 0 {
 			mean := g.sum / float64(g.row.Known)
 			g.row.MeanUsedPercent = &mean
+		} else if g.latestKnown.Accounts > 0 {
+			g.latestKnown.MeanUsedPercent = g.staleSum / float64(g.latestKnown.Accounts)
+			g.row.LatestKnown = &g.latestKnown
 		}
 		// Discovery and old reports cannot establish which windows apply.
 		g.row.Unknown = unknownAccounts[g.row.Provider] + g.freshPresent - g.row.Known - g.row.Stale

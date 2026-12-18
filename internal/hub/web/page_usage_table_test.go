@@ -178,7 +178,7 @@ func TestUsageQuotaSeparatesIdentityFromMeasurement(t *testing.T) {
 	}
 	row.Windows[0].ResetsAt = &reset
 	row.Windows[0].MeasuredAt = *seen
-	if c := page.accountCard(row); c.Freshness == "Fresh" || c.LiveWindows[0].Pace != "Stale window" {
+	if c := page.accountCard(row); c.Freshness == "Fresh" || c.LiveWindows[0].Pace != "Read 1h ago" {
 		t.Fatal("other window refreshed an old sample")
 	}
 	f := usagePageFixtures().reply(ops.OpUsageList, ops.UsageListResult{Version: 1, AsOf: now.UnixMilli(), Accounts: []ops.UsageAccountRow{base}})

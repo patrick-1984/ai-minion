@@ -8,6 +8,7 @@ import (
 	"math/rand/v2"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/quota"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
@@ -17,9 +18,10 @@ var ErrUsageNoNativeReader = errors.New("this account has no supported native ba
 // login label and the profile observation that can unlock a legacy Ultra retry.
 type storedUsageAccount struct {
 	ops.UsageAccount
-	LoginLabel       string `json:"login_label,omitempty"`
-	UltraRetryAt     int64  `json:"ultra_retry_at,omitempty"`
-	UltraInventoryAt int64  `json:"ultra_inventory_at,omitempty"`
+	Trends           []quota.Trend `json:"quota_trends,omitempty"`
+	LoginLabel       string        `json:"login_label,omitempty"`
+	UltraRetryAt     int64         `json:"ultra_retry_at,omitempty"`
+	UltraInventoryAt int64         `json:"ultra_inventory_at,omitempty"`
 }
 
 // A positive UltraRetryAt dates an explicit native profile. UltraInventoryAt
@@ -104,7 +106,8 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	}
 	// Date each returned window before combining it with older ones.
 	// An unrelated or repeated reading cannot restore a carried limit.
-	ops.DateClaudeWindows(&a, &old.UsageAccount)
+	incoming := a
+	ops.DateClaudeWindows(&a, &old.UsageAccount, boundSource)
 	if a.Source == "claude-usage" {
 		measurement = a
 	}
@@ -117,7 +120,10 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 		a.ObservedAt = max(a.ObservedAt, old.ObservedAt)
 		merged = true
 	}
-	b, err := json.Marshal(storedUsageAccount{UsageAccount: a, LoginLabel: login, UltraRetryAt: ultraRetryAt, UltraInventoryAt: ultraInventoryAt})
+	// Keep bounded checkpoints and a smoothed rate for each cycle under the
+	// same ownership, source selection and retention as the account itself.
+	trends := quota.Record(old.UsageAccount, old.Trends, incoming, a, now.UnixMilli())
+	b, err := json.Marshal(storedUsageAccount{UsageAccount: a, LoginLabel: login, Trends: trends, UltraRetryAt: ultraRetryAt, UltraInventoryAt: ultraInventoryAt})
 	if err != nil {
 		return err
 	}

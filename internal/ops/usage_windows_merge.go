@@ -134,10 +134,13 @@ func (w UsageWindow) MeasurementTime(accountTime int64) int64 {
 // native reply repeats it or contains only a less informative value.
 // The signed-in reader reports no server-side fetch time. A successful
 // check is tracked independently by the Hub's account lease.
-func DateClaudeWindows(a *UsageAccount, prior *UsageAccount) {
+func DateClaudeWindows(a *UsageAccount, prior *UsageAccount, boundSource bool) {
 	if !a.ClaudeQuotaSource() || a.AuthMode != "subscription" {
 		return
 	}
+	// Legacy status lines can put the time of a redraw on a cached value.
+	// Only a process-bound exporter can establish a repeat measurement.
+	cached := a.Source == "claude-usage" || a.Source == "claude-statusline" && !boundSource
 	previous := map[usageWindowKey]UsageWindow{}
 	if MergeableUsageAccounts(*prior, *a) {
 		for i := range prior.Windows {
@@ -151,7 +154,7 @@ func DateClaudeWindows(a *UsageAccount, prior *UsageAccount) {
 	for i := range a.Windows {
 		w := &a.Windows[i]
 		w.MeasuredAt = a.ObservedAt
-		if old, ok := previous[windowKey(*w)]; ok && a.Source == "claude-usage" && !moreInformativeWindow(old, *w) {
+		if old, ok := previous[windowKey(*w)]; ok && cached && !moreInformativeWindow(old, *w) {
 			w.MeasuredAt = min(old.MeasuredAt, w.MeasuredAt)
 		}
 		newest = max(newest, w.MeasuredAt)

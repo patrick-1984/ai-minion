@@ -1,0 +1,274 @@
+package web
+
+import (
+	"net/http"
+	"net/url"
+	"os/exec"
+	"slices"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"golang.org/x/net/html"
+
+	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+)
+
+const usageDisplayOwner = "u-bob"
+
+type usageDisplayFixture struct {
+	st       *store.Store
+	dir      string
+	workers  []ops.WorkerInfo
+	accounts []ops.UsageAccount
+	bucket   string
+	now      time.Time
+}
+
+func newUsageDisplayFixture(t *testing.T) *usageDisplayFixture {
+	t.Helper()
+	ctx := t.Context()
+	f := &usageDisplayFixture{dir: t.TempDir(), now: time.Date(2026, 11, 25, 13, 30, 0, 0, time.UTC)}
+	st, err := store.Open(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.st = st
+	t.Cleanup(func() { _ = f.st.Close() })
+	for _, username := range []string{"alice", "bob"} {
+		u := store.UserRow{ID: "u-" + username, Username: username, PasswordHash: "fixture", CreatedAt: 1, UpdatedAt: 1}
+		if err := f.st.CreateUser(ctx, store.CreateUserParams{User: u, Role: "user"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := range 6 {
+		name := "fixture-" + strconv.Itoa(i+1)
+		f.accounts = append(f.accounts, ops.UsageAccount{
+			ID: ops.UsageID("display-order", name), Provider: "Anthropic", AuthMode: "subscription",
+			NativeLabel: name + "@example.test", Source: "native-account", ObservedAt: f.now.UnixMilli(),
+		})
+	}
+	slices.SortFunc(f.accounts, func(a, b ops.UsageAccount) int { return strings.Compare(a.ID, b.ID) })
+	for i, accounts := range [][]ops.UsageAccount{f.accounts[:4], f.accounts[4:]} {
+		id := "display-worker-" + strconv.Itoa(i+1)
+		worker := store.WorkerRow{ID: id, Name: id, OwnerID: usageDisplayOwner, Kind: store.WorkerKindPrivate, Pub: make([]byte, 32), CreatedAt: 1}
+		worker.Pub[0] = byte(i + 1)
+		if err := f.st.InsertWorker(ctx, nil, worker); err != nil {
+			t.Fatal(err)
+		}
+		f.workers = append(f.workers, ops.WorkerInfo{ID: worker.ID, Name: worker.Name, OwnerID: worker.OwnerID})
+		report := ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: f.now.UnixMilli(), Accounts: accounts}
+		if err := f.st.SaveUsage(ctx, worker.ID, worker.OwnerID, report, f.now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := f.st.SetUsageBucket(ctx, usageDisplayOwner, f.workers, ops.UsageBucketSetArgs{Action: "save", Kind: "provider", Label: "Fixture subscriptions"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.bucket = b.ID
+	_, err = f.st.SetUsageBucket(ctx, usageDisplayOwner, f.workers, ops.UsageBucketSetArgs{
+		Action: "assign", Kind: "provider", BucketID: b.ID, Members: []string{f.accounts[0].ID, f.accounts[1].ID, f.accounts[2].ID, f.accounts[4].ID},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return f
+}
+
+func (f *usageDisplayFixture) CallOp(r *http.Request, op string, args, result any) error {
+	s, _ := session.FromContext(r.Context())
+	owner := s.UserID
+	if s.ActAs != nil {
+		owner = ""
+	}
+	switch op {
+	case ops.OpWorkersList:
+		result.(*ops.WorkersListResult).Workers = f.workers
+	case ops.OpUsageBucketList:
+		buckets, err := f.st.UsageBuckets(r.Context(), owner)
+		result.(*ops.UsageBucketListResult).Buckets = buckets
+		return err
+	case ops.OpUsageList:
+		out, err := f.st.ReadUsage(r.Context(), f.workers, owner, args.(ops.UsageListArgs), f.now)
+		*result.(*ops.UsageListResult) = out
+		return err
+	case ops.OpUsageAccountSet:
+		return f.st.SetUsageAccount(r.Context(), owner, f.workers, args.(ops.UsageAccountSetArgs))
+	}
+	return nil
+}
+
+func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
+	f := newUsageDisplayFixture(t)
+	connect(t, f)
+	srv := adminServer(t)
+	accountName := func(row *html.Node) string {
+		t.Helper()
+		cell := find(row, func(n *html.Node) bool { return n.Data == "th" && attr(n, "scope") == "row" })
+		if len(cell) != 1 {
+			t.Fatalf("account row %s lacks its Account cell", attr(row, "data-key"))
+		}
+		return text(cell[0])
+	}
+	usagePathFor := func(view string, filtered bool) string {
+		q := url.Values{}
+		if view != "overview" {
+			q.Set("view", view)
+		}
+		if filtered {
+			q.Set("bucket", f.bucket)
+			q.Set("worker", f.workers[0].ID)
+		}
+		return "/usage?" + q.Encode()
+	}
+	read := func(view, identity string, filtered bool, order ...int) []*html.Node {
+		t.Helper()
+		res := get(t, srv, usagePathFor(view, filtered), "X-Test-Session", identity)
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s returned %d", view, res.Code)
+		}
+		tableID, rowPrefix := "usage-accounts", "account-"
+		if view == "overview" {
+			tableID, rowPrefix = "usage-subscriptions", "subscription-"
+		}
+		tables := find(parse(t, res.Body.String()), func(n *html.Node) bool { return attr(n, "id") == tableID })
+		if len(tables) != 1 || !hasAttr(tables[0], "data-sortable") {
+			t.Fatalf("%s is missing the sortable account table", view)
+		}
+		rows := find(tables[0], func(n *html.Node) bool { return n.Data == "tr" && hasAttr(n, "data-key") })
+		if len(rows) != len(order) {
+			t.Fatalf("%s returned %d account rows, want %d", view, len(rows), len(order))
+		}
+		for i, index := range order {
+			a := f.accounts[index]
+			if attr(rows[i], "data-key") != rowPrefix+a.ID {
+				t.Fatalf("%s row %d = %q, want %s", view, i, attr(rows[i], "data-key"), a.NativeLabel)
+			}
+			if !strings.Contains(accountName(rows[i]), a.NativeLabel) {
+				t.Fatalf("%s row %d lost the native login %s", view, i, a.NativeLabel)
+			}
+		}
+		return rows
+	}
+	editors := func(row *html.Node) []*html.Node {
+		return find(row, func(n *html.Node) bool { return n.Data == "form" && attr(n, "action") == "/usage/account" })
+	}
+	save := func(view string, row *html.Node, index int, label, position string) {
+		t.Helper()
+		forms := editors(row)
+		if len(forms) != 1 || attr(forms[0], "method") != "post" {
+			t.Fatalf("%s needs one account display settings form on the row", view)
+		}
+		values := url.Values{}
+		for _, input := range find(forms[0], func(n *html.Node) bool { return n.Data == "input" }) {
+			values.Add(attr(input, "name"), attr(input, "value"))
+		}
+		if values.Get("account") != f.accounts[index].ID || !values.Has("label") || !values.Has("position") {
+			t.Fatalf("%s form is missing identity or editable values: %v", view, values)
+		}
+		values.Set("label", label)
+		values.Set("position", position)
+		res := post(t, srv, attr(forms[0], "action"), userHeader, values)
+		if got := res.Header().Get("HX-Redirect"); got != usagePathFor(view, true) {
+			t.Fatalf("%s form redirect = %q, body = %s", view, got, res.Body.String())
+		}
+	}
+
+	rows := read("overview", userHeader, true, 0, 1, 2)
+	save("overview", rows[2], 2, "Fixture overview alias", "10")
+	rows = read("accounts", userHeader, true, 2, 0, 1)
+	mustHave(t, accountName(rows[0]), "Fixture overview alias")
+	save("accounts", rows[2], 1, "Fixture account alias", "2")
+	for _, view := range []string{"overview", "accounts"} {
+		rows := read(view, userHeader, true, 1, 2, 0)
+		mustHave(t, accountName(rows[0]), "Fixture account alias")
+		mustHave(t, accountName(rows[1]), "Fixture overview alias")
+		for _, identity := range []string{adminHeader, adminHeader + ":actas-bob"} {
+			rows := read(view, identity, false, 0, 1, 2, 3, 4, 5)
+			for _, row := range rows {
+				mustNotHave(t, text(row), "Fixture account alias", "Fixture overview alias")
+				if identity != adminHeader && len(editors(row)) != 0 {
+					t.Fatalf("%s exposed account display settings while acting as another user", view)
+				}
+			}
+		}
+	}
+	refused := post(t, srv, "/usage/account", adminHeader+":actas-bob", url.Values{
+		"for_user": {usageDisplayOwner}, "view": {"overview"}, "account": {f.accounts[1].ID},
+		"label": {"Forbidden fixture alias"}, "position": {"0"},
+	})
+	mustHave(t, refused.Body.String(), "Account names and order are available in your own signed-in account.")
+	rows = read("overview", userHeader, true, 1, 2, 0)
+	mustHave(t, accountName(rows[0]), "Fixture account alias")
+}
+
+func TestUsageAccountDisplayOrderCursor(t *testing.T) {
+	f := newUsageDisplayFixture(t)
+	ctx := t.Context()
+	positions := []int{0, 10, 2, 2, 1000000}
+	for i, position := range positions {
+		args := ops.UsageAccountSetArgs{AccountID: f.accounts[i].ID, Label: "Saved fixture alias", Position: position}
+		if err := f.st.SetUsageAccount(ctx, usageDisplayOwner, f.workers, args); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := f.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	st, err := store.Open(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.st = st
+	read := func(args ops.UsageListArgs, want ...int) ops.UsageListResult {
+		t.Helper()
+		args.Section = "accounts"
+		out, err := f.st.ReadUsage(ctx, f.workers, usageDisplayOwner, args, f.now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(out.Accounts) != len(want) {
+			t.Fatalf("cursor %q returned %d accounts, want %d", args.After, len(out.Accounts), len(want))
+		}
+		for i, index := range want {
+			a := f.accounts[index]
+			got := out.Accounts[i]
+			if got.ID != a.ID || got.NativeLabel != a.NativeLabel {
+				t.Fatalf("cursor %q row %d = %s/%s, want %s/%s", args.After, i, got.ID, got.NativeLabel, a.ID, a.NativeLabel)
+			}
+			var position int
+			var alias string
+			if index < len(positions) {
+				position, alias = positions[index], "Saved fixture alias"
+			}
+			if got.Position != position || got.Alias != alias {
+				t.Fatalf("saved settings after restart for %s = %d / %q, want %d / %q", a.NativeLabel, got.Position, got.Alias, position, alias)
+			}
+		}
+		return out
+	}
+	args := ops.UsageListArgs{Limit: 1, SubscriptionOnly: true}
+	for i, want := range []int{2, 3, 1, 4, 0, 5} {
+		out := read(args, want)
+		if (out.Next != "") != (i < 5) {
+			t.Fatalf("page %d next cursor = %q", i+1, out.Next)
+		}
+		args.After = out.Next
+	}
+	read(ops.UsageListArgs{WorkerID: f.workers[0].ID, BucketID: f.bucket}, 2, 1, 0)
+	read(ops.UsageListArgs{After: "0000000:" + f.accounts[0].ID}, 5)
+}
+
+func TestUsageRestoreSavedAccountOrder(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	if out, err := exec.CommandContext(t.Context(), node, "testdata/usage_saved_order_test.js").CombinedOutput(); err != nil {
+		t.Fatalf("usage saved account order script: %v\n%s", err, out)
+	}
+}

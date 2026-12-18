@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/quota"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
@@ -79,6 +80,10 @@ const usageAccountBucketFilter = `(?='' OR coalesce(m.bucket_id,'unassigned')=?
  JOIN usage_members sm ON sm.member_id=linked.id AND sm.kind='session' AND sm.owner_id=?
  WHERE json_extract(linked.body,'$.account_id')=a.account_id AND sm.bucket_id=?))`
 
+// Position zero is automatic. Sort these accounts after the numbered positions
+// (1 through 1,000,000) and use account identity to break ties throughout paging.
+const usageAccountOrderKey = `printf('%07d:%s',coalesce(nullif(pref.position,0),1000001),a.account_id)`
+
 // accountExpr is always a static column expression selected by this package.
 func usageSessionBucketFilter(accountExpr string) string {
 	return `(?='' OR coalesce(m.bucket_id,'unassigned')=? OR EXISTS(SELECT 1 FROM usage_members pm
@@ -90,11 +95,11 @@ func usageSessionBucketFilter(accountExpr string) string {
 // reports over discovery and the newest among comparable observations.
 // bucketOwner is empty when private organization is outside the caller's rights.
 func (s *Store) ReadUsage(ctx context.Context, workers []ops.WorkerInfo, bucketOwner string, args ops.UsageListArgs, now time.Time) (ops.UsageListResult, error) {
-	if args.Section != "sessions" && args.Section != "accounts" {
+	if args.Section != "sessions" && args.Section != "accounts" && args.Section != "overview" {
 		return s.readUsage(ctx, s.db, workers, bucketOwner, args, now, false)
 	}
-	// Both sections read several statements that must describe one bucket
-	// membership: the sessions' order and rows, an account page and its totals.
+	// Compound reads must agree on visibility and bucket membership across
+	// the session order, account measurements, totals and summary.
 	var out ops.UsageListResult
 	err := s.Tx(ctx, func(tx *sql.Tx) (err error) {
 		out, err = s.readUsage(ctx, tx, workers, bucketOwner, args, now, false)
@@ -128,6 +133,7 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 	bind := []any{visible, args.WorkerID, args.WorkerID}
 	var q string
 	var sessionCursor map[string]string
+	var accountPage []usageAccountEvidence
 	switch args.Section {
 	case "overview":
 		rows, err := db.QueryContext(ctx, usageVisible+usageRankedAccounts+`SELECT a.body FROM ranked a
@@ -158,6 +164,11 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 			return out, err
 		}
 		summary := ops.SummarizeUsage(all, now)
+		summary.Budget = quota.Summary(all, now.UnixMilli())
+		summary.Tokens, err = usageTokenSummary(ctx, db, visible, bucketOwner, args)
+		if err != nil {
+			return out, err
+		}
 		out.Overview = &summary
 		return out, nil
 	case "sessions":
@@ -176,7 +187,12 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 		 ORDER BY k.key`
 		bind = append(bind, ids, bucketOwner)
 	case "accounts":
-		q = usageVisible + usageRankedAccounts + `SELECT printf('%07d:%s',coalesce(pref.position,0),a.account_id),a.worker_id,a.body,coalesce(m.bucket_id,''),coalesce(c.status,''),coalesce(pw.id,''),coalesce(aw.id,''),
+		after := args.After
+		// A cursor from an older Hub can still continue through unnumbered accounts.
+		if accountID, legacy := strings.CutPrefix(after, "0000000:"); legacy {
+			after = "1000001:" + accountID
+		}
+		q = usageVisible + usageRankedAccounts + `SELECT ` + usageAccountOrderKey + ` AS sort_key,a.worker_id,(SELECT name FROM visible WHERE id=a.worker_id),a.body,coalesce(m.bucket_id,''),coalesce(c.status,''),coalesce(pw.id,''),coalesce(aw.id,''),
 		 CASE WHEN pw.id IS NULL THEN '' ELSE c.preferred_session END,CASE WHEN c.hide_previous_schedule=0 THEN nullif(c.next_due,0) END,c.last_success,CASE WHEN c.hide_previous_schedule=0 THEN nullif(c.last_probe,0) END,EXISTS(SELECT 1 FROM usage_accounts cap JOIN visible cv ON cap.worker_id=cv.id WHERE cap.account_id=a.account_id AND cap.can_poll=1),coalesce(pref.label,''),coalesce(pref.position,0),
 		 (SELECT json_group_array(json_object('worker_id',worker,'session_id',sid,'label',label)) FROM (
 		  SELECT v2.id worker,'' sid,v2.name label FROM visible v2 JOIN usage_accounts u2 ON u2.worker_id=v2.id WHERE u2.account_id=a.account_id
@@ -188,9 +204,9 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 		 AND (c.preferred_worker IS NULL OR c.preferred_worker IN (SELECT id FROM visible)) LEFT JOIN visible pw ON c.preferred_worker=pw.id LEFT JOIN visible aw ON c.active_worker=aw.id
 		 LEFT JOIN usage_account_prefs pref ON pref.account_id=a.account_id AND pref.owner_id=?
 		 LEFT JOIN usage_members m ON m.owner_id=? AND m.kind='provider' AND m.member_id=a.account_id
-		 WHERE rn=1 AND printf('%07d:%s',coalesce(pref.position,0),a.account_id)>? AND (?=0 OR json_extract(a.body,'$.auth_mode')='subscription')
-		   AND ` + usageAccountBucketFilter + ` ORDER BY coalesce(pref.position,0),a.account_id`
-		bind = append(bind, bucketOwner, bucketOwner, args.After, args.SubscriptionOnly, args.BucketID, args.BucketID, bucketOwner, args.BucketID)
+		 WHERE rn=1 AND ` + usageAccountOrderKey + `>? AND (?=0 OR json_extract(a.body,'$.auth_mode')='subscription')
+		   AND ` + usageAccountBucketFilter + ` ORDER BY sort_key`
+		bind = append(bind, bucketOwner, bucketOwner, after, args.SubscriptionOnly, args.BucketID, args.BucketID, bucketOwner, args.BucketID)
 	case "events":
 		q = usageVisible + `, events AS (SELECT e.*,printf('%019d:%s:%019d',e.observed_at,e.worker_id,e.id) cursor FROM visible v JOIN usage_events e ON e.worker_id=v.id)
 		  SELECT e.cursor,e.worker_id,e.body,coalesce(json_extract(s.body,'$.name'),'') FROM events e
@@ -280,12 +296,14 @@ page:
 			var body string
 			var collector ops.UsageCollector
 			var sources, privateLabel string
-			if err := rows.Scan(&last, &row.WorkerID, &body, &row.BucketID, &collector.Status, &collector.PreferredWorker, &collector.ActiveWorker, &collector.PreferredSession, &collector.NextDue, &collector.LastSuccess, &collector.LastProbe, &collector.CanStart, &privateLabel, &row.Position, &sources); err != nil {
+			if err := rows.Scan(&last, &row.WorkerID, &row.WorkerName, &body, &row.BucketID, &collector.Status, &collector.PreferredWorker, &collector.ActiveWorker, &collector.PreferredSession, &collector.NextDue, &collector.LastSuccess, &collector.LastProbe, &collector.CanStart, &privateLabel, &row.Position, &sources); err != nil {
 				return out, err
 			}
-			if err := json.Unmarshal([]byte(body), &row.UsageAccount); err != nil {
+			var original storedUsageAccount
+			if err := json.Unmarshal([]byte(body), &original); err != nil {
 				return out, err
 			}
+			row.UsageAccount = original.UsageAccount
 			if err := json.Unmarshal([]byte(sources), &row.Sources); err != nil {
 				return out, err
 			}
@@ -305,6 +323,7 @@ page:
 			if !fits(row) {
 				break page
 			}
+			accountPage = append(accountPage, usageAccountEvidence{cursor: last, original: original})
 			out.Accounts = append(out.Accounts, row)
 		case "events":
 			var row ops.UsageEventRow
@@ -388,7 +407,10 @@ page:
 		if err = mergeWorkerLimits(ctx, db, []any{visible, args.WorkerID, args.WorkerID}, out.Accounts, now); err != nil {
 			return out, err
 		}
-		err = addAccountTotals(ctx, db, visible, bucketOwner, args, out.Accounts)
+		if err := addAccountTotals(ctx, db, visible, bucketOwner, args, out.Accounts); err != nil {
+			return out, err
+		}
+		err = enrichUsagePage(&out, accountPage, workers)
 	}
 	return out, err
 }

@@ -37,7 +37,7 @@ func TestUsageMidweekPaceLabelsAndNullableDisplay(t *testing.T) {
 	}{
 		{"absent consumption", ops.UsageWindow{DurationMS: &week, ResetsAt: &midpoint}, "Unknown pace", "Unknown"},
 		{"absent duration", ops.UsageWindow{ResetsAt: &midpoint, UsedPercent: floatPointer(0)}, "Unknown pace", "0.0%"},
-		{"expired window", ops.UsageWindow{DurationMS: &week, ResetsAt: intPointer(now.UnixMilli()), UsedPercent: floatPointer(50)}, "Stale window", "50.0%"},
+		{"expired window", ops.UsageWindow{DurationMS: &week, ResetsAt: intPointer(now.UnixMilli()), UsedPercent: floatPointer(50)}, "Allowance reset", "50.0%"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			c.w.Scope, c.w.Period = "general", "rolling"

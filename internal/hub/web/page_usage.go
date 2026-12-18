@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
+	"github.com/patrick-1984/ai-minion/internal/hub/quota"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
@@ -70,7 +71,7 @@ const usageExporterCommand = "minion worker config usage integrate claude"
 
 // StaleReason says why an Anthropic subscription card is stale.
 func (p usagePage) staleWhy(c usageAccountCard) string {
-	if c.Freshness != "Stale" || c.Account.Provider != "Anthropic" || c.Account.AuthMode != "subscription" {
+	if c.Freshness != "Older reading" || c.Account.Provider != "Anthropic" || c.Account.AuthMode != "subscription" {
 		return ""
 	}
 	if c.Account.Source == "claude-usage" {
@@ -124,7 +125,12 @@ func (p *usagePage) noteExporters(workers []ops.UsageWorkerRow) {
 	}
 }
 
+type usageAccountDisplay struct {
+	ForUser, Section, WorkerID, BucketID string
+}
+
 type usageAccountCard struct {
+	Display              *usageAccountDisplay
 	SourceWorker         string
 	Account              ops.UsageAccountRow
 	Observed             template.HTML
@@ -142,6 +148,12 @@ type usageAccountCard struct {
 }
 
 type usageWindowView struct {
+	BudgetText, Expected, ReadingNote             string
+	Lookbacks                                     []usageLookbackView
+	HasHistory                                    bool
+	WeekPosition, WeekText, ResetIn               string
+	Rate, RateState, ForecastBasis                string
+	Forecasts                                     []usageForecastView
 	ResetBrief                                    string
 	Measured                                      string
 	Brief, Bar                                    string
@@ -738,12 +750,24 @@ func (p *usagePage) noteFiveHourLimits(candidates []int, overview *ops.UsageOver
 func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 	now := time.UnixMilli(p.Rows.AsOf)
 	stale := now.Sub(time.UnixMilli(a.ObservedAt)) > ops.UsageMeterMaxAge
-	card := usageAccountCard{Account: a, SourceWorker: p.WorkerName(a.WorkerID), Observed: p.Checked(&a.ObservedAt), Freshness: "Fresh", RefreshWorker: a.WorkerID}
+	if a.WorkerShortID == "" {
+		a.WorkerShortID = quota.WorkerIDs(p.Workers)[a.WorkerID]
+		if a.WorkerShortID == "" {
+			a.WorkerShortID = a.WorkerID
+		}
+	}
+	if a.WorkerName == "" {
+		a.WorkerName = p.WorkerName(a.WorkerID)
+	}
+	card := usageAccountCard{Account: a, SourceWorker: a.WorkerName, Observed: p.Checked(&a.ObservedAt), Freshness: "Fresh", RefreshWorker: a.WorkerID}
+	if p.Private {
+		card.Display = &usageAccountDisplay{ForUser: p.ForUser, Section: p.Section, WorkerID: p.WorkerID, BucketID: p.BucketID}
+	}
 	if a.Collector != nil && a.Collector.ActiveWorker != "" {
 		card.RefreshWorker = a.Collector.ActiveWorker
 	}
 	if stale {
-		card.Freshness = "Stale"
+		card.Freshness = "Older reading"
 	}
 	if a.ObservedAt == 0 {
 		card.Freshness = "Unknown"
@@ -752,30 +776,28 @@ func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 	if a.AuthMode == "subscription" {
 		// Expired windows may look like an inferred zero on older Workers.
 		// Display only measured current values in the comparison columns.
-		var live []ops.UsageWindow
-		for _, w := range a.Windows {
+		card.Windows = p.windowViews(a.Windows, a.ObservedAt, a.Provider, a.WindowInsights)
+		for i, w := range a.Windows {
 			if w.ResetsAt != nil && *w.ResetsAt <= now.UnixMilli() {
 				continue
 			}
 			if w.UsedPercent != nil || w.Limit != nil && *w.Limit > 0 && (w.Used != nil || w.Remaining != nil) {
-				live = append(live, w)
+				card.LiveWindows = append(card.LiveWindows, card.Windows[i])
 			}
 		}
-		card.Windows = p.WindowViews(a.Windows, a.ObservedAt, a.Provider)
-		card.LiveWindows = p.WindowViews(live, a.ObservedAt, a.Provider)
 		if a.Collector != nil && a.Source == "claude-usage" && a.Collector.Status == "ready" && a.Collector.LastProbe != nil &&
 			*a.Collector.LastProbe > a.ObservedAt && *a.Collector.LastProbe >= p.Rows.AsOf-ops.UsageMeterMaxAge.Milliseconds() {
 			card.Freshness = "Unchanged"
 		}
-		if len(live) > 0 && card.Freshness == "Fresh" {
-			for _, w := range live {
-				if p.Rows.AsOf-w.MeasurementTime(a.ObservedAt) > ops.UsageMeterMaxAge.Milliseconds() {
+		if len(card.LiveWindows) > 0 && card.Freshness == "Fresh" {
+			for _, w := range card.LiveWindows {
+				if w.RateState == "stale" {
 					card.Freshness = "Older readings"
 					break
 				}
 			}
 		}
-		if len(live) == 0 {
+		if len(card.LiveWindows) == 0 {
 			card.LimitNote, card.LimitHelp = usageMissingLimits(a)
 			if a.Source == "native-account" || a.Source == "claude-account" || a.Source == "codex-account" {
 				card.Freshness = "Login only"
@@ -788,11 +810,21 @@ func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 }
 
 func (p usagePage) WindowViews(windows []ops.UsageWindow, observedAt int64, provider string) []usageWindowView {
-	now := time.UnixMilli(p.Rows.AsOf)
+	return p.windowViews(windows, observedAt, provider, nil)
+}
+
+func (p usagePage) windowViews(windows []ops.UsageWindow, observedAt int64, provider string, insights []ops.UsageWindowInsight) []usageWindowView {
 	views := make([]usageWindowView, 0, len(windows))
-	for _, w := range windows {
-		measured := w.MeasurementTime(observedAt)
-		stale := now.Sub(time.UnixMilli(measured)) > ops.UsageMeterMaxAge
+	for idx, w := range windows {
+		var insight ops.UsageWindowInsight
+		if idx < len(insights) {
+			insight = insights[idx]
+		} else {
+			// Session details and older snapshots lack account projections.
+			// Use the very same Hub method without a stored trend.
+			insight = quota.Insight(w, observedAt, p.Rows.AsOf, quota.Trend{})
+		}
+		measured := insight.MeasuredAt
 		view := usageWindowView{Measured: p.At(measured), Title: usageWindowTitle(provider, w), Scope: w.Scope, Period: p.Period(w.Period, w.DurationMS), Used: p.Percent(w.UsedPercent), Reset: p.Time(w.ResetsAt), Unit: w.Unit}
 		view.ResetBrief = "Unknown"
 		if w.ResetsAt != nil {
@@ -804,29 +836,32 @@ func (p usagePage) WindowViews(windows []ops.UsageWindow, observedAt int64, prov
 			view.RemainingPercent = p.Percent(&remaining)
 		}
 
-		switch w.Pace(now) {
-		case "ahead":
+		switch insight.Pace {
+		case "too_fast":
 			view.Pace, view.Tone = "Ahead of pace", "warning"
-		case "below":
+		case "too_slow":
 			view.Pace, view.Tone = "Within pace", "positive"
-		case "on_pace":
+		case "on_target":
 			view.Pace, view.Tone = "On pace", "info"
+		case "exhausted":
+			view.Pace, view.Tone = "Limit reached", "warning"
+		case "early":
+			view.Pace, view.Tone = "Just started", "info"
+		case "stale":
+			view.Pace, view.Tone = usageReadingAge(p.Rows.AsOf-measured), "warning"
+			view.ReadingNote = "This is the last known usage. Forecasts resume when a new reading arrives. Use Refresh to check again."
+			if insight.Reading == "reset" {
+				view.Pace = "Allowance reset"
+				view.ReadingNote = "This reading belongs to the previous allowance. Waiting for the first new reading."
+			}
 		default:
 			view.Pace, view.Tone = "Unknown pace", "info"
 		}
-		if stale || w.ResetsAt != nil && *w.ResetsAt <= now.UnixMilli() {
-			view.Pace, view.Tone = "Stale window", "warning"
-		} else if w.UsedPercent != nil && *w.UsedPercent >= 100 {
-			// A full window has no remaining quota to project. Its reset
-			// can still be unknown, including for a valid native reading.
-			view.Pace, view.Tone = "Limit reached", "warning"
-		} else if view.Pace != "Unknown pace" {
-			elapsed := 100 * (1 - float64(*w.ResetsAt-now.UnixMilli())/float64(*w.DurationMS))
-			view.Elapsed = p.Percent(&elapsed)
-			// A linear projection is unstable at the beginning of a window.
-			if elapsed >= 5 {
-				projected := 100 * *w.UsedPercent / elapsed
-				view.Projected = p.Percent(&projected)
+		if insight.Reading == "current" && insight.ElapsedPercent != nil && insight.Pace != "exhausted" && insight.Pace != "unknown" {
+			view.Elapsed = p.Percent(insight.ElapsedPercent)
+			if insight.PaceDeltaPercent != nil && insight.ExpectedUsedPercent != nil && *insight.ExpectedUsedPercent >= 5 {
+				// Even-rate projection through the end of this allowance.
+				view.Projected = p.Percent(new(100 + *insight.PaceDeltaPercent))
 			}
 		}
 		n := 1
@@ -842,6 +877,7 @@ func (p usagePage) WindowViews(windows []ops.UsageWindow, observedAt int64, prov
 		if w.UsedPercent != nil {
 			view.Bar = fmt.Sprintf("%.2f", *w.UsedPercent)
 		}
+		view.describeInsight(insight)
 		views = append(views, view)
 	}
 	return views
@@ -1033,7 +1069,7 @@ func usageRefreshThen(w http.ResponseWriter, r *http.Request, c OpCaller, done f
 			}
 		}
 	}
-	quota := usageQueueQuota(r, c)
+	quota, queued := usageQueueQuota(r, c)
 	var mu sync.Mutex
 	var wg sync.WaitGroup
 	sem := make(chan struct{}, 4)
@@ -1078,7 +1114,16 @@ func usageRefreshThen(w http.ResponseWriter, r *http.Request, c OpCaller, done f
 		}()
 	}
 	wg.Wait()
-	w.Header().Set("HX-Trigger", "usage-refreshed")
+	// An explicit read starts after the POST settles. An immediate
+	// HX-Trigger races the form guard and can leave an expanded view frozen.
+	switch {
+	case done != nil:
+		w.Header().Set("HX-Trigger", "usage-refreshed")
+	case queued:
+		w.Header().Set("X-Usage-Refresh", "queued")
+	default:
+		w.Header().Set("X-Usage-Refresh", "ready")
+	}
 	switch {
 	case len(failed) > 0:
 		slices.Sort(failed)
@@ -1105,20 +1150,20 @@ func usageRefreshThen(w http.ResponseWriter, r *http.Request, c OpCaller, done f
 // or Accounts view it queues eligible native collectors. The
 // Hub schedules and rate limits the queries; the collector source is read from
 // the stored settings, never from the page. Other refreshes return no text.
-func usageQueueQuota(r *http.Request, c OpCaller) string {
+func usageQueueQuota(r *http.Request, c OpCaller) (string, bool) {
 	if !usagePrivate(r) {
-		return ""
+		return "", false
 	}
 	if account := r.PostFormValue("account"); account != "" {
 		return usageQueueAccount(r, c, account)
 	}
 	if view := r.PostFormValue("view"); view != "overview" && view != "accounts" {
-		return ""
+		return "", false
 	}
 	var rows ops.UsageListResult
 	args := ops.UsageListArgs{Section: "accounts", SubscriptionOnly: true, WorkerID: r.PostFormValue("filter_worker"), BucketID: r.PostFormValue("filter_bucket"), Limit: 50}
 	if err := c.CallOp(r, ops.OpUsageList, args, &rows); err != nil {
-		return " The quota queries were not queued: " + failureText(err) + "."
+		return " The quota queries were not queued: " + failureText(err) + ".", false
 	}
 	queued, limited := 0, 0
 	var failure string
@@ -1139,30 +1184,30 @@ func usageQueueQuota(r *http.Request, c OpCaller) string {
 	}
 	switch {
 	case failure != "":
-		return " Some quota queries were not queued: " + failure + "."
+		return " Some quota queries were not queued: " + failure + ".", queued > 0
 	case queued+limited == 0:
-		return " No native query is available for these accounts. The Hub can still receive limits from running sessions."
+		return " No native query is available for these accounts. The Hub can still receive limits from running sessions.", false
 	case limited > 0:
-		return " " + strconv.Itoa(queued) + " quota queries queued, " + strconv.Itoa(limited) + " waiting for their next eligible check."
+		return " " + strconv.Itoa(queued) + " quota queries queued, " + strconv.Itoa(limited) + " waiting for their next eligible check.", queued > 0
 	}
-	return " " + strconv.Itoa(queued) + " quota " + map[bool]string{true: "query is", false: "queries are"}[queued == 1] + " queued for the next check."
+	return " " + strconv.Itoa(queued) + " quota " + map[bool]string{true: "query is", false: "queries are"}[queued == 1] + " queued for the next check.", true
 }
 
-func usageQueueAccount(r *http.Request, c OpCaller, account string) string {
+func usageQueueAccount(r *http.Request, c OpCaller, account string) (string, bool) {
 	var res ops.UsageCollector
 	if err := c.CallOp(r, ops.OpUsageCollectorSet, ops.UsageCollectorSetArgs{AccountID: account, KeepSource: true, Start: true}, &res); err != nil {
-		return " The quota query was not queued: " + failureText(err) + "."
+		return " The quota query was not queued: " + failureText(err) + ".", false
 	}
 	if !res.CanStart || res.Mode != "native_background" {
-		return " This account has no background query. It receives readings from running sessions."
+		return " This account has no background query. It receives readings from running sessions.", false
 	}
 	if res.NextDue != nil && *res.NextDue > refreshNow().UnixMilli() {
 		if res.Status == "rate_limited" {
-			return " The quota query is rate-limited until " + usagePage{}.Time(res.NextDue) + "."
+			return " The quota query is rate-limited until " + usagePage{}.Time(res.NextDue) + ".", false
 		}
-		return " Next eligible quota check " + usagePage{}.Time(res.NextDue) + "."
+		return " Next eligible quota check " + usagePage{}.Time(res.NextDue) + ".", false
 	}
-	return " The quota query is queued and runs at the next collection round."
+	return " The quota query is queued and runs at the next collection round.", true
 }
 
 func usageBucketForm(r *http.Request) (ops.UsageBucketSetArgs, error) {

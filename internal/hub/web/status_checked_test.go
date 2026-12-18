@@ -70,7 +70,7 @@ func TestUsageRefreshRateLimitAndErrors(t *testing.T) {
 	form := url.Values{"for_user": {onbUserID}, "view": {"overview"}}
 	res := onbPost(t, srv, "/usage/refresh", form)
 	body := res.Body.String()
-	if !strings.Contains(body, "Could not refresh Broken box") || res.Header().Get("HX-Trigger") != "usage-refreshed" {
+	if !strings.Contains(body, "Could not refresh Broken box") || res.Header().Get("X-Usage-Refresh") != "ready" || res.Header().Get("HX-Trigger") != "" {
 		t.Fatalf("%s %v", body, res.Header())
 	}
 	if n := len(f.called(ops.OpWorkerUsage)); n != 2 {
@@ -256,7 +256,7 @@ func TestAccountRefreshQueuesTheNativeQuotaQuery(t *testing.T) {
 	form := url.Values{"for_user": {onbUserID}, "view": {"accounts"}, "worker": {"w"}, "account": {account}, "native": {"1"}, "source": {"w|"}}
 	res := onbPost(t, srv, "/usage/refresh", form)
 	calls := f.called(ops.OpUsageCollectorSet)
-	if len(calls) != 1 || calls[0].Args["start"] != true || calls[0].Args["account_id"] != account || calls[0].Args["keep_source"] != true || calls[0].Args["worker_id"] != nil || !strings.Contains(res.Body.String(), "quota query is queued") {
+	if len(calls) != 1 || calls[0].Args["start"] != true || calls[0].Args["account_id"] != account || calls[0].Args["keep_source"] != true || calls[0].Args["worker_id"] != nil || res.Header().Get("X-Usage-Refresh") != "queued" || !strings.Contains(res.Body.String(), "quota query is queued") {
 		t.Fatalf("collector %v: %s", calls, res.Body.String())
 	}
 	// Rate limited: the collector's next due time is in the future.
@@ -264,7 +264,7 @@ func TestAccountRefreshQueuesTheNativeQuotaQuery(t *testing.T) {
 	f.reply(ops.OpUsageCollectorSet, ops.UsageCollector{Mode: "native_background", Status: "rate_limited", CanStart: true, NextDue: &later})
 	now = now.Add(11 * time.Second)
 	res = onbPost(t, srv, "/usage/refresh", form)
-	if !strings.Contains(res.Body.String(), "rate-limited until") {
+	if res.Header().Get("X-Usage-Refresh") != "ready" || !strings.Contains(res.Body.String(), "rate-limited until") {
 		t.Fatalf("%s", res.Body.String())
 	}
 	// Normal scheduling is distinct from a rate-limit response.
@@ -316,7 +316,7 @@ func TestSubscriptionsRefreshQueuesQueriesAndScanReportsCached(t *testing.T) {
 	srv := onbUser(t)
 	res := onbPost(t, srv, "/usage/refresh", url.Values{"for_user": {onbUserID}, "view": {"overview"}})
 	calls := f.called(ops.OpUsageCollectorSet)
-	if len(calls) != 1 || calls[0].Args["account_id"] != native.ID || calls[0].Args["keep_source"] != true || !strings.Contains(res.Body.String(), "1 quota query is queued") {
+	if len(calls) != 1 || calls[0].Args["account_id"] != native.ID || calls[0].Args["keep_source"] != true || res.Header().Get("X-Usage-Refresh") != "queued" || !strings.Contains(res.Body.String(), "1 quota query is queued") {
 		t.Fatalf("%v: %s", calls, res.Body.String())
 	}
 	for _, view := range []string{"accounts", "monitors"} {
@@ -347,10 +347,10 @@ func TestAccountsRefreshesStoredLimitsWithoutAProbe(t *testing.T) {
 		}
 		connect(t, f)
 		body := mainOf(t, onbGet(t, onbUser(t), "/usage?view=accounts").Body.String())
-		_, refresh, ok := strings.Cut(body, "data-usage-refresh")
+		_, refresh, ok := strings.Cut(body, "data-usage-refresh hx-get")
 		refresh, _, _ = strings.Cut(refresh, "</div>")
 		if !ok || !strings.Contains(refresh, `hx-trigger="usage-refreshed from:body, every 60s"`) ||
-			!strings.Contains(refresh, `hx-get="/usage?view=accounts"`) ||
+			!strings.Contains(refresh, `="/usage?view=accounts"`) ||
 			!strings.Contains(refresh, `hx-target="#usage-data"`) ||
 			!strings.Contains(refresh, `hx-select-oob="#usage-monitor-alerts:innerHTML"`) ||
 			strings.Count(body, "every 60s") != 1 {

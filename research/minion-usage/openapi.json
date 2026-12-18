@@ -583,6 +583,91 @@
               "object"
             ],
             "properties": {
+              "tokens": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "sessions": {
+                    "type": "integer"
+                  },
+                  "input_sessions": {
+                    "type": "integer"
+                  },
+                  "output_sessions": {
+                    "type": "integer"
+                  },
+                  "input_tokens": {
+                    "type": [
+                      "null",
+                      "integer"
+                    ]
+                  },
+                  "output_tokens": {
+                    "type": [
+                      "null",
+                      "integer"
+                    ]
+                  },
+                  "input_overflow": {
+                    "type": "boolean"
+                  },
+                  "output_overflow": {
+                    "type": "boolean"
+                  },
+                  "observed_at": {
+                    "type": "integer"
+                  },
+                  "oldest_observed_at": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "sessions",
+                  "input_sessions",
+                  "output_sessions",
+                  "input_tokens",
+                  "output_tokens",
+                  "observed_at"
+                ],
+                "additionalProperties": false
+              },
+              "budget": {
+                "type": [
+                  "null",
+                  "object"
+                ],
+                "properties": {
+                  "exhausted": {
+                    "type": "integer"
+                  },
+                  "ahead": {
+                    "type": "integer"
+                  },
+                  "on_target": {
+                    "type": "integer"
+                  },
+                  "behind": {
+                    "type": "integer"
+                  },
+                  "older": {
+                    "type": "integer"
+                  },
+                  "waiting": {
+                    "type": "integer"
+                  }
+                },
+                "required": [
+                  "exhausted",
+                  "ahead",
+                  "on_target",
+                  "behind",
+                  "older",
+                  "waiting"
+                ],
+                "additionalProperties": false
+              },
               "accounts": {
                 "type": "integer"
               },
@@ -629,6 +714,33 @@
                     },
                     "unknown": {
                       "type": "integer"
+                    },
+                    "latest_known": {
+                      "type": [
+                        "null",
+                        "object"
+                      ],
+                      "properties": {
+                        "mean_used_percent": {
+                          "type": "number"
+                        },
+                        "accounts": {
+                          "type": "integer"
+                        },
+                        "oldest_at": {
+                          "type": "integer"
+                        },
+                        "newest_at": {
+                          "type": "integer"
+                        }
+                      },
+                      "required": [
+                        "mean_used_percent",
+                        "accounts",
+                        "oldest_at",
+                        "newest_at"
+                      ],
+                      "additionalProperties": false
                     }
                   },
                   "required": [
@@ -1196,6 +1308,181 @@
             "items": {
               "type": "object",
               "properties": {
+                "worker_short_id": {
+                  "type": "string"
+                },
+                "worker_name": {
+                  "type": "string"
+                },
+                "window_insights": {
+                  "type": [
+                    "null",
+                    "array"
+                  ],
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "reading": {
+                        "type": "string"
+                      },
+                      "expected_used_percent": {
+                        "type": [
+                          "null",
+                          "number"
+                        ]
+                      },
+                      "budget_delta_points": {
+                        "type": [
+                          "null",
+                          "number"
+                        ]
+                      },
+                      "lookbacks": {
+                        "type": [
+                          "null",
+                          "array"
+                        ],
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "hours": {
+                              "type": "integer"
+                            },
+                            "status": {
+                              "type": "string"
+                            },
+                            "observation": {
+                              "type": [
+                                "null",
+                                "object"
+                              ],
+                              "properties": {
+                                "from": {
+                                  "type": "integer"
+                                },
+                                "to": {
+                                  "type": "integer"
+                                },
+                                "covered_ms": {
+                                  "type": "integer"
+                                },
+                                "used_points": {
+                                  "type": "number"
+                                },
+                                "expected_points": {
+                                  "type": "number"
+                                },
+                                "budget_delta_points": {
+                                  "type": "number"
+                                },
+                                "pace_delta_percent": {
+                                  "type": "number"
+                                },
+                                "pace": {
+                                  "type": "string"
+                                }
+                              },
+                              "required": [
+                                "from",
+                                "to",
+                                "covered_ms",
+                                "used_points",
+                                "expected_points",
+                                "budget_delta_points",
+                                "pace_delta_percent",
+                                "pace"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "hours",
+                            "status"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "measured_at": {
+                        "type": "integer"
+                      },
+                      "reset_in_ms": {
+                        "type": [
+                          "null",
+                          "integer"
+                        ]
+                      },
+                      "elapsed_percent": {
+                        "type": [
+                          "null",
+                          "number"
+                        ]
+                      },
+                      "week_position_percent": {
+                        "type": [
+                          "null",
+                          "number"
+                        ]
+                      },
+                      "pace_delta_percent": {
+                        "type": [
+                          "null",
+                          "number"
+                        ]
+                      },
+                      "pace": {
+                        "type": "string"
+                      },
+                      "basis": {
+                        "type": "string"
+                      },
+                      "forecasts": {
+                        "type": [
+                          "null",
+                          "array"
+                        ],
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "hours": {
+                              "type": "integer"
+                            },
+                            "used_percent": {
+                              "type": [
+                                "null",
+                                "number"
+                              ]
+                            },
+                            "risk": {
+                              "type": "string"
+                            },
+                            "status": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "hours",
+                            "used_percent",
+                            "status"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "reading",
+                      "expected_used_percent",
+                      "budget_delta_points",
+                      "lookbacks",
+                      "measured_at",
+                      "reset_in_ms",
+                      "elapsed_percent",
+                      "pace_delta_percent",
+                      "pace",
+                      "forecasts"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
                 "alias": {
                   "type": "string"
                 },

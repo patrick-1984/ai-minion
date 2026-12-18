@@ -1,0 +1,165 @@
+package web
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+)
+
+type usageForecastView struct {
+	Hours                    int
+	Value, Risk, Description string
+}
+
+// A relative interval uses elapsed hours, including on Warsaw clock-change days.
+func usageCountdown(ms *int64) string {
+	if ms == nil || *ms <= 0 {
+		return ""
+	}
+	minutes := *ms / time.Minute.Milliseconds()
+	if minutes < 1 {
+		return "in <1m"
+	}
+	if minutes < 60 {
+		return fmt.Sprintf("in %dm", minutes)
+	}
+	hours := minutes / 60
+	if hours >= 24 {
+		if hours%24 == 0 {
+			return fmt.Sprintf("in %dd", hours/24)
+		}
+		return fmt.Sprintf("in %dd %dh", hours/24, hours%24)
+	}
+	if minutes%60 == 0 {
+		return fmt.Sprintf("in %dh", hours)
+	}
+	return fmt.Sprintf("in %dh %dm", hours, minutes%60)
+}
+
+func (v *usageWindowView) describeInsight(in ops.UsageWindowInsight) {
+	if in.WeekPositionPercent != nil && v.Bar != "" {
+		v.WeekPosition = fmt.Sprintf("%.3f%%", *in.WeekPositionPercent)
+		v.WeekText = fmt.Sprintf("%.1f%% of this subscription week elapsed", *in.WeekPositionPercent)
+	}
+	v.ResetIn = usageCountdown(in.ResetInMS)
+	v.Rate = v.Pace
+	switch in.Pace {
+	case "too_fast", "too_slow":
+		if d := in.PaceDeltaPercent; d != nil {
+			size := math.Abs(*d)
+			text := fmt.Sprintf("%.0f", size)
+			if size > 5 && size < 5.5 {
+				text = fmt.Sprintf("%.1f", size)
+			}
+			v.Rate = text + "% " + strings.ReplaceAll(in.Pace, "_", " ")
+		}
+	case "on_target":
+		v.Rate = "On target"
+	case "early":
+		v.Rate = "Just started"
+	}
+	v.RateState = in.Pace
+	if in.ExpectedUsedPercent != nil && in.BudgetDeltaPoints != nil {
+		v.Expected = fmt.Sprintf("%.1f%%", *in.ExpectedUsedPercent)
+		v.BudgetText = budgetText(*in.BudgetDeltaPoints)
+		if in.Reading == "older" {
+			v.BudgetText += " then"
+		}
+	}
+	for _, h := range in.Lookbacks {
+		x := usageLookbackView{Hours: h.Hours, Value: "—", Info: "No comparable reading yet"}
+		if h.Status == "reset_boundary" {
+			x.Info = "Earlier than this allowance"
+		}
+		if obs := h.Observation; obs != nil {
+			v.HasHistory = true
+			x.Pace = obs.Pace
+			x.Text = budgetText(obs.BudgetDeltaPoints)
+			x.Value = fmt.Sprintf("%+.2f", obs.BudgetDeltaPoints)
+			if obs.BudgetDeltaPoints == 0 {
+				x.Value = "0.00"
+			}
+			x.Spent = fmt.Sprintf("%.2f", obs.UsedPoints)
+			x.Expected = fmt.Sprintf("%.2f", obs.ExpectedPoints)
+			x.Rate = fmt.Sprintf("%+.1f%%", obs.PaceDeltaPercent)
+			x.Interval = usagePage{}.ShortTime(obs.From) + " – " + usagePage{}.ShortTime(obs.To)
+			x.Info = fmt.Sprintf("Last %dh · %s · %s points used vs %s budgeted · %s · %s rate", h.Hours, x.Interval, x.Spent, x.Expected, x.Text, x.Rate)
+		}
+		v.Lookbacks = append(v.Lookbacks, x)
+	}
+	switch in.Basis {
+	case "recent_trend":
+		v.ForecastBasis = "Recent activity blended with the average since reset"
+	case "cycle_average":
+		v.ForecastBasis = "Average usage since reset"
+	case "exhausted":
+		v.ForecastBasis = "No quota left until reset"
+	}
+	for _, f := range in.Forecasts {
+		item := usageForecastView{Hours: f.Hours, Risk: f.Risk, Value: "—", Description: "Insufficient data"}
+		switch f.Status {
+		case "reset":
+			item.Value, item.Description = "Reset", "This allowance resets before or at this horizon"
+		case "stale":
+			item.Description = "Waiting for a recent reading"
+		case "early":
+			item.Description = "Too early in this allowance"
+		case "estimated":
+			if f.UsedPercent != nil {
+				item.Value = fmt.Sprintf("%.1f%%", *f.UsedPercent)
+				state := "Within budget"
+				switch f.Risk {
+				case "red":
+					state = "Limit reached"
+				case "amber":
+					state = "Above budget"
+				}
+				item.Description = fmt.Sprintf("%s used · %s · %s", item.Value, state, v.ForecastBasis)
+			}
+		}
+		v.Forecasts = append(v.Forecasts, item)
+	}
+}
+
+type usageLookbackView struct {
+	Hours                                                    int
+	Value, Info, Pace, Text, Spent, Expected, Rate, Interval string
+}
+
+func usageReadingAge(ms int64) string {
+	if ms <= 0 {
+		return "Awaiting a reading"
+	}
+	age := strings.TrimPrefix(usageCountdown(&ms), "in ")
+	return "Read " + age + " ago"
+}
+
+func budgetText(points float64) string {
+	if points == 0 {
+		return "Even with budget"
+	}
+	amount := strconv.FormatFloat(math.Abs(points), 'f', -1, 64)
+	direction := " ahead"
+	if points < 0 {
+		direction = " behind"
+	}
+	return amount + " pts" + direction
+}
+
+func (p usagePage) TokenCount(n *int64, overflow bool) string {
+	if overflow {
+		return "Total too large"
+	}
+	if n == nil {
+		return "Unreported"
+	}
+	digits := strconv.FormatInt(*n, 10)
+	for i := len(digits) - 3; i > 0; i -= 3 {
+		digits = digits[:i] + "\u202f" + digits[i:]
+	}
+	return digits
+}

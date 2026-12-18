@@ -390,6 +390,7 @@
 
   var tableSelector = 'table[data-sortable]';
   var sorts = Object.create(null);
+  var serverRowOrders = new WeakMap();
   var sortStorageKey = 'minion:table-sorts:' + window.location.pathname;
   try {
     var storedSorts = JSON.parse(window.sessionStorage.getItem(sortStorageKey));
@@ -407,6 +408,15 @@
     var override = cell.getAttribute('data-sort-value');
     var text = (override === null ? cell.textContent : override).trim();
     return numeric ? parseFloat(text) : text.toLowerCase();
+  }
+
+  function setRowOrder(body, rows, focusedRow) {
+    var next = null;
+    for (var index = rows.length - 1; index >= 0; index--) {
+      var row = rows[index];
+      if (row !== focusedRow && row.nextElementSibling !== next) { body.insertBefore(row, next); }
+      next = row;
+    }
   }
 
   function sortRows(table, header, direction) {
@@ -430,12 +440,7 @@
         }
         return (direction === 'ascending' ? order : -order) || left.index - right.index;
       });
-      var next = null;
-      for (var rowIndex = rows.length - 1; rowIndex >= 0; rowIndex--) {
-        var row = rows[rowIndex].row;
-        if (row !== focusedRow && row.nextElementSibling !== next) { body.insertBefore(row, next); }
-        next = row;
-      }
+      setRowOrder(body, rows.map(function (entry) { return entry.row; }), focusedRow);
     }
   }
 
@@ -452,10 +457,42 @@
     sortRows(table, activeHeader, direction);
   }
 
+  function persistSorts() {
+    try { window.sessionStorage.setItem(sortStorageKey, JSON.stringify(sorts)); } catch (error) { /* Optional preference. */ }
+  }
+
+  function savedOrderButton(table) {
+    if (table.id !== 'usage-subscriptions' && table.id !== 'usage-accounts') { return null; }
+    return document.querySelector('[data-usage-reset-sort="' + table.id + '"]');
+  }
+
+  function connectSavedOrderReset(reset, table, headers, key) {
+    Array.prototype.forEach.call(table.tBodies, function (body) {
+      var order = serverRowOrders.get(body);
+      if (!order || order.length !== body.rows.length || order.some(function (row) { return row.parentNode !== body; })) {
+        serverRowOrders.set(body, Array.prototype.slice.call(body.rows));
+      }
+    });
+    reset.removeEventListener('click', reset.restoreRowOrder);
+    reset.restoreRowOrder = function () {
+      var activeButton = table.tHead.querySelector('th[aria-sort] button.th-sort');
+      if (!activeButton) { return; }
+      delete sorts[key];
+      persistSorts();
+      Array.prototype.forEach.call(headers, function (header) { header.removeAttribute('aria-sort'); });
+      Array.prototype.forEach.call(table.tBodies, function (body) { setRowOrder(body, serverRowOrders.get(body)); });
+      activeButton.focus({ preventScroll: true });
+      reset.hidden = true;
+    };
+    reset.addEventListener('click', reset.restoreRowOrder);
+  }
+
   function prepareTable(table, key) {
     var headers = sortableHeaders(table);
     var sort = sorts[key];
     var activeHeader = null;
+    var reset = savedOrderButton(table);
+    if (reset) { connectSavedOrderReset(reset, table, headers, key); }
     for (var index = 0; index < headers.length; index++) {
       var header = headers[index];
       var button = header.querySelector('button.th-sort');
@@ -469,18 +506,20 @@
       var column = JSON.stringify([index, button.textContent.trim(), header.getAttribute('data-sort')]);
       button.id = 'table-sort-' + encodeURIComponent(JSON.stringify([key, column]));
       if (sort && sort.column === column) { activeHeader = header; }
-      connectSortButton(button, header, table, key, column);
+      connectSortButton(button, header, table, key, column, reset);
     }
     if (activeHeader) { applySort(table, headers, activeHeader, sort.direction); }
+    if (reset) { reset.hidden = !activeHeader; }
   }
 
-  function connectSortButton(button, header, table, key, column) {
+  function connectSortButton(button, header, table, key, column, reset) {
     button.removeEventListener('click', button.sortRows);
     button.sortRows = function () {
       var direction = header.getAttribute('aria-sort') === 'ascending' ? 'descending' : 'ascending';
       sorts[key] = { column: column, direction: direction };
-      try { window.sessionStorage.setItem(sortStorageKey, JSON.stringify(sorts)); } catch (error) { /* Optional preference. */ }
+      persistSorts();
       applySort(table, sortableHeaders(table), header, direction);
+      if (reset) { reset.hidden = false; }
     };
     button.addEventListener('click', button.sortRows);
   }

@@ -6,8 +6,16 @@
   const el = (name) => document.getElementById('usage-' + name);
   const members = () => Array.from(page.querySelectorAll('input[name="member"][form="usage-selected"]'));
   const selector = 'input[name="member"][form="usage-selected"], [data-usage-select-all], #usage-selected select';
+  const readonly = '[data-usage-refresh-readonly]';
+  const refreshPosts = new Set();
+  const quotaReads = new Set();
   let moving = false;
   let deferred = false;
+  let manualPending = false;
+  let dataRead = null;
+  let quotaQueued = false;
+  let progressTimer;
+  let openReadOnly = [];
   let restore = null;
 
   function text(node, value) {
@@ -61,22 +69,57 @@
     text(el('search-count'), words.length ? matches + ' of ' + rows.length + ' sessions on this page' : '');
   }
 
-  function canRefresh() {
-    return !moving && !page.querySelector('[data-usage-protect][open], form.htmx-request, .usage-details:popover-open') &&
-      !document.activeElement?.closest('#usage-data input, #usage-data select, #usage-data textarea');
+  function canRefresh(manual = false) {
+    const editableOnly = manual ? `:not(${readonly})` : '';
+    return !moving && !page.querySelector(`[data-usage-protect][open]${editableOnly}, form.htmx-request, .usage-details:popover-open${editableOnly}`) &&
+      !document.activeElement?.closest(':is(#usage-data, #usage-subscription-data) :is(input, select, textarea)');
   }
 
   function resume() {
-    if (deferred && canRefresh() && window.htmx) {
+    if (!window.htmx || dataRead || refreshPosts.size) return;
+    if (manualPending) {
+      if (canRefresh(true)) window.htmx.trigger(document.body, 'usage-refreshed', {usageManual: true});
+      else progress('Refresh waiting for editing to finish.');
+    } else if (deferred && canRefresh()) {
       deferred = false;
       window.htmx.trigger(document.body, 'usage-refreshed');
     }
   }
 
-  function refreshSource(event) {
-    const config = event.detail.requestConfig;
-    const source = config?.elt || event.detail.elt;
-    return source?.hasAttribute('data-usage-refresh');
+  function progress(message, transient = false) {
+    const status = el('refresh-progress');
+    if (!status) return;
+    clearTimeout(progressTimer);
+    text(status, message);
+    if (transient) progressTimer = setTimeout(() => text(status, ''), 4500);
+  }
+
+  function readQueuedQuota() {
+    for (const delay of [5000, 16000, 40000]) {
+      const timer = setTimeout(() => {
+        quotaReads.delete(timer);
+        manualPending = true;
+        resume();
+      }, delay);
+      quotaReads.add(timer);
+    }
+  }
+
+  function requestSource(event) {
+    return event.detail.requestConfig?.elt || event.detail.elt;
+  }
+
+  function isManualRead(event) {
+    return event.detail.requestConfig?.triggeringEvent?.detail?.usageManual === true;
+  }
+
+  function blockedRead(manual) {
+    return refreshPosts.size > 0 || (!manual && manualPending) || !canRefresh(manual);
+  }
+
+  function deferRead(manual) {
+    if (manual) manualPending = true;
+    else deferred = true;
   }
 
   function isMonitorChange(event) {
@@ -101,7 +144,7 @@
     }
     const row = Array.from(page.querySelectorAll('[data-key]')).find((item) => item.dataset.key === saved.key);
     const panel = saved.details && document.getElementById(saved.details);
-    if (panel && typeof panel.showPopover === 'function') panel.showPopover();
+    if (panel && !panel.matches(':popover-open') && typeof panel.showPopover === 'function') panel.showPopover();
     const control = saved.control && Array.from(row?.querySelectorAll('[data-control]') || [])
       .find((item) => item.dataset.control === saved.control);
     const fallback = el('available-h') || page.querySelector('h1');
@@ -131,29 +174,81 @@
   page.addEventListener('toggle', () => setTimeout(resume, 0), true);
 
   document.body.addEventListener('htmx:beforeRequest', (event) => {
-    if (refreshSource(event) && !isMonitorChange(event) && !canRefresh()) {
-      deferred = true;
+    const manual = isManualRead(event);
+    if (requestSource(event)?.hasAttribute('data-usage-refresh') && !isMonitorChange(event) && blockedRead(manual)) {
+      deferRead(manual);
       event.preventDefault();
     }
   });
+  document.body.addEventListener('htmx:beforeSend', (event) => {
+    const source = requestSource(event);
+    if (source?.hasAttribute('data-usage-refresh-submit')) {
+      refreshPosts.add(event.detail.xhr);
+      if (dataRead) dataRead.stale = true;
+      for (const timer of quotaReads) clearTimeout(timer);
+      quotaReads.clear();
+      quotaQueued = false;
+      progress('');
+    } else if (source?.hasAttribute('data-usage-refresh')) {
+      const manual = isManualRead(event);
+      dataRead = {xhr: event.detail.xhr, manual, stale: false};
+      if (manual) {
+        manualPending = false;
+        progress(quotaReads.size ? 'Checking for quota readings…' : 'Updating view…');
+      }
+    }
+  });
   document.body.addEventListener('htmx:beforeSwap', (event) => {
-    if (!refreshSource(event)) return;
-    if (!isMonitorChange(event) && !canRefresh()) {
+    if (!requestSource(event)?.hasAttribute('data-usage-refresh')) return;
+    if (dataRead?.xhr === event.detail.xhr && dataRead?.stale) {
       event.detail.shouldSwap = false;
-      deferred = true;
       return;
     }
+    const manual = isManualRead(event);
+    if (!isMonitorChange(event) && blockedRead(manual)) {
+      event.detail.shouldSwap = false;
+      deferRead(manual);
+      return;
+    }
+    openReadOnly = manual ? Array.from(event.detail.target?.querySelectorAll(`details${readonly}[open], ${readonly}:popover-open`) || [], (item) => item.id) : [];
     rememberFocus(event.detail.target);
   });
   document.body.addEventListener('htmx:afterSwap', (event) => {
     if (!['usage-data', 'usage-subscription-data'].includes(event.detail.target?.id)) return;
     deferred = false;
+    for (const id of openReadOnly) {
+      const panel = document.getElementById(id);
+      if (panel?.tagName === 'DETAILS') panel.open = true;
+      else panel?.showPopover?.();
+    }
+    openReadOnly = [];
     if (el('batch-open')) bucketMode(false);
     filterCandidates();
     setTimeout(restoreFocus, 0);
   });
   document.body.addEventListener('htmx:afterRequest', (event) => {
-    const form = event.detail.elt;
+    const form = requestSource(event);
+    const {xhr, successful} = event.detail;
+    if (refreshPosts.delete(xhr)) {
+      const result = successful && xhr.getResponseHeader('X-Usage-Refresh');
+      if (result === 'ready' || result === 'queued') {
+        manualPending = true;
+        progress(result === 'queued' ? 'Checking for quota readings…' : 'Updating view…');
+      }
+      if (!successful && !refreshPosts.size && !manualPending) progress('Could not request a refresh.', true);
+      if (result === 'queued') quotaQueued = true;
+      if (!refreshPosts.size && quotaQueued) {
+        quotaQueued = false;
+        readQueuedQuota();
+      }
+    }
+    if (dataRead && dataRead.xhr === xhr) {
+      if (dataRead.manual && !dataRead.stale && !manualPending) {
+        if (quotaReads.size) progress('Checking for quota readings…');
+        else progress(successful ? 'Updated' : 'Could not load refreshed Usage.', true);
+      }
+      dataRead = null;
+    }
     if (form?.classList?.contains('usage-auto-inline')) {
       const field = form.querySelector('[data-control="quick-update"]');
       const saved = event.detail.successful && event.detail.xhr?.getResponseHeader('HX-Trigger') === 'usage-monitor-changed';

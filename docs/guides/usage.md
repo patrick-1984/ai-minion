@@ -10,6 +10,44 @@ Open **Usage** in the Hub. Its tables use the available width. On smaller screen
 
 A Worker owner can see their own registered Workers. Administrators can see usage across the Hub. The harness account comes from its own profile. A Hub owner identifies who owns the Worker. A display name is your private alias. **Account unknown** means the Worker could not verify a display identity. An older Worker label may still appear in Details. Private names, ordering and bucket membership stay separate from the [shared bucket meters](#show-a-bucket-to-everyone-on-this-hub-shared-buckets).
 
+## Read your budget at a glance
+
+The summary counts each subscription once by its most pressing measured allowance. **At limit** takes precedence over **too fast**, **on target** and **below pace**. An account with no usable rate shows up separately. Running-session input and output tokens are cumulative totals of the latest reported counters. A fraction such as **4/6** means four of six sessions reported that counter. Missing counters stay unknown. A token count cannot be converted into a subscription percentage.
+
+The fill shows how much you have used. A thin red line marks the current point in that allowance's own seven-day interval. **Reset** shows the time left. Open **Details** for the exact Warsaw time, the measurement time and all recent comparisons. If a provider gives no usable weekly reset there is no red line.
+
+Halfway through a week the even budget is 50%. If you have used 57.5%, you are **7.5 percentage points ahead** and spending **15% too fast**. At 46.5% used you are **3.5 points behind** and spending **7% too slowly**. A rate within 5% of the even rate counts as on target. When you need to move work, compare the account-wide allowance and any applicable model limit. A low model-specific share does not restore an exhausted account-wide allowance.
+
+- **Past vs budget** compares actual changes over approximately 1, 6, 12 and 24 hours. Positive numbers mean ahead and negative numbers mean behind. The intervals end at the last measurement. Each comparison uses the nearest genuine reading within ten minutes of the requested start. Details shows the exact times and both rates. A new Hub builds this history as readings arrive.
+- **Forecast** estimates the share expected to be used in 6, 12 and 24 hours. Green means within budget, amber means more than 5% above the even rate for that horizon and red means the allowance is expected to run out by then. **Reset** means the next cycle starts by that horizon. Forecasts are estimates, not provider guarantees.
+- **Read … ago** identifies a measurement older than 15 minutes. A gap labelled **then** applies to the time of that reading. A new reading is needed for a forecast. **Allowance reset** means a reading belongs to a previous cycle. The Hub waits for the new cycle's value. When a group has no fresh numbers, **Last known** uses only measured values in still-open cycles and shows the contributing accounts and measurement times. It never substitutes an inferred zero.
+- **Refresh** requests an update and reads the stored results again. Expanded averages stay open. Delayed quota checks get follow-up reads without extra provider requests. Finish an edit to let the view update. A successful check can return the same measurement and date.
+
+Use the pencil beside the account name on either list to save your private display name and order. The verified login stays visible. Positions 1 through 1,000,000 sort numerically with ties resolved by account ID. Blank or 0 goes after the numbered accounts. **Use saved order** clears a temporary column sort. Hover over the short Worker ID or focus it with the keyboard for the full name.
+
+### Read the same figures through the Hub API
+
+Use the normal authenticated [Hub API](../api/openapi.json). The same Worker and bucket filters apply to both reads. Times are Unix milliseconds.
+
+| Request | What to read |
+| --- | --- |
+| `GET /api/v1/ops/usage_list?section=overview` | `overview.budget`, `overview.tokens`, and per-group `mean_used_percent` or `latest_known` with coverage and observation dates |
+| `GET /api/v1/ops/usage_list?section=accounts&subscription_only=true` | `worker_id`, `worker_short_id`, `worker_name`, `native_label`, private `alias`, `position` and `window_insights` on each account. Follow `next` with `after` to read more |
+| `POST /api/v1/ops/usage_account_set` | Send `account_id`, `label` and `position` together to set your own display preferences |
+
+Match `window_insights[i]` to `windows[i]`. Use the full account ID, Worker ID and allowance identity when comparing responses. A short ID, a label or the array index alone can change between requests.
+
+| Field | Meaning |
+| --- | --- |
+| `reading`, `measured_at` | Current, older, reset or unknown, and the time of the underlying observation |
+| `elapsed_percent`, `week_position_percent`, `reset_in_ms` | Time position at the Hub response time `as_of`, the seven-day marker when applicable, and time until reset |
+| `expected_used_percent`, `budget_delta_points` | Even budget at measurement, and actual minus expected consumption in percentage points |
+| `pace`, `pace_delta_percent` | Rate status and relative percentage faster (positive) or slower (negative) than the even rate |
+| `lookbacks[]` | `hours` and `status`. When measured, `observation` includes `from`, `to`, `covered_ms`, `used_points`, `expected_points`, `budget_delta_points`, `pace_delta_percent` and `pace` |
+| `basis`, `forecasts[]` | Forecast method and one `hours`, `used_percent`, `risk` and `status` per horizon. Missing estimates are null. A missing risk is not green |
+
+The first estimate uses the average since reset. The Hub waits for 5% of the interval or one hour, whichever comes first. Further observations update a time-weighted rate with a six-hour decay time. The recent rate's influence on future consumption decays over the same time scale, so a brief spike matters more at six hours than at 24. Estimates cannot decrease below measured use or exceed 100%. The Hub keeps bounded checkpoints with each account's latest observation, one per ten-minute slot for the previous 24 hours plus one boundary slot. It does not import history from another subscription, source, plan or allowance cycle.
+
 **Workers** lists current subscription accounts beside their harness and distinguishes them from the Hub owner. Open **Inventory** for version information and **Scan installed harnesses**. The first two account groups appear in the row. The inventory includes up to eight, with a link to the sessions for that Worker.
 
 **Linux sessions with separate profiles.** The Worker checks Claude Code and Codex processes running as its own user in its tmux panes, including unshared sessions. It uses each process’s `CLAUDE_CONFIG_DIR` or `CODEX_HOME` and falls back to that process’s `HOME`. The harness commands must be on the Worker’s PATH. The Worker skips unsafe profiles, including symlinks, Git worktrees and directories writable by other users. Profile paths stay local. Select **Scan installed harnesses** to refresh account discovery.
