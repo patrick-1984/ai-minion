@@ -1118,6 +1118,7 @@ internal/hub/server/publicurl.go	runtime	hub-runtime
 internal/hub/server/rdp_access.go	runtime	rdp-desktops
 internal/hub/server/rdp_connect.go	runtime	rdp-desktops
 internal/hub/server/rdp_desktop_api_test.go	test	rdp-desktops
+internal/hub/server/rdp_desktop_fix_test.go	test	rdp-desktops
 internal/hub/server/rdp_desktop_test.go	test	rdp-desktops
 internal/hub/server/rdp_drag.go	runtime	rdp-desktops
 internal/hub/server/rdp_effects.go	runtime	rdp-desktops

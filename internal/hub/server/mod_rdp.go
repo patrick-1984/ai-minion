@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/desktop"
@@ -238,6 +240,37 @@ func (s *rdpBroker) recordGrant(ctx context.Context, a rdpActor, action string, 
 	s.recordEvent(ctx, a, ev)
 }
 
+// recordWrite audits one desktop effect: the target is the live lease, the
+// grant ID the admitted grant; the detail names its revision, the source
+// enrollment generation, the saved desktop and its owner authority and, for a
+// copy, the source grant and revision (which name the source desktop). It
+// holds no content and stays within the audit field limit.
+func (s *rdpBroker) recordWrite(ctx context.Context, a rdpActor, op string, d *rdpLease, g rdpGrant, source *rdpLease, sg rdpGrant, result ops.WriteResult) {
+	var parts []string
+	if g.revision != "" {
+		parts = append(parts, "grant_rev="+g.revision)
+	}
+	if a.worker != "" {
+		parts = append(parts, fmt.Sprintf("epoch=%d", a.enrollment.Epoch))
+	}
+	if d.saved != nil {
+		parts = append(parts, "desktop="+d.saved.id, fmt.Sprintf("authority=%d", d.saved.authority))
+	}
+	if source != nil {
+		if sg.id != "" {
+			parts = append(parts, "from_grant="+sg.id)
+		}
+		if sg.revision != "" {
+			parts = append(parts, "from_rev="+sg.revision)
+		}
+	}
+	outcome := string(result.Outcome)
+	if outcome == "" {
+		outcome = "failed"
+	}
+	s.recordEvent(ctx, a, audit.Event{Action: op, Target: d.id, Outcome: outcome, GrantID: g.id, Detail: strings.Join(parts, " ")})
+}
+
 func (s *rdpBroker) recordEvent(ctx context.Context, a rdpActor, ev audit.Event) {
 	ev.Actor = a.owner.user
 	if a.worker != "" {
@@ -285,7 +318,7 @@ func newRDPBroker(st *store.Store, a *audit.Log, log *slog.Logger) *rdpBroker {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &rdpBroker{db: st, audit: a, log: log, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		handshakes: make(map[string]rdpHandshake), desktops: make(map[string]*rdpLease), challenges: make(map[string]rdpChallenge), opening: make(map[rdpOwner]int),
-		slots: make(map[string]context.CancelFunc), status: make(map[string]string),
+		slots: make(map[string]*rdpSlot), status: make(map[string]string), promoteWait: 3 * time.Second,
 		inspections: make(chan struct{}, 4), now: time.Now, inspect: desktop.Inspect,
 		connect: func(ctx context.Context, id string, cfg rdpclient.Config) (rdpProcess, error) {
 			return desktop.Connect(ctx, id, cfg)

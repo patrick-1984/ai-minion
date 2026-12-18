@@ -271,12 +271,26 @@ func (s *rdpBroker) pin(ctx context.Context, o rdpOwner, before, after store.RDP
 	if after.Fingerprint == "" {
 		action = "rdp.untrust"
 	}
+	// The trust change and the collection of the leases it ends are one
+	// step of the lifecycle fence: a live save or a sign-in that publishes
+	// after it sees the new pin, one before it is collected here.
+	s.life.Lock()
 	pin, err := s.db.ChangeRDPPin(ctx, o.user, o.session, before, after, func(tx store.Execer) error {
 		return s.audit.RecordTx(ctx, tx, audit.Event{Actor: o.user, Action: action, Target: ops.UsageID("rdp-server", o.user, before.Address), Outcome: "success"})
 	})
 	if err != nil {
+		s.life.Unlock()
 		return store.RDPPin{}, rdpFailure(err)
 	}
+	var ended []*rdpLease
+	if before.Revision != pin.Revision {
+		for _, d := range s.entries() {
+			if d.ownerUser() == o.user && d.address == before.Address && d.pinRevision != pin.Revision {
+				ended = append(ended, d)
+			}
+		}
+	}
+	s.life.Unlock()
 	if before.Revision != pin.Revision {
 		for _, h := range s.handshakes {
 			if h.owner.user == o.user && h.pin.Address == before.Address && h.pin.Revision != pin.Revision {
@@ -292,10 +306,8 @@ func (s *rdpBroker) pin(ctx context.Context, o rdpOwner, before, after store.RDP
 			}
 		}
 		s.mu.Unlock()
-		for _, d := range s.entries() {
-			if d.ownerUser() == o.user && d.address == before.Address && d.pinRevision != pin.Revision {
-				s.retire(d)
-			}
+		for _, d := range ended {
+			s.retire(d)
 		}
 	}
 	return pin, nil
@@ -368,6 +380,7 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 	id := ops.NewUUIDv7()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	var slot *rdpSlot
 	if saved != nil {
 		// One cancellable opening attempt per saved desktop: pause and
 		// delete cancel it.
@@ -376,11 +389,14 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 			s.mu.Unlock()
 			return empty, rdpError("busy")
 		}
-		s.slots[saved.id] = cancel
+		slot = &rdpSlot{cancel: cancel}
+		s.slots[saved.id] = slot
 		s.mu.Unlock()
 		defer func() {
 			s.mu.Lock()
-			delete(s.slots, saved.id)
+			if s.slots[saved.id] == slot {
+				delete(s.slots, saved.id)
+			}
 			s.mu.Unlock()
 		}()
 	}
@@ -439,10 +455,22 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 		proc.Close()
 		return empty, rdpError("certificate_changed")
 	}
-	if !savedCurrent() || ctx.Err() != nil {
+	// The final publication is ordered with every withdrawal: under the
+	// lifecycle fence the exact opening slot, the definition revision and
+	// owner authority, the certificate pin and the owner session must all
+	// still be the ones this opening started with.
+	s.life.Lock()
+	s.mu.Lock()
+	ownSlot := saved == nil || s.slots[saved.id] == slot
+	s.mu.Unlock()
+	if !ownSlot || !savedCurrent() || ctx.Err() != nil {
 		// Paused, deleted or its owner's authority ended while opening.
+		s.life.Unlock()
 		proc.Close()
 		return empty, rdpDenied()
+	}
+	if s.hookPublish != nil {
+		s.hookPublish()
 	}
 	d := &rdpLease{id: id, procID: id, owner: o, saved: saved, address: a.Address, pinRevision: pin.Revision, connected: s.now().UnixMilli(), process: proc,
 		login:  rdpLoginMeta{username: user, domain: domain, width: a.Width, height: a.Height},
@@ -451,6 +479,7 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 	s.mu.Lock()
 	if s.ctx.Err() != nil {
 		s.mu.Unlock()
+		s.life.Unlock()
 		proc.Close()
 		return empty, rdpError("disconnected")
 	}
@@ -466,6 +495,7 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 	}
 	s.desktops[id] = d
 	s.mu.Unlock()
+	s.life.Unlock()
 	for _, old := range replaced {
 		s.retire(old)
 	}

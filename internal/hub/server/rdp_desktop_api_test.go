@@ -147,6 +147,21 @@ func TestRDPDesktopWorkerRoutingRefusals(t *testing.T) {
 		}
 	}
 
+	// A scoped API key of the owner gets the same answer for the desktop ID
+	// as for an unknown Worker ID (review follow-up 12).
+	real := d.enrol("root-real", rootID, store.WorkerKindPrivate)
+	scoped := call(ops.OpAPIKeyCreate, map[string]any{"name": "scoped", "never": true, "actions": []string{"read"},
+		"resources": []map[string]any{{"kind": "worker", "worker_id": real}}}, root)
+	var scopedKey ops.APIKeyCreateResult
+	if scoped.code != 200 || json.Unmarshal([]byte(scoped.body), &scopedKey) != nil {
+		t.Fatalf("scoped apikey_create = %d %s", scoped.code, scoped.body)
+	}
+	hidden := call(ops.OpSessionsList, map[string]any{"worker_id": desk}, asKey(scopedKey.Key))
+	unknown := call(ops.OpSessionsList, map[string]any{"worker_id": ops.NewUUIDv7()}, asKey(scopedKey.Key))
+	if hidden.code != unknown.code || hidden.err != unknown.err || hidden.err.Code == string(proto.CodeUnsupportedOp) {
+		t.Fatalf("a scoped key told a desktop from an unknown Worker: %d %s / %d %s", hidden.code, hidden.body, unknown.code, unknown.body)
+	}
+
 	// Act-as: the administrator's browser acting as someone else manages nothing.
 	member := (&dashHub{t: t, st: d.st}).user("acted-member")
 	actor, _ := d.login("root")

@@ -40,7 +40,11 @@ type fakeDesktop struct {
 func (p *fakeDesktop) Info() desktop.Info    { return p.info }
 func (p *fakeDesktop) Done() <-chan struct{} { return p.done }
 func (p *fakeDesktop) Close()                { p.once.Do(func() { close(p.done) }) }
-func (p *fakeDesktop) Observe(context.Context, ops.RDPObserveArgs) (ops.RDPObserveResult, error) {
+func (p *fakeDesktop) Observe(_ context.Context, a ops.RDPObserveArgs) (ops.RDPObserveResult, error) {
+	// The real child and canvas refuse any other desktop ID.
+	if a.DesktopID != p.id {
+		return ops.RDPObserveResult{}, desktop.Failure("disconnected")
+	}
 	if p.reading != nil {
 		p.reading()
 	}
@@ -53,6 +57,9 @@ func (p *fakeDesktop) ReadClipboard(context.Context) (string, error) {
 	return p.clip, nil
 }
 func (p *fakeDesktop) WriteClipboard(_ context.Context, a ops.RDPClipboardSetArgs) ops.WriteResult {
+	if a.DesktopID != p.id {
+		return ops.WriteResult{Outcome: ops.OutcomeFailedNotSent, Reason: "input_invalid"}
+	}
 	if p.offering != nil {
 		p.offering()
 	}
@@ -60,6 +67,9 @@ func (p *fakeDesktop) WriteClipboard(_ context.Context, a ops.RDPClipboardSetArg
 	return ops.WriteResult{Outcome: ops.OutcomeDelivered}
 }
 func (p *fakeDesktop) Input(_ context.Context, a ops.RDPInputArgs) ops.WriteResult {
+	if a.DesktopID != p.id {
+		return ops.WriteResult{Outcome: ops.OutcomeFailedNotSent, Reason: "input_invalid"}
+	}
 	p.writes = append(p.writes, a)
 	if p.uncertain {
 		return ops.WriteResult{Outcome: ops.OutcomeUnknown, Reason: "connection_lost"}

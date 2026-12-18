@@ -356,8 +356,100 @@ async function saveWorkerTest(state) {
   assert.equal(el('rdp-access-open').hidden, false, 'a saved desktop offers its access form');
 }
 
+function rdpPage(answer) {
+  const elements = new Map();
+  const el = (id) => { if (!elements.has(id)) elements.set(id, new Element()); return elements.get(id); };
+  el('rdp-resolution').value = '1440x900';
+  const requests = [];
+  const windowHandlers = {};
+  const script = fs.readFileSync(path.join(__dirname, '../static/rdp.js'), 'utf8');
+  vm.runInNewContext(script, {
+    document: {
+      getElementById: el, querySelector: () => ({content: 'test-session-csrf'}), addEventListener() {},
+      createElement: () => new Element(),
+    },
+    window: {
+      MinionRDPScreen: class { update() {} status() {} empty() {} disarm() {} cancelSelection() {} fit() {} clear() {} stop() {} restart() {} },
+      addEventListener(type, handler) { windowHandlers[type] = handler; },
+    },
+    crypto, AbortController, setTimeout: () => 1, clearTimeout() {},
+    async fetch(url, request) {
+      const args = JSON.parse(request.body);
+      requests.push({url, args});
+      return {ok: true, json: async () => answer(url, args)};
+    },
+  });
+  const manage = () => requests.filter(({url}) => url === '/api/v1/ops/rdp_manage').map(({args}) => args);
+  return {el, requests, manage, windowHandlers};
+}
+
+// A saved desktop's pending password dies with its review: after pagehide
+// (history restore) an ordinary connection to the same server cannot reuse
+// it (review finding 8).
+async function abandonedSavedPasswordTest() {
+  const peer = {address: 'desktop.example:3389', fingerprint: 'a1'.repeat(32), challenge: 'test-challenge'};
+  const savedDesk = {worker_id: 'w-desk', worker_name: 'root-rdp-desktop-example', address: peer.address, username: 'test-user', state: 'sign_in_needed'};
+  const page = rdpPage((url, args) => {
+    if (args.action === 'save') return {state: 'saved', saved: savedDesk};
+    if (args.action === 'inspect') return {state: 'trust_required', peer};
+    if (args.action === 'connect') return {state: 'connected', desktop: {desktop_id: 'd1', address: peer.address, owner: true}};
+    return {desktops: [], can_connect: true, saved: [savedDesk]};
+  });
+  const {el, manage, windowHandlers} = page;
+  await new Promise(setImmediate);
+  el('rdp-address').value = 'desktop.example';
+  el('rdp-username').value = 'test-user';
+  el('rdp-password').value = 'saved-password';
+  await el('rdp-save-worker').fire('click');
+  await new Promise(setImmediate);
+  assert.equal(el('rdp-trust-dialog').open, true, 'the saved sign-in waits for the review');
+  windowHandlers.pagehide();
+  windowHandlers.pageshow?.({persisted: true});
+  el('rdp-trust-dialog').open = false;
+  el('rdp-address').value = 'desktop.example';
+  el('rdp-username').value = 'other-user';
+  el('rdp-password').value = 'other-password';
+  await el('rdp-connect-form').fire('submit');
+  await new Promise(setImmediate);
+  el('rdp-trust-approve').fire('click');
+  await new Promise(setImmediate);
+  const connects = manage().filter((args) => args.action === 'connect');
+  assert.equal(connects.length, 1);
+  assert.equal(connects[0].desktop_worker_id, undefined, 'an ordinary connection adopted the abandoned saved sign-in');
+  assert.equal(connects[0].password, 'other-password');
+}
+
+// The Access form starts every new grant at View with clipboard off and
+// shows existing permissions only for the exact pair (review finding 9).
+async function accessFormDefaultsTest() {
+  const workers = [{id: 'w-a', name: 'a', online: true, features: ['rdp.forward.v1']}, {id: 'w-b', name: 'b', online: true, features: ['rdp.forward.v1']}];
+  const first = {worker_id: 'desk-1', worker_name: 'one', address: 'one.example:3389', username: 'u', state: 'sign_in_needed',
+    grants: [{worker_id: 'w-a', access: 'control', clipboard_read: true, clipboard_write: true, current: true}]};
+  const second = {worker_id: 'desk-2', worker_name: 'two', address: 'two.example:3389', username: 'u', state: 'sign_in_needed', grants: []};
+  const page = rdpPage((url) => url.endsWith('/workers_list') ? {workers} : {desktops: [], can_connect: true, saved: [first, second]});
+  const {el} = page;
+  await new Promise(setImmediate);
+  const access = (row) => el('rdp-saved-list').children[row].children[1].children[1];
+  await access(0).fire('click');
+  await new Promise(setImmediate);
+  el('rdp-access-worker').value = 'w-a';
+  el('rdp-access-worker').fire('change');
+  assert.equal(el('rdp-access-level').value, 'control-read-write', 'the exact pair shows its grant');
+  el('rdp-access-worker').value = 'w-b';
+  el('rdp-access-worker').fire('change');
+  assert.equal(el('rdp-access-level').value, 'view', 'another Worker inherited clipboard permissions');
+  el('rdp-access-level').value = 'control-read-write';
+  el('rdp-access-dialog').close();
+  await access(1).fire('click');
+  await new Promise(setImmediate);
+  assert.equal(el('rdp-access-worker').value, '');
+  assert.equal(el('rdp-access-level').value, 'view', 'another desktop inherited clipboard permissions');
+}
+
 (async () => {
   coordinateAndKeyTests();
+  await abandonedSavedPasswordTest();
+  await accessFormDefaultsTest();
   await saveWorkerTest('ready');
   await saveWorkerTest('trust_required');
   await frameTests();

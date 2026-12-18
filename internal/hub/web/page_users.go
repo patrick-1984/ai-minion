@@ -176,6 +176,9 @@ func (c *HandlerCaller) CallOp(r *http.Request, op string, args, result any) err
 	if err := json.Unmarshal(rec.body.Bytes(), result); err != nil {
 		return fmt.Errorf("web: decode the result of %s: %w", op, err)
 	}
+	if list, ok := result.(*ops.WorkersListResult); ok && op == ops.OpWorkersList && !withDesktopWorkers(r.Context()) {
+		list.Workers = enrolledWorkers(list.Workers)
+	}
 	return nil
 }
 

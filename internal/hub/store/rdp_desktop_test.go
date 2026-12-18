@@ -327,3 +327,71 @@ func TestRDPDesktopsStayOutOfWorkerBoundaries(t *testing.T) {
 		t.Fatal("a desktop has a Worker last-seen time")
 	}
 }
+
+// A desktop grant ended by the reassignment of its source Worker stays ended
+// when an older copy of the database is restored (review finding 7), and the
+// end of a grant by any other enrollment change reaches the withdrawal list
+// at the next start.
+func TestRDPDesktopGrantEndedBySourceReassignmentStaysEnded(t *testing.T) {
+	f := newDesktopStoreFixture(t)
+	d := f.save("desktop.example")
+	infra := f.worker("infra-source", f.member, "approved")
+	f.exec("UPDATE workers SET kind='infrastructure' WHERE id=?", infra)
+	g, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, infra, "control", false, false, f.noGrantAudit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := f.st.SetRDPDesktopGrant(f.ctx, f.owner, f.session, d.ID, f.source, "view", false, false, f.noGrantAudit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	backup := filepath.Join(t.TempDir(), "backup.db")
+	f.exec("VACUUM INTO ?", backup)
+	if _, err := f.st.ReassignWorker(f.ctx, ReassignParams{WorkerID: infra, NewOwnerID: f.other, AtMS: time.Now().UnixMilli()}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.CurrentRDPDesktopGrant(f.ctx, d.ID, infra); !errors.Is(err, ErrRDPAccess) {
+		t.Fatal("the reassigned source kept its grant")
+	}
+	// Another enrollment change (the source owner's password reset) ends
+	// the other grant through the trigger; the next start records it.
+	f.exec("UPDATE users SET credential_version=credential_version+1 WHERE id=?", f.member)
+	if _, err := f.st.ApplyWithdrawals(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	list, err := ReadWithdrawals(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, w := range list {
+		if w.Kind == WithdrawalRDPDesktopGrantRevoked {
+			seen[w.ID] = true
+		}
+	}
+	if !seen[g.ID] || !seen[other.ID] {
+		t.Fatalf("ended desktop grants are missing from the withdrawal list: %v", seen)
+	}
+	if err := f.st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		_ = os.Remove(filepath.Join(f.dir, DBFile+suffix))
+	}
+	if err := os.Rename(backup, filepath.Join(f.dir, DBFile)); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := Open(f.dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = restored.Close() })
+	if _, err := restored.ApplyWithdrawals(f.ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, source := range []string{infra, f.source} {
+		if _, err := restored.CurrentRDPDesktopGrant(f.ctx, d.ID, source); !errors.Is(err, ErrRDPAccess) {
+			t.Fatalf("a restore revived the grant of %s ended by its enrollment change", source)
+		}
+	}
+}

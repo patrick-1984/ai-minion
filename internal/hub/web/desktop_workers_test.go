@@ -42,3 +42,29 @@ func TestWorkersListShowsDesktopWorkersApart(t *testing.T) {
 	mustNotHave(t, only, "No workers connected")
 	mustHave(t, only, "root-rdp-desktop-example")
 }
+
+// Desktop Workers stay out of every Hub page that builds a view of enrolled
+// Workers from workers_list (Usage filters, Harnesses, update queues, key
+// bindings, the Worker page); only the Workers and Sessions lists ask for
+// them and list them apart (review finding 11).
+func TestHubPagesLeaveDesktopWorkersOutOfEnrolledViews(t *testing.T) {
+	desk := ops.WorkerInfo{ID: "019a0000-0000-7000-8000-0000000000d1", Name: "root-rdp-desktop-example", Owner: "root", Kind: ops.WorkerKindDesktop,
+		Desktop: &ops.WorkerDesktop{State: ops.RDPDesktopSignInNeeded, Address: "desktop.example:3389"}}
+	real := ops.WorkerInfo{ID: "w1", Name: "laptop", Owner: "root", Kind: ops.WorkerKindPrivate, Online: true}
+	api := &fakeAPI{workers: ops.WorkersListResult{Workers: []ops.WorkerInfo{real, desk}}, sessions: `{"sessions":[]}`}
+	c := NewHandlerCaller(api.handler())
+	var list ops.WorkersListResult
+	if err := c.CallOp(sourceRequest(t), ops.OpWorkersList, ops.WorkersListArgs{All: true}, &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Workers) != 1 || list.Workers[0].ID != "w1" {
+		t.Fatalf("an enrolled-Worker view received %+v", list.Workers)
+	}
+	d, err := NewHandlerSource(c).Snapshot(sourceRequest(t), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.Workers) != 1 || len(d.Desktops) != 1 || d.Desktops[0].ID != desk.ID {
+		t.Fatalf("the Workers list lost or merged the desktop Worker: %+v %+v", d.Workers, d.Desktops)
+	}
+}

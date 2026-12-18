@@ -108,9 +108,22 @@ type rdpBroker struct {
 	inspections chan struct{}
 	// slots holds the one cancellable opening attempt of each saved
 	// desktop; status its last readiness in this Hub run (protected by mu).
-	slots  map[string]context.CancelFunc
+	slots  map[string]*rdpSlot
 	status map[string]string
+	// life orders the final publication of a lease (sign-in, live save)
+	// with every withdrawal (pause, delete, certificate change): whichever
+	// commits first, the other observes it. Lock order: trust, then life,
+	// then mu; never retire while holding life.
+	life sync.Mutex
+	// promoteWait bounds the wait for an admitted effect before a live
+	// desktop is transferred to its saved desktop Worker.
+	promoteWait time.Duration
+	// Test hooks at the publication, promotion and content-release points.
+	hookPublish, hookPromote, hookRelease func()
 }
+
+// rdpSlot is the one opening attempt of a saved desktop.
+type rdpSlot struct{ cancel context.CancelFunc }
 
 // ownerUser is the administrator whose trust and authority the lease uses.
 func (d *rdpLease) ownerUser() string {
@@ -131,7 +144,12 @@ func (s *rdpBroker) current(ctx context.Context, d *rdpLease) bool {
 		return false
 	}
 	ok, err := s.db.RDPDesktopCurrent(ctx, d.saved.id, d.saved.revision, d.saved.authority)
-	return err == nil && ok
+	if err != nil || !ok {
+		return false
+	}
+	// The certificate decision it was opened under is still the owner's.
+	pin, err := s.db.RDPPin(ctx, d.saved.owner, d.address)
+	return err == nil && pin.Revision == d.pinRevision
 }
 
 func (s *rdpBroker) active(ctx context.Context, o rdpOwner) bool {

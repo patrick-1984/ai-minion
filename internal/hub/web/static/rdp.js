@@ -178,6 +178,7 @@
   let accessTarget = '';
   let accessVersion = 0;
   let accessBusy = false;
+  let accessShown = '';
   let focused = false;
   // One idempotency key per save until it is confirmed: a retry after a lost
   // answer returns the same desktop Worker.
@@ -345,7 +346,15 @@
     listTimer = setTimeout(async () => { await refreshList(); pollList(); }, desktop()?.authenticated ? 8000 : 4000);
   }
 
+  // A pending saved-desktop password belongs to exactly one sign-in attempt
+  // (its certificate review). It is dropped on cancel, sign-out and pagehide.
+  function dropPendingSaved() {
+    if (pendingSaved) pendingSaved.password = '';
+    pendingSaved = null;
+  }
+
   function stopSignedOut(error) {
+    dropPendingSaved();
     signInEnded = true;
     clearTimeout(listTimer);
     ++listVersion;
@@ -469,6 +478,7 @@
   el('connect-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (managementBusy || !canConnect) return;
+    dropPendingSaved();
     const version = ++connectVersion;
     busy(true, 'Checking certificate…');
     report('Checking the server certificate…', 'neutral', el('connect-result'));
@@ -495,15 +505,19 @@
     if (!reviewedPeer) return;
     const peer = reviewedPeer;
     reviewedPeer = null;
+    // Only the saved sign-in that asked for this very review may use its
+    // pending password.
+    const pending = pendingSaved && pendingSaved.challenge === peer.challenge ? pendingSaved : null;
+    if (pending) pendingSaved = null;
+    else dropPendingSaved();
     el('trust-dialog').close();
-    if (pendingSaved) connectSaved(peer, true, connectVersion);
+    if (pending) connectSaved(peer, true, connectVersion, pending);
     else connectToPeer(peer, true, connectVersion);
   });
   el('trust-dialog').addEventListener('close', () => {
+    dropPendingSaved();
     if (!reviewedPeer) return;
     reviewedPeer = null;
-    if (pendingSaved) pendingSaved.password = '';
-    pendingSaved = null;
     clearCredentials();
     busy(false);
     el('connect-submit').focus();
@@ -535,20 +549,20 @@
     const inspect = await call('rdp_manage', {action: 'inspect', desktop_worker_id: item.worker_id}, {timeout: 18000});
     if (version !== connectVersion) return;
     if (!inspect.peer?.challenge) throw failure('protocol');
-    pendingSaved = {item, password};
+    const pending = {item, password, challenge: inspect.peer.challenge};
+    password = '';
     if (inspect.state === 'ready') {
-      await connectSaved(inspect.peer, false, version);
+      await connectSaved(inspect.peer, false, version, pending);
       return;
     }
+    pendingSaved = pending;
     if (inspect.state !== 'trust_required' && inspect.state !== 'certificate_changed') throw failure('protocol');
     report('', 'neutral', el('saved-result'));
     showTrust(inspect.state, inspect.peer);
   }
 
-  async function connectSaved(peer, confirm, version) {
-    const pending = pendingSaved;
-    pendingSaved = null;
-    if (!pending) return;
+  async function connectSaved(peer, confirm, version, pending) {
+    if (!pending || pending.challenge !== peer.challenge || !pending.password) return;
     busy(true, 'Signing in…');
     report(`Signing in to ${pending.item.worker_name}…`, 'neutral', el('saved-result'));
     const args = {action: 'connect', desktop_worker_id: pending.item.worker_id, address: peer.address, challenge: peer.challenge,
@@ -665,7 +679,7 @@
       await signInSaved(item, password, version);
     } catch (error) {
       if (version !== connectVersion) return;
-      pendingSaved = null;
+      dropPendingSaved();
       report(error.message, 'danger', el('saved-result'));
       busy(false);
       refreshList();
@@ -747,7 +761,8 @@
       return row;
     });
     el('grants').replaceChildren(...(rows.length ? rows : [make('li', 'No Workers have access.')]));
-    const previous = el('access-worker').value;
+    const previous = accessShown === accessTarget ? el('access-worker').value : '';
+    accessShown = accessTarget;
     const options = workers.map((worker) => {
       const entry = option(worker.id, workerLabel(worker));
       entry.disabled = worker.online && !worker.features?.includes('rdp.forward.v1');
@@ -761,8 +776,22 @@
     el('access-fields').disabled = accessBusy || !available || !item;
   }
 
+  // The access level shown for the selected pair: its current grant, or View
+  // with clipboard off for a new one.
+  function grantValue(item, workerID) {
+    const grant = (item?.grants || []).find((g) => g.worker_id === workerID);
+    if (!grant) return 'view';
+    return grant.access + (grant.clipboard_read ? '-read' : '') + (grant.clipboard_write ? '-write' : '');
+  }
+
+  function resetAccessLevel() {
+    el('access-level').value = grantValue(accessItem(), el('access-worker').value);
+  }
+
   async function openAccess(id) {
     accessTarget = id;
+    el('access-worker').value = '';
+    el('access-level').value = 'view';
     const version = ++accessVersion;
     renderAccess();
     el('access-fields').disabled = true;
@@ -806,6 +835,7 @@
     if (worker) changeGrant(worker, el('access-level').value);
   });
   el('access-dialog').addEventListener('close', () => { accessVersion += 1; });
+  el('access-worker').addEventListener('change', resetAccessLevel);
   el('access-open').addEventListener('click', () => {
     const current = desktop();
     if (current?.owner && current.worker_id) openAccess(current.worker_id);
@@ -1109,6 +1139,7 @@
     }
   });
   window.addEventListener('pagehide', () => {
+    dropPendingSaved();
     ++connectVersion;
     ++listVersion;
     ++clipboardVersion;

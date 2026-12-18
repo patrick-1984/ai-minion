@@ -405,7 +405,7 @@ The Hub MUST require the isolated model capability on the current approved Worke
 
 ### Requirement: Refuse generic Worker operations on a desktop Worker
 
-The Hub SHALL refuse, before authorization and dispatch, every non-desktop operation whose arguments name a saved desktop of the calling user (a Worker operation, a session grant source or target, an API-key resource or binding, an update, a removal or a reassignment) with unsupported_op and a message that names rdp_list. For any other caller the desktop SHALL be indistinguishable from an unknown Worker.
+The Hub SHALL refuse, before authorization and dispatch, every non-desktop operation whose arguments name a saved desktop of the calling user's own browser session (a Worker operation, a session grant source or target, an API-key resource or binding, an update, a removal or a reassignment) with unsupported_op and a message that names rdp_list. For any other caller, an API key included, the desktop SHALL be indistinguishable from an unknown Worker.
 
 #### Scenario: Answer unsupported_op for the owner's desktop Worker
 
