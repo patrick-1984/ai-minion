@@ -1636,6 +1636,12 @@
                     "additionalProperties": false
                   }
                 },
+                "plan_label": {
+                  "type": "string"
+                },
+                "plan_detail": {
+                  "type": "string"
+                },
                 "alias": {
                   "type": "string"
                 },

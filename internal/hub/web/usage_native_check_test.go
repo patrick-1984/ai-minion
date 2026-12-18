@@ -1,6 +1,7 @@
 package web
 
 import (
+	"html"
 	"strings"
 	"testing"
 	"time"
@@ -114,5 +115,64 @@ func TestUsageQueryStartDoesNotRedateCheck(t *testing.T) {
 	if card.Freshness != "Checked again" || card.LiveWindows[0].RecheckedAt != page.At(last) ||
 		card.LiveWindows[0].Measured != page.At(row.ObservedAt) || *row.Collector.LastProbe != begin {
 		t.Fatal("lost the original measurement, completed check or newer pending attempt")
+	}
+}
+
+func compactQuotaPage(t *testing.T, view string) string {
+	t.Helper()
+	now := time.Date(2026, time.December, 18, 8, 0, 0, 0, time.UTC)
+	at := now.UnixMilli()
+	first := ops.UsageWindow{Scope: "general", Period: "rolling", DurationMS: new((168 * time.Hour).Milliseconds()), ResetsAt: new(now.Add(84 * time.Hour).UnixMilli()), UsedPercent: new(57.5)}
+	second := first
+	second.Scope = "model Fable"
+	second.UsedPercent = new(46.5)
+	first.MeasuredAt = now.Add(-3 * time.Hour).UnixMilli()
+	a := ops.UsageAccount{ID: ops.UsageID("compact-account"), Provider: "Anthropic", Plan: "ultra", Source: "claude-usage", AuthMode: "subscription", TimeSource: "worker_measured", ObservedAt: at, Windows: []ops.UsageWindow{first, second}}
+	raw := a
+	raw.Windows = []ops.UsageWindow{first}
+	raw.Windows[0].MeasuredAt = at
+	x := quota.Insight(first, at, at, quota.Trend{})
+	x.NativeCheck = quota.MatchNative(a, first, quota.RecordNative(nil, raw, at), at)
+	if x.NativeCheck == nil {
+		t.Fatal("missing test check")
+	}
+	row := ops.UsageAccountRow{WorkerID: onbWorkerID, UsageAccount: a, WindowInsights: []ops.UsageWindowInsight{x, quota.Insight(second, at, at, quota.Trend{})}}
+	row.PlanLabel, row.PlanDetail = quota.PlanDisplay(a)
+	rows := []ops.UsageAccountRow{row}
+	summary := ops.SummarizeUsage(rows, now)
+	f := usagePageFixtures().reply(ops.OpUsageList, ops.UsageListResult{AsOf: at, Accounts: rows, Overview: &summary})
+	connect(t, f)
+	srv := adminServer(t)
+	res := get(t, srv, "/usage?view="+view, "X-Test-Session", userHeader)
+	if res.Code != 200 {
+		t.Fatalf("Usage returned %d", res.Code)
+	}
+	return res.Body.String()
+}
+
+func TestUsageCompactConditionalPace(t *testing.T) {
+	for _, view := range []string{"overview", "accounts"} {
+		t.Run(view, func(t *testing.T) {
+			body := compactQuotaPage(t, view)
+			if strings.Count(body, `class="usage-conditional"`) != 1 {
+				t.Fatal("expected a single conditional marker")
+			}
+			mustHave(t, body, `class="usage-conditional" aria-hidden="true">≈`, `class="sr-only">If unchanged`, "15% too fast", "7% too slow", "7.5 pts ahead", "3.5 pts behind", "Ultra 10×", "Formerly Max 20×")
+			mustNotHave(t, body, `class="usage-conditional">If unchanged`)
+		})
+	}
+}
+
+func TestUsagePaceExplanation(t *testing.T) {
+	for _, view := range []string{"overview", "accounts"} {
+		t.Run(view, func(t *testing.T) {
+			body := compactQuotaPage(t, view)
+			_, panel, yes := strings.Cut(body, `<details class="usage-pace-help"`)
+			if !yes {
+				t.Fatal("no explanation in Details")
+			}
+			help, _, _ := strings.Cut(panel, "</details>")
+			mustHave(t, html.UnescapeString(help), "How points and pace work", "percentage points", "elapsed time", "5%", "1, 6, 12 and 24 hours", "same", "reset", "57.5% − 50%", "7.5 pts ahead", "46.5% − 50%", "3.5 pts behind", "+15%", "−7%")
+		})
 	}
 }

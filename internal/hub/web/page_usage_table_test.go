@@ -55,7 +55,7 @@ func TestUsageTablesSeparateNativeAccountsAndBucketActions(t *testing.T) {
 			mustHave(t, body, "Display name Work alias", `data-usage-choice hidden`, `Destination bucket`, `Move to bucket`)
 			mustNotHave(t, body, `class="usage-identity">Work alias`)
 		case "monitors":
-			mustHave(t, body, "Available sessions", "Start monitoring", "Claude Code", "Account unknown")
+			mustHave(t, body, `id="usage-saved-monitors"`, `data-control="start-monitor">Manage`, "Claude Code", "Account unknown")
 			mustNotHave(t, body, "Move to bucket", `type="checkbox"`)
 		}
 	}
@@ -80,8 +80,8 @@ func TestUsageMonitorMaintenancePreference(t *testing.T) {
 	connect(t, f)
 	srv := onbUser(t)
 	body := mainOf(t, onbGet(t, srv, "/usage?view=monitors").Body.String())
-	mustHave(t, body, "verified@example.test", "Stop monitoring", `data-control="quick-update" checked`, "Auto-update and restart", "Update and restart this harness automatically", "Save maintenance setting",
-		"Update installed. Waiting for a verified restart.", "Running 1.2.3", "Available 1.2.4", "Last maintenance check")
+	mustHave(t, body, "verified@example.test", "Stop managing", `data-control="quick-update" checked`, "Keep harness updated",
+		"Update installed. Waiting for a verified restart.", "Running version</dt><dd>1.2.3", "Available version</dt><dd>1.2.4", "Last maintenance check")
 	for _, enabled := range []bool{true, false} {
 		form := url.Values{"for_user": {onbUserID}, "view": {"monitors"}, "monitor_worker": {onbWorkerID}, "monitor_session": {sid},
 			"monitor_account": {account}, "monitor_binding": {binding}, "monitor_revision": {onbInviteID}, "monitor_action": {"maintenance"}}

@@ -685,7 +685,7 @@ The Hub SHALL suspend operations during temporary loss of a session or its proce
 #### Scenario: Show the next valid owner action in the session row
 
 - **WHEN** the owner compares active, missing, verified, unverified and stopped selections
-- **THEN** the row offers Resume monitoring, Select account or the separate update control as appropriate. Missing process or account evidence has a visible reason
+- **THEN** the row offers Resume managing, Manage this account or the separate update control as appropriate. The native login is visible. A retired selection that cannot be recovered shows the reason
 
 [Source](../../../internal/hub/web/page_usage_monitors.go) · [TestMonitorPrivateActionsAndRecovery](../../../internal/hub/web/page_usage_monitors_test.go)
 
@@ -703,7 +703,7 @@ The Hub SHALL suspend operations during temporary loss of a session or its proce
 #### Scenario: Explain the Codex restart boundary before opt-in
 
 - **WHEN** the owner compares an active Codex selection with its harness update setting off
-- **THEN** the row explains that only a dedicated reader restarts automatically. An installed update cannot claim that a conversation restarted
+- **THEN** Details explains that only a dedicated reader restarts automatically. An installed update cannot claim that a conversation restarted
 
 [Source](../../../internal/hub/web/templates/usage.html) · [TestMonitorShowsCodexRestartBoundaryBeforeOptIn](../../../internal/hub/web/page_usage_monitors_test.go)
 
@@ -720,12 +720,12 @@ The Hub SHALL suspend operations during temporary loss of a session or its proce
 
 ### Requirement: Compare saved settings and actual monitor outcomes
 
-The Hub SHALL show active and paused counts, distinguish an update preference from its result and offer an explicit resume with optional updates for each eligible saved monitor. It MUST distinguish native checks, private Haiku permission and a blocked installation.
+The Hub SHALL present the owner’s session choices in one list with a direct management action and a separate automatic update choice. It MUST distinguish a saved preference from the result. Routine activity belongs in Details. A new private paid permission MUST require a separate explicit choice.
 
 #### Scenario: Compare four saved monitors
 
 - **WHEN** the owner sees three paused verified sessions and one active monitor with a blocked update
-- **THEN** the Hub distinguishes the active and paused rows, offers a direct update choice for all four and keeps a blocked result visible
+- **THEN** the Hub distinguishes managed and paused rows, offers one resume action for eligible selections and keeps an update failure visible. Secondary group actions remain available
 
 [Source](../../../internal/hub/web/usage_monitor_status.go) · [TestMonitorDashboardDistinguishesIntentAndOutcome](../../../internal/hub/web/usage_monitor_status_test.go)
 
@@ -734,7 +734,7 @@ The Hub SHALL show active and paused counts, distinguish an update preference fr
 #### Scenario: Explain incomplete updates
 
 - **WHEN** an opted-in harness reports an incompatible layout, policy or launch configuration
-- **THEN** the row distinguishes the blocked result from a disabled preference and Details describes the supported next action
+- **THEN** the row gives the issue separately from the checkbox. Details describes the supported next action and the result of the last attempt
 
 [Source](../../../internal/hub/web/usage_monitor_status.go) · [TestMonitorMaintenanceExplainsBlockedPreferences](../../../internal/hub/web/usage_monitor_status_test.go)
 

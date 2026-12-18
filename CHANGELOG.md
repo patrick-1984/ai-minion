@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.35.25
+
+- In Subscription monitors, choose **Manage**, then optionally **Keep harness updated**. Routine status and private Haiku controls are in Details. Issues stay visible on the row.
+- Renamed accounts show just the chosen name in the Account column. Saving a name or number restores the saved order in both Usage lists. The editor and Details retain the login.
+- Pace uses an inline estimate marker and a compact budget gap. Open Details for your actual numbers, the formulas and how to interpret them.
+- [Plan names](docs/guides/usage.md#plan-names) distinguish known subscription tiers. The Hub API returns the original plan alongside optional display fields. This release updates only the Hub image.
+
 ## v0.35.24
 
 - [Usage](docs/guides/usage.md#read-your-budget-at-a-glance) keeps a recent conditional estimate in both the API and dashboard while the same reader waits for the next eligible check or runs it. Refresh cannot extend the estimate's lifetime.

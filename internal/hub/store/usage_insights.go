@@ -20,6 +20,7 @@ func enrichUsagePage(out *ops.UsageListResult, page []usageAccountEvidence, work
 	for i := range out.Accounts {
 		a := &out.Accounts[i]
 		a.WorkerShortID = short[a.WorkerID]
+		a.PlanLabel, a.PlanDetail = quota.PlanDisplay(a.UsageAccount)
 		source := page[i].original
 		if a.AuthMode == "subscription" {
 			for _, w := range a.Windows {

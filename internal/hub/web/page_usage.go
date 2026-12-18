@@ -148,6 +148,7 @@ type usageAccountCard struct {
 }
 
 type usageWindowView struct {
+	ExampleUsed, ExampleBudget, ExampleRate       string
 	RecheckedAt, OriginalBudget                   string
 	BudgetText, Expected, ReadingNote             string
 	Lookbacks                                     []usageLookbackView

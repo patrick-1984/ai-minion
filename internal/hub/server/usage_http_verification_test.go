@@ -569,3 +569,65 @@ func TestUsageHTTPWindowInsights(t *testing.T) {
 		t.Fatalf("reading Hub projections opened %d streams to the older Worker", n)
 	}
 }
+
+func TestUsageHTTPPlanDisplay(t *testing.T) {
+	d, _ := startUsageHTTPHub(t)
+	rootID, bobID := d.userID("root"), d.user("bob")
+	root, _ := d.login("root")
+	bob, _ := d.login("bob")
+	rootWorker := d.enrol("root-workstation", rootID, store.WorkerKindPrivate)
+	bobWorker := d.enrol("bob-laptop", bobID, store.WorkerKindPrivate)
+	now := time.Now()
+	save := func(worker, owner, provider, plan string) string {
+		t.Helper()
+		account := ops.UsageAccount{
+			ID: ops.UsageID("plan-display", provider, plan), Provider: provider, Plan: plan,
+			AuthMode: "subscription", Source: "native-account", NativeLabel: plan + "@example.test", ObservedAt: now.UnixMilli(),
+		}
+		report := ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: now.UnixMilli(), Accounts: []ops.UsageAccount{account}}
+		if err := d.st.SaveUsage(t.Context(), worker, owner, report, now); err != nil {
+			t.Fatal(err)
+		}
+		return account.ID
+	}
+	pro := save(rootWorker, rootID, "OpenAI", "pro")
+	ultra := save(bobWorker, bobID, "Anthropic", "ultra")
+	const alias = "Private research subscription"
+	code, body, _ := d.hc.do(http.MethodPost, ops.RESTPrefix+ops.OpUsageAccountSet, ops.UsageAccountSetArgs{AccountID: ultra, Label: alias}, bob)
+	if code != http.StatusOK {
+		t.Fatalf("save alias: %d %s", code, body)
+	}
+	read := func(headers map[string]string, worker string) []ops.UsageAccountRow {
+		t.Helper()
+		path := ops.RESTPrefix + ops.OpUsageList + "?section=accounts"
+		if worker != "" {
+			path += "&worker_id=" + worker
+		}
+		code, body, _ := d.hc.do(http.MethodGet, path, nil, headers)
+		if code != http.StatusOK {
+			t.Fatalf("list accounts: %d %s", code, body)
+		}
+		var result ops.UsageListResult
+		if err := json.Unmarshal([]byte(body), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.Accounts
+	}
+	check := func(rows []ops.UsageAccountRow, id, plan, label, detail, name string) {
+		t.Helper()
+		if len(rows) != 1 || rows[0].ID != id {
+			t.Fatalf("expected just account %s, got %+v", id, rows)
+		}
+		got := rows[0]
+		if got.Plan != plan || got.PlanLabel != label || !strings.Contains(got.PlanDetail, detail) || got.Alias != name {
+			t.Errorf("account plan/display/detail/alias = %q / %q / %q / %q, want %q / %q / detail containing %q / %q",
+				got.Plan, got.PlanLabel, got.PlanDetail, got.Alias, plan, label, detail, name)
+		}
+	}
+	check(read(root, rootWorker), pro, "pro", "Pro 200", "Codex subscription tier", "")
+	check(read(bob, ""), ultra, "ultra", "Ultra 10×", "20×", alias)
+	check(read(root, bobWorker), ultra, "ultra", "Ultra 10×", "20×", "")
+	if rows := read(bob, rootWorker); len(rows) != 0 {
+		t.Fatalf("member's account query exposed another owner's plan: %+v", rows)
+	}
+}

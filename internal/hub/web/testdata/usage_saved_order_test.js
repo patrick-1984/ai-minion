@@ -80,7 +80,12 @@ const window = {
   sessionStorage: { getItem: (key) => storage.get(key), setItem: (key, value) => storage.set(key, value) },
   addEventListener() {}, setInterval() {},
 };
-vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/ui-extras.js'), 'utf8'), {document, window});
+const uiExtras = fs.readFileSync(path.join(__dirname, '../static/ui-extras.js'), 'utf8');
+vm.runInNewContext(uiExtras, {document, window});
+
+function savedTableIDs() {
+  return Object.keys(JSON.parse(storage.get(storageKey))).map((key) => JSON.parse(JSON.parse(key)[0])[0]).sort();
+}
 
 assert.ok(subscriptionReset.hidden && accountReset.hidden, 'server order does not show a reset button');
 for (const table of [subscriptions, accounts, other]) table.headingButton.fire('click');
@@ -108,8 +113,7 @@ assert.equal(subscriptions.header.getAttribute('aria-sort'), null);
 assert.equal(document.activeElement, subscriptions.headingButton);
 assert.deepEqual(accounts.order(), ['Australia', 'Norway'], 'reset does not change the Accounts sort');
 assert.deepEqual(other.order(), ['Oak', 'Spruce'], 'reset does not change ordinary table sorting');
-const saved = Object.keys(JSON.parse(storage.get(storageKey))).map((key) => JSON.parse(JSON.parse(key)[0])[0]);
-assert.deepEqual(saved.sort(), [accountsID, otherID].sort(), 'only the Subscription preference was removed');
+assert.deepEqual(savedTableIDs(), [accountsID, otherID].sort(), 'only the Subscription preference was removed');
 
 refreshSubscriptions(['Denver', 'Calgary', 'Boulder']);
 assert.deepEqual(subscriptions.order(), ['Denver', 'Calgary', 'Boulder'], 'saved order persists through the next refresh');
@@ -119,3 +123,55 @@ assert.equal(accounts.header.getAttribute('aria-sort'), 'descending', 'ordinary 
 accountReset.fire('click');
 assert.deepEqual(accounts.order(), ['Norway', 'Australia']);
 assert.equal(accountReset.hidden, true);
+
+function loadView(table, resetButton) {
+  const view = {
+    ...document, ...node(), activeElement: null,
+    querySelector(selector) {
+      return selector === `[data-usage-reset-sort="${table.id}"]` ? resetButton : null;
+    },
+    querySelectorAll(selector) { return selector === 'table[data-sortable]' ? [table] : []; },
+  };
+  vm.runInNewContext(uiExtras, {document: view, window});
+  return view;
+}
+
+function loadSaveResponse(view, {editor = true, status = 200, redirect = '/usage?view=accounts&worker=synthetic'} = {}) {
+  const form = {
+    matches: (selector) => editor && selector === '.usage-display form[hx-post="/usage/account"]',
+  };
+  view.fire('htmx:beforeOnLoad', {detail: {
+    elt: {closest: (selector) => selector === 'form' ? form : null},
+    xhr: {status, getResponseHeader: (name) => name === 'HX-Redirect' ? redirect : null},
+  }});
+}
+
+for (const from of [subscriptionsID, accountsID]) {
+  const subscriptionRows = makeTable(subscriptionsID, ['New Zulu', 'Austin']);
+  const accountRows = makeTable(accountsID, ['New Norway', 'Australia']);
+  for (const table of [subscriptionRows, accountRows]) {
+    loadView(table, reset(table.id));
+    table.headingButton.fire('click');
+  }
+  const editedTable = from === subscriptionsID ? subscriptionRows : accountRows;
+  const editedView = loadView(editedTable, reset(from));
+  for (const response of [{redirect: null}, {status: 422}, {editor: false}, {redirect: '/login?next=%2Fusage'}]) {
+    loadSaveResponse(editedView, response);
+    assert.deepEqual(savedTableIDs(), [subscriptionsID, accountsID, otherID].sort(), 'a failed or unrelated save preserves all sorts');
+  }
+  loadSaveResponse(editedView, from === subscriptionsID ? {redirect: '/usage'} : {});
+  assert.deepEqual(savedTableIDs(), [otherID], `a successful edit from ${from} clears both temporary Usage account sorts`);
+
+  for (const table of [
+    makeTable(subscriptionsID, ['New Zulu', 'Austin']),
+    makeTable(accountsID, ['New Norway', 'Australia']),
+  ]) {
+    const savedOrder = table.order();
+    const resetButton = reset(table.id);
+    loadView(table, resetButton);
+    assert.deepEqual(table.order(), savedOrder, 'the reloaded view follows the saved server order');
+    assert.equal(resetButton.hidden, true);
+    table.headingButton.fire('click');
+    assert.deepEqual(table.order(), savedOrder.toReversed(), 'an explicit column sort still works after saving');
+  }
+}

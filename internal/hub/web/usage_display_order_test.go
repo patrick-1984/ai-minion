@@ -106,13 +106,13 @@ func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
 	f := newUsageDisplayFixture(t)
 	connect(t, f)
 	srv := adminServer(t)
-	accountName := func(row *html.Node) string {
+	accountCell := func(row *html.Node) *html.Node {
 		t.Helper()
 		cell := find(row, func(n *html.Node) bool { return n.Data == "th" && attr(n, "scope") == "row" })
 		if len(cell) != 1 {
 			t.Fatalf("account row %s lacks its Account cell", attr(row, "data-key"))
 		}
-		return text(cell[0])
+		return cell[0]
 	}
 	usagePathFor := func(view string, filtered bool) string {
 		q := url.Values{}
@@ -125,17 +125,25 @@ func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
 		}
 		return "/usage?" + q.Encode()
 	}
-	read := func(view, identity string, filtered bool, order ...int) []*html.Node {
+	readPage := func(path, identity string, refresh bool) *html.Node {
 		t.Helper()
-		res := get(t, srv, usagePathFor(view, filtered), "X-Test-Session", identity)
-		if res.Code != http.StatusOK {
-			t.Fatalf("%s returned %d", view, res.Code)
+		headers := []string{"X-Test-Session", identity}
+		if refresh {
+			headers = append(headers, "HX-Request", "true")
 		}
+		res := get(t, srv, path, headers...)
+		if res.Code != http.StatusOK {
+			t.Fatalf("%s returned %d", path, res.Code)
+		}
+		return parse(t, res.Body.String())
+	}
+	readRows := func(page *html.Node, view string, order ...int) []*html.Node {
+		t.Helper()
 		tableID, rowPrefix := "usage-accounts", "account-"
 		if view == "overview" {
 			tableID, rowPrefix = "usage-subscriptions", "subscription-"
 		}
-		tables := find(parse(t, res.Body.String()), func(n *html.Node) bool { return attr(n, "id") == tableID })
+		tables := find(page, func(n *html.Node) bool { return attr(n, "id") == tableID })
 		if len(tables) != 1 || !hasAttr(tables[0], "data-sortable") {
 			t.Fatalf("%s is missing the sortable account table", view)
 		}
@@ -148,14 +156,59 @@ func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
 			if attr(rows[i], "data-key") != rowPrefix+a.ID {
 				t.Fatalf("%s row %d = %q, want %s", view, i, attr(rows[i], "data-key"), a.NativeLabel)
 			}
-			if !strings.Contains(accountName(rows[i]), a.NativeLabel) {
-				t.Fatalf("%s row %d lost the native login %s", view, i, a.NativeLabel)
-			}
 		}
 		return rows
 	}
+	read := func(view, identity string, filtered bool, order ...int) []*html.Node {
+		t.Helper()
+		return readRows(readPage(usagePathFor(view, filtered), identity, false), view, order...)
+	}
 	editors := func(row *html.Node) []*html.Node {
 		return find(row, func(n *html.Node) bool { return n.Data == "form" && attr(n, "action") == "/usage/account" })
+	}
+	formValues := func(form *html.Node) url.Values {
+		values := url.Values{}
+		for _, input := range find(form, func(n *html.Node) bool { return n.Data == "input" }) {
+			values.Add(attr(input, "name"), attr(input, "value"))
+		}
+		return values
+	}
+	popover := func(view string, row, controls *html.Node, control string) *html.Node {
+		t.Helper()
+		buttons := find(controls, func(n *html.Node) bool {
+			return n.Data == "button" && attr(n, "data-control") == control && !hasAttr(n, "hidden")
+		})
+		if len(buttons) != 1 || attr(buttons[0], "popovertarget") == "" {
+			t.Fatalf("%s needs a %s button with a popover target", view, control)
+		}
+		target := attr(buttons[0], "popovertarget")
+		panels := find(row, func(n *html.Node) bool { return attr(n, "id") == target && hasAttr(n, "popover") })
+		if len(panels) != 1 {
+			t.Fatalf("%s needs a popover for %s", view, control)
+		}
+		return panels[0]
+	}
+	checkAlias := func(view string, row *html.Node, index int, alias, position string) {
+		t.Helper()
+		cell := accountCell(row)
+		if got := usageVisibleAccountText(cell); got != alias {
+			t.Errorf("%s Account cell text = %q, want %q", view, got, alias)
+		}
+		if got := attr(cell, "data-sort-value"); got != alias {
+			t.Errorf("%s Account sort value = %q, want %q", view, got, alias)
+		}
+		a := f.accounts[index]
+		mustHave(t, text(popover(view, row, row, "details")), a.Provider, a.NativeLabel)
+		editor := popover(view, row, cell, "display")
+		mustHave(t, text(editor), a.Provider, a.NativeLabel)
+		forms := editors(editor)
+		if len(forms) != 1 {
+			t.Fatalf("%s needs one account display settings form in the editor", view)
+		}
+		values := formValues(forms[0])
+		if values.Get("account") != a.ID || values.Get("label") != alias || values.Get("position") != position {
+			t.Errorf("%s editor settings = %v, want %s / %q / %q", view, values, a.ID, alias, position)
+		}
 	}
 	save := func(view string, row *html.Node, index int, label, position string) {
 		t.Helper()
@@ -163,10 +216,7 @@ func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
 		if len(forms) != 1 || attr(forms[0], "method") != "post" {
 			t.Fatalf("%s needs one account display settings form on the row", view)
 		}
-		values := url.Values{}
-		for _, input := range find(forms[0], func(n *html.Node) bool { return n.Data == "input" }) {
-			values.Add(attr(input, "name"), attr(input, "value"))
-		}
+		values := formValues(forms[0])
 		if values.Get("account") != f.accounts[index].ID || !values.Has("label") || !values.Has("position") {
 			t.Fatalf("%s form is missing identity or editable values: %v", view, values)
 		}
@@ -177,20 +227,44 @@ func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
 			t.Fatalf("%s form redirect = %q, body = %s", view, got, res.Body.String())
 		}
 	}
+	refresh := func(view string, page *html.Node, order ...int) []*html.Node {
+		t.Helper()
+		forms := find(page, func(n *html.Node) bool {
+			return n.Data == "form" && hasAttr(n, "data-usage-refresh-submit") && !formValues(n).Has("account")
+		})
+		if len(forms) != 1 || attr(forms[0], "action") != "/usage/refresh" {
+			t.Fatalf("%s needs one page Refresh form", view)
+		}
+		res := post(t, srv, attr(forms[0], "action"), userHeader, formValues(forms[0]))
+		if res.Code != http.StatusOK || res.Header().Get("X-Usage-Refresh") != "ready" {
+			t.Fatalf("%s Refresh did not request a readback: %d %q", view, res.Code, res.Body.String())
+		}
+		readbacks := find(page, func(n *html.Node) bool { return hasAttr(n, "data-usage-refresh") })
+		if len(readbacks) != 1 || attr(readbacks[0], "hx-get") != usagePathFor(view, true) {
+			t.Fatalf("%s Refresh does not preserve the view and filters", view)
+		}
+		return readRows(readPage(attr(readbacks[0], "hx-get"), userHeader, true), view, order...)
+	}
 
 	rows := read("overview", userHeader, true, 0, 1, 2)
 	save("overview", rows[2], 2, "Fixture overview alias", "10")
 	rows = read("accounts", userHeader, true, 2, 0, 1)
-	mustHave(t, accountName(rows[0]), "Fixture overview alias")
+	checkAlias("accounts", rows[0], 2, "Fixture overview alias", "10")
 	save("accounts", rows[2], 1, "Fixture account alias", "2")
 	for _, view := range []string{"overview", "accounts"} {
-		rows := read(view, userHeader, true, 1, 2, 0)
-		mustHave(t, accountName(rows[0]), "Fixture account alias")
-		mustHave(t, accountName(rows[1]), "Fixture overview alias")
+		page := readPage(usagePathFor(view, true), userHeader, false)
+		rows := readRows(page, view, 1, 2, 0)
+		checkAlias(view, rows[0], 1, "Fixture account alias", "2")
+		checkAlias(view, rows[1], 2, "Fixture overview alias", "10")
+		mustHave(t, usageVisibleAccountText(accountCell(rows[2])), f.accounts[0].Provider, f.accounts[0].NativeLabel)
+		rows = refresh(view, page, 1, 2, 0)
+		checkAlias(view, rows[0], 1, "Fixture account alias", "2")
+		checkAlias(view, rows[1], 2, "Fixture overview alias", "10")
 		for _, identity := range []string{adminHeader, adminHeader + ":actas-bob"} {
 			rows := read(view, identity, false, 0, 1, 2, 3, 4, 5)
-			for _, row := range rows {
+			for i, row := range rows {
 				mustNotHave(t, text(row), "Fixture account alias", "Fixture overview alias")
+				mustHave(t, usageVisibleAccountText(accountCell(row)), f.accounts[i].Provider, f.accounts[i].NativeLabel)
 				if identity != adminHeader && len(editors(row)) != 0 {
 					t.Fatalf("%s exposed account display settings while acting as another user", view)
 				}
@@ -203,7 +277,36 @@ func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
 	})
 	mustHave(t, refused.Body.String(), "Account names and order are available in your own signed-in account.")
 	rows = read("overview", userHeader, true, 1, 2, 0)
-	mustHave(t, accountName(rows[0]), "Fixture account alias")
+	checkAlias("overview", rows[0], 1, "Fixture account alias", "2")
+	save("overview", rows[0], 1, "", "")
+	rows = read("accounts", userHeader, true, 2, 0, 1)
+	checkAlias("accounts", rows[0], 2, "Fixture overview alias", "10")
+	save("accounts", rows[0], 2, "", "0")
+	for _, view := range []string{"overview", "accounts"} {
+		for i, row := range read(view, userHeader, true, 0, 1, 2) {
+			name := usageVisibleAccountText(accountCell(row))
+			mustHave(t, name, f.accounts[i].Provider, f.accounts[i].NativeLabel)
+			mustNotHave(t, name, "Fixture account alias", "Fixture overview alias", "#2", "#10")
+		}
+	}
+}
+
+func usageVisibleAccountText(node *html.Node) string {
+	var parts []string
+	var walk func(*html.Node)
+	walk = func(n *html.Node) {
+		if hasAttr(n, "popover") || hasAttr(n, "hidden") || slices.Contains(strings.Fields(attr(n, "class")), "sr-only") {
+			return
+		}
+		if n.Type == html.TextNode {
+			parts = append(parts, strings.Fields(n.Data)...)
+		}
+		for child := n.FirstChild; child != nil; child = child.NextSibling {
+			walk(child)
+		}
+	}
+	walk(node)
+	return strings.Join(parts, " ")
 }
 
 func TestUsageAccountDisplayOrderCursor(t *testing.T) {

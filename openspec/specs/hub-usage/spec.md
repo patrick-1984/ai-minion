@@ -277,7 +277,7 @@ The Hub SHALL present comparable Usage rows and distinguish subscription monitor
 #### Scenario: Distinguish the logged-in provider from the Hub owner and alias
 
 - **WHEN** an authorized browser reads usage for sessions with a verified native subscription account, an unverified profile, or an account display alias
-- **THEN** the page shows the exact harness and verified native identity where known, labels an unresolved account as unknown, and presents the Hub owner and alias separately
+- **THEN** session and monitoring rows show the exact harness and verified login where known. An unresolved login is unknown. A renamed account row keeps the verified login in Details. Neither a custom name nor a Hub owner supplies the native identity
 
 [Source](../../../internal/hub/web/page_usage.go) · [TestUsageTablesSeparateNativeAccountsAndBucketActions](../../../internal/hub/web/page_usage_table_test.go)
 
@@ -539,12 +539,12 @@ An average SHALL include only fresh reported percentages when any are available.
 
 ### Requirement: Arrange the viewer’s account lists
 
-The Hub SHALL expose editing of private account names and numeric positions on both Subscriptions and Accounts. Native account identity SHALL stay visible. A compact Worker identifier MUST expose the full authorized name. Numeric order applies before pagination and a temporary header sort can be cleared.
+The Hub SHALL expose editing of private account names and numeric positions on both Subscriptions and Accounts. A renamed Account cell SHALL use the private name alone as its text. The verified login SHALL remain available in Details and the editor. A compact Worker identifier MUST expose the full authorized name. Numeric order applies before pagination and a temporary header sort can be cleared.
 
 #### Scenario: Rename or number an account from either list
 
 - **WHEN** a signed-in viewer saves a private display name or order
-- **THEN** both lists preserve the original login and show the private preference in the filtered view. Other viewers do not receive that preference
+- **THEN** both lists return to the saved numeric order and show only a nonempty private name in the renamed Account cell. Clearing the name restores the original presentation. The editable order remains numeric and private. Other viewers do not receive this preference
 
 [Source](../../../internal/hub/web/page_usage.go) · [TestUsageAccountDisplaySettingsOnBothPages](../../../internal/hub/web/usage_display_order_test.go)
 
@@ -562,7 +562,7 @@ The Hub SHALL expose editing of private account names and numeric positions on b
 #### Scenario: Clear a temporary header sort
 
 - **WHEN** a viewer returns to saved account order after a temporary column sort
-- **THEN** the current response order is restored, the other table stays as it was and a later refresh keeps the saved order
+- **THEN** the explicit restore button affects only its own table. A successful account display edit restores both account lists to saved order. Unrelated sorts, canceled edits and failed saves are unaffected. A later refresh keeps the selected order
 
 [Source](../../../internal/hub/web/static/ui-extras.js) · [TestUsageRestoreSavedAccountOrder](../../../internal/hub/web/usage_display_order_test.go)
 
@@ -857,3 +857,51 @@ A refresh request MUST NOT invalidate an otherwise eligible recent return from t
 [Source](../../../internal/hub/web/page_usage.go) · [TestUsageQueryStartDoesNotRedateCheck](../../../internal/hub/web/usage_native_check_test.go)
 
 <!-- transition {"id":"hub-usage.queued-clock","actor":"hub","event":"retain-queued-check","outcome":"labelled","requires":["pending","invalid","visible","labelled"],"stay":"Keep original consumption evidence, owner scope and collector deadlines.","expect":{"datesDistinct":true},"source":["code:internal/hub/web/page_usage.go","op:usage_list","op:usage_collector_set","web:GET /usage","web:POST /usage/{action}"],"paths":["internal/hub/store/usage_native_checks.go","internal/hub/store/usage_read.go","internal/hub/store/usage_collector.go"],"test":"internal/hub/web/usage_native_check_test.go::TestUsageQueryStartDoesNotRedateCheck","via":["test"],"logs":[],"noLog":"The existing scoped usage read exposes the current state. No additional event or log is necessary.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
+### Requirement: Keep the pace comparison compact
+
+The Hub SHALL keep the conditional estimate indicator on the rate line in both Usage lists. A wide display SHALL accommodate the rate and budget gap on the same line for ordinary values. Narrow screens MAY wrap the two phrases. The full qualification MUST remain accessible.
+
+#### Scenario: Compare a conditional rate beside a measured rate
+
+- **WHEN** an earlier allowance has a recent matching reply and another allowance has a current measurement
+- **THEN** only the conditional rate gets a compact estimate cue. Both rows keep the computed pace and gap. The text equivalent and Details explain the assumption without an extra label line
+
+[Source](../../../internal/hub/web/templates/usage.html) · [TestUsageCompactConditionalPace](../../../internal/hub/web/usage_native_check_test.go)
+
+<!-- transition {"id":"hub-usage.compact-pace","actor":"member","event":"compare-pace","outcome":"compact","requires":["compact"],"stay":"Keep quota amounts, history and the current source unchanged.","expect":{"estimateTextAccessible":true,"addsLabelRow":false},"source":["code:internal/hub/web/templates/usage.html","web:GET /usage"],"paths":["internal/hub/web/static/usage.css","internal/hub/web/usage_forecast.go"],"test":"internal/hub/web/usage_native_check_test.go::TestUsageCompactConditionalPace","via":["test","browser"],"logs":[],"noLog":"The rendered rate and details provide the evidence. No new event is needed.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
+### Requirement: Explain the signed budget comparison in context
+
+Account Details on both lists SHALL explain the calculation, the meaning of the sign, the relative pace and the limits of the data. A displayed example SHALL use the correct allowance and evidence time.
+
+#### Scenario: Explain the comparison at its measurement
+
+- **WHEN** the operator inspects current, conditional or older quota in Details
+- **THEN** the Hub describes the even budget, gap in percentage points, relative rate and target tolerance. History uses each actual interval. A missing input produces no invented calculation
+
+[Source](../../../internal/hub/web/templates/usage.html) · [TestUsagePaceExplanation](../../../internal/hub/web/usage_native_check_test.go)
+
+<!-- transition {"id":"hub-usage.pace-arithmetic","actor":"member","event":"pace-arithmetic","outcome":"visible","requires":["visible"],"stay":"Preserve the original report and every visibility rule.","expect":{"usesMeasurementClock":true,"relativeRateDistinct":true},"source":["code:internal/hub/web/templates/usage.html","web:GET /usage","op:usage_list"],"paths":["internal/hub/web/usage_forecast.go","internal/hub/web/page_usage.go","internal/hub/quota/history.go"],"test":"internal/hub/web/usage_native_check_test.go::TestUsagePaceExplanation","via":["test"],"logs":[],"noLog":"The scoped response and account details are directly testable.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
+### Requirement: Identify known subscription tiers
+
+For recognized first-party subscription reports the Hub SHALL present the provider's tier alongside its explanation in Details and the authorized account response. It MUST preserve the raw value, source identity and all quota calculations. It MUST distinguish a tier name from an allowance multiplier.
+
+#### Scenario: Map only supported provider plan identifiers
+
+- **WHEN** the account belongs to a known subscription provider
+- **THEN** a known identifier has the appropriate tier name. A legacy or ambiguous label cannot invent a multiplier for an account. Unknown and custom plans retain their native values
+
+[Source](../../../internal/hub/quota/insights.go) · [TestUsagePlanDisplay](../../../internal/hub/quota/insights_test.go)
+
+<!-- transition {"id":"hub-usage.plan-names","actor":"member","event":"plan-names","outcome":"visible","requires":["visible"],"stay":"Preserve the original report and every visibility rule.","expect":{"rawPlanChanged":false},"source":["code:internal/hub/quota/insights.go","web:GET /usage","op:usage_list"],"paths":["internal/hub/store/usage_insights.go","internal/ops/hub_usage.go"],"test":"internal/hub/quota/insights_test.go::TestUsagePlanDisplay","via":["test"],"logs":[],"noLog":"The scoped response and account details are directly testable.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
+#### Scenario: Preserve account scope on tier reads
+
+- **WHEN** an authorized viewer lists subscriptions with a private alias and a Worker filter
+- **THEN** the API returns the same tier information used by the dashboard without modifying the raw plan or revealing accounts outside that scope
+
+[Source](../../../internal/hub/store/usage_insights.go) · [TestUsageHTTPPlanDisplay](../../../internal/hub/server/usage_http_verification_test.go)
+
+<!-- transition {"id":"hub-usage.plan-readback","actor":"member","event":"plan-readback","outcome":"visible","requires":["visible"],"stay":"Preserve the original report and every visibility rule.","expect":{"authorizedOnly":true,"aliasChangesPlan":false},"source":["code:internal/hub/store/usage_insights.go","web:GET /usage","op:usage_list"],"paths":["internal/ops/hub_usage.go","internal/hub/web/templates/usage.html"],"test":"internal/hub/server/usage_http_verification_test.go::TestUsageHTTPPlanDisplay","via":["test"],"logs":[],"noLog":"The scoped response and account details are directly testable.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
