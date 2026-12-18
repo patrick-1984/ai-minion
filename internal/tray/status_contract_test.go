@@ -1,6 +1,8 @@
 package tray
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +11,9 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/worker/agent"
 )
 
 // contractBinEnv names a `minion` built from the same commit
@@ -37,12 +42,25 @@ var statusFields = map[string]struct {
 	"alarm":                 {[]string{"string"}, false},
 	"approval":              {[]string{"string"}, true},
 	"registration":          {[]string{"object", "null"}, false},
-	"share":                 {[]string{"object"}, true},
-	"share.mode":            {[]string{"string"}, true},
-	"share.sessions":        {[]string{"array", "null"}, true},
-	"connection":            {[]string{"object"}, true},
-	"connection.state":      {[]string{"string"}, true},
-	"connection.live":       {[]string{"bool"}, true},
+	// The registration of a running Worker (see TestStatusContractRegistration).
+	"registration.state":             {[]string{"string"}, false},
+	"registration.providers":         {[]string{"array"}, false},
+	"registration.providers[].id":    {[]string{"string"}, false},
+	"registration.providers[].name":  {[]string{"string"}, false},
+	"registration.method":            {[]string{"string"}, false},
+	"registration.address":           {[]string{"string"}, false},
+	"registration.signin_code":       {[]string{"string"}, false},
+	"registration.account":           {[]string{"string"}, false},
+	"registration.confirmation_code": {[]string{"string"}, false},
+	"registration.approve_url":       {[]string{"string"}, false},
+	"registration.refused":           {[]string{"string"}, false},
+	"registration.error":             {[]string{"string"}, false},
+	"share":                          {[]string{"object"}, true},
+	"share.mode":                     {[]string{"string"}, true},
+	"share.sessions":                 {[]string{"array", "null"}, true},
+	"connection":                     {[]string{"object"}, true},
+	"connection.state":               {[]string{"string"}, true},
+	"connection.live":                {[]string{"bool"}, true},
 }
 
 // The tray reads nothing but `minion worker status --json` (see the package
@@ -108,23 +126,30 @@ func TestStatusContract(t *testing.T) {
 	if err := json.Unmarshal([]byte(out), &raw); err != nil {
 		t.Fatalf("not a JSON object: %v\n%s", err, out)
 	}
+	checkStatusFields(t, raw, func(string) bool { return false })
+
+	// Every field the tray reads is in the table above.
+	for _, path := range jsonPaths(reflect.TypeFor[Status](), "") {
+		if _, ok := statusFields[path]; !ok {
+			t.Errorf("Status reads %q, which this contract does not check: add it to statusFields", path)
+		}
+	}
+}
+
+// checkStatusFields checks the JSON types of the fields the tray reads in
+// raw; a required field, or one that need says is needed, must be there.
+func checkStatusFields(t *testing.T, raw map[string]any, need func(path string) bool) {
+	t.Helper()
 	for path, want := range statusFields {
 		val, ok := lookupJSON(raw, path)
 		if !ok {
-			if want.required {
+			if want.required || need(path) {
 				t.Errorf("%s: missing from the status output", path)
 			}
 			continue
 		}
 		if got := jsonType(val); !contains(want.types, got) {
 			t.Errorf("%s: JSON type %s, the tray reads %v", path, got, want.types)
-		}
-	}
-
-	// Every field the tray reads is in the table above.
-	for _, path := range jsonPaths(reflect.TypeFor[Status](), "") {
-		if _, ok := statusFields[path]; !ok {
-			t.Errorf("Status reads %q, which this contract does not check: add it to statusFields", path)
 		}
 	}
 }
@@ -143,9 +168,17 @@ func (v *contractView) Show(s Status, err error) {
 
 func lookupJSON(m map[string]any, path string) (any, bool) {
 	head, rest, nested := strings.Cut(path, ".")
-	val, ok := m[head]
+	name, elem := strings.CutSuffix(head, "[]")
+	val, ok := m[name]
 	if !ok || !nested {
 		return val, ok
+	}
+	if elem { // the first element of an array
+		list, isList := val.([]any)
+		if !isList || len(list) == 0 {
+			return nil, false
+		}
+		val = list[0]
 	}
 	sub, isObj := val.(map[string]any)
 	if !isObj {
@@ -182,9 +215,8 @@ func contains(list []string, s string) bool {
 }
 
 // jsonPaths lists the JSON names of t's fields; the fields of a nested
-// anonymous struct are listed under their parent ("share.mode"). A named
-// struct (Registration) is one field: its own decoding is covered by the
-// sign-in tests.
+// struct, a pointer to one or a list of them are listed under their parent
+// ("share.mode", "registration.address", "registration.providers[].id").
 func jsonPaths(t reflect.Type, prefix string) []string {
 	var paths []string
 	for i := range t.NumField() {
@@ -194,9 +226,87 @@ func jsonPaths(t reflect.Type, prefix string) []string {
 			continue
 		}
 		paths = append(paths, prefix+name)
-		if f.Type.Kind() == reflect.Struct && f.Type.Name() == "" {
-			paths = append(paths, jsonPaths(f.Type, prefix+name+".")...)
+		ft := f.Type
+		if ft.Kind() == reflect.Pointer {
+			ft = ft.Elem()
+		}
+		switch {
+		case ft.Kind() == reflect.Struct:
+			paths = append(paths, jsonPaths(ft, prefix+name+".")...)
+		case ft.Kind() == reflect.Slice && ft.Elem().Kind() == reflect.Struct:
+			paths = append(paths, jsonPaths(ft.Elem(), prefix+name+"[].")...)
 		}
 	}
 	return paths
+}
+
+// liveSource answers BuildStatus as a running Worker would.
+type liveSource struct{ live agent.LiveStatus }
+
+func (l liveSource) LiveStatus(context.Context) (agent.LiveStatus, error) { return l.live, nil }
+
+// A registration appears in the status only while a running Worker waits in
+// one, which needs a Hub; the real CLI cannot show one in a test without it.
+// So this test takes the producer's own types: the registration view of the
+// Worker goes through the local status reply (JSON both ways, as between the
+// Worker and `minion worker status`), the status report and its JSON, and the
+// tray decodes that. Every registration field the tray reads must be there
+// with its JSON type, and the sign-in window must show the address.
+func TestStatusContractRegistration(t *testing.T) {
+	view := agent.RegistrationView{
+		State:            proto.RegisterAwaitingLogin,
+		Providers:        []proto.RegisterProvider{{ID: "p1", Name: "Example ID"}},
+		Method:           proto.SignInDevice,
+		Address:          "https://minion.example/device",
+		SignInCode:       "ABCD-EFGH",
+		Account:          "someone@minion.example",
+		ConfirmationCode: "123456",
+		ApproveURL:       "https://minion.example/registrations/1",
+		Refused:          "wrong_account",
+		Error:            "example error",
+	}
+	wire, err := json.Marshal(agent.NewLiveStatusReply("/state", agent.LiveStatus{Registration: &view}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reply agent.LiveStatusReply
+	if err := json.Unmarshal(wire, &reply); err != nil {
+		t.Fatal(err)
+	}
+	live, err := reply.LiveStatus()
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := agent.BuildStatus(t.Context(), agent.StatusInputs{
+		Version: "dev", Name: "desk", HubURL: "https://minion.example", Platform: runtime.GOOS,
+		Live: liveSource{live}, NewSessions: "on",
+	})
+	var out bytes.Buffer
+	if err := report.WriteJSON(&out); err != nil {
+		t.Fatal(err)
+	}
+	var raw map[string]any
+	if err := json.Unmarshal(out.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	checkStatusFields(t, raw, func(path string) bool { return strings.HasPrefix(path, "registration") })
+
+	var s Status // the tray's decoding
+	if err := json.Unmarshal(out.Bytes(), &s); err != nil {
+		t.Fatal(err)
+	}
+	if s.Registration == nil {
+		t.Fatal("the tray reads no registration")
+	}
+	text, _ := SignInText(Status{HubURL: s.HubURL, Registration: &Registration{
+		State: s.Registration.State, Method: s.Registration.Method, Address: s.Registration.Address,
+		SignInCode: s.Registration.SignInCode,
+	}})
+	if got := SignInAddress(text); got != "https://minion.example/device" || !strings.Contains(text, "ABCD-EFGH") {
+		t.Errorf("sign-in text %q: address %q", text, got)
+	}
+	if len(s.Registration.Providers) != 1 || s.Registration.Providers[0].ID != "p1" ||
+		s.Registration.ConfirmationCode != "123456" || s.Registration.ApproveURL == "" || s.Registration.Account == "" {
+		t.Errorf("the tray read %+v", *s.Registration)
+	}
 }

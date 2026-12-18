@@ -19,7 +19,9 @@ on:
       - cmd/minion-tray/**
       - internal/tray/**
       - internal/cli/worker_status.go
+      - internal/worker/agent/register.go
       - internal/worker/agent/status.go
+      - internal/worker/agent/status_local.go
       - scripts/check-headless.sh
       - scripts/release/build-tray-*.sh
       - scripts/release/lib.sh
