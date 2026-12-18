@@ -124,7 +124,7 @@ func TestRDPDesktopWorkerRoutingRefusals(t *testing.T) {
 		t.Fatal("a foreign administrator paused the desktop")
 	}
 
-	// An API key of the owner lists it but manages and uses nothing.
+	// An API key of the owner neither lists, manages nor uses it.
 	key := call(ops.OpAPIKeyCreate, map[string]any{"name": "reader", "never": true, "actions": []string{"read"},
 		"resources": []map[string]any{{"kind": "user", "user_id": rootID}}}, root)
 	var created ops.APIKeyCreateResult
@@ -132,6 +132,9 @@ func TestRDPDesktopWorkerRoutingRefusals(t *testing.T) {
 		t.Fatalf("apikey_create = %d %s", key.code, key.body)
 	}
 	bearer := asKey(created.Key)
+	if r := call(ops.OpWorkersList, map[string]any{}, bearer); r.code != 200 || strings.Contains(r.body, desk) {
+		t.Fatalf("an API key listed the desktop Worker: %d %s", r.code, r.body)
+	}
 	for _, c := range []struct {
 		op   string
 		args any

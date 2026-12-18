@@ -174,7 +174,7 @@ type WorkerInfo struct {
 	// that used it by this.
 	InvitationID string `json:"invitation_id,omitempty"`
 	// Desktop is set for a saved RDP desktop: a Hub-hosted desktop Worker,
-	// listed to its owner only. Such a Worker never connects (Online stays
+	// listed to its owner's own browser session only. Such a Worker never connects (Online stays
 	// false), hosts no sessions and answers no Worker operation; use
 	// rdp_list and the rdp_* operations. Additive field.
 	Desktop *WorkerDesktop `json:"desktop,omitempty"`

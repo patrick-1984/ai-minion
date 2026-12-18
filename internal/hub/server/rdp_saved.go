@@ -375,11 +375,12 @@ func (s *rdpBroker) grant(ctx context.Context, o rdpOwner, x ops.RDPManageArgs) 
 }
 
 // desktopWorkers lists the saved desktops of the calling user for
-// workers_list: only to the owner's own browser session or API key, never to
-// a Worker or an act-as session. Online stays false: a desktop Worker never
-// has a transport link; its readiness is Desktop.State.
+// workers_list: only to the owner's own browser session, never to an API key
+// (whose resources may be narrower), a Worker or an act-as session. Online
+// stays false: a desktop Worker never has a transport link; its readiness is
+// Desktop.State.
 func (s *rdpBroker) desktopWorkers(ctx context.Context, p authz.Principal) ([]ops.WorkerInfo, error) {
-	if p.UserID == "" || p.ActorID != "" || p.Kind != authz.KindBrowserSession && p.Kind != authz.KindAPIKey {
+	if p.UserID == "" || p.ActorID != "" || p.Kind != authz.KindBrowserSession {
 		return nil, nil
 	}
 	rows, err := s.db.RDPDesktops(ctx, p.UserID)
