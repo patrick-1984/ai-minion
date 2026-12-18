@@ -76,3 +76,37 @@ func TestUsageMonitorUnattendedFollowsClientInput(t *testing.T) {
 		t.Fatal("a refused line reached the pane")
 	}
 }
+
+// A control-mode client forwards keys without moving session_activity:
+// while one is attached, only a detached session qualifies.
+func TestUsageMonitorUnattendedRefusesControlClients(t *testing.T) {
+	saved := monitorUnattendedAfter
+	monitorUnattendedAfter = 2 * time.Second
+	t.Cleanup(func() { monitorUnattendedAfter = saved })
+	srv := tmuxtest.New(t)
+	h, err := New(srv.Socket())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !h.UsageMonitorInputSupported() {
+		t.Skip("guarded monitor input needs tmux 3.1 or later")
+	}
+	target := srv.NewSession("controlled", "cat")
+	sessions, err := h.ListUsageSessions(t.Context())
+	if err != nil || len(sessions) != 1 {
+		t.Fatalf("sessions: %v %v", sessions, err)
+	}
+	s := sessions[0]
+	pane, _ := s.ActivePane()
+	srv.AttachControlClient("controlled")
+	time.Sleep(3500 * time.Millisecond)
+	if h.UsageMonitorUnattended(t.Context(), pane.Ref, s.HostID) {
+		t.Fatal("a session with a control client counts as unattended")
+	}
+	if err := h.ResumeUsageMonitorShell(t.Context(), pane.Ref, s.HostID, s.Name, "control-line"); !errors.Is(err, term.ErrPaneChanged) {
+		t.Fatalf("a send with a control client attached = %v", err)
+	}
+	if strings.Contains(srv.Capture(target), "control-line") {
+		t.Fatal("a refused line reached the pane")
+	}
+}

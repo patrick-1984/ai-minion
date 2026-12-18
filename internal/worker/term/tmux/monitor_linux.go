@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -73,33 +74,48 @@ const detachedCondition = "#{==:#{session_attached},0}"
 // of #{<:} orders them. Without comparison support only a detached session
 // qualifies.
 func (h *Host) unattendedCondition(ctx context.Context, tgt string) string {
-	if !h.compareFormats(ctx, tgt) {
+	if !h.compareFormats(ctx, tgt) || h.controlClientAttached(ctx, tgt) {
 		return detachedCondition
 	}
 	threshold := strconv.FormatInt(time.Now().Add(-monitorUnattendedAfter).Unix(), 10)
 	return "#{||:" + detachedCondition + ",#{<:#{session_activity}," + threshold + "}}"
 }
 
+// controlClientAttached reports whether a control-mode client is attached to
+// the session of tgt (or the clients cannot be listed). A control client
+// forwards keys without moving session_activity, so while one is attached
+// only a detached session qualifies. A control client that attaches later
+// moves session_activity by attaching, which the time rule refuses.
+func (h *Host) controlClientAttached(ctx context.Context, tgt string) bool {
+	out, err := h.runKeepOutput(ctx, nil, "list-clients", "-t", tgt, "-F", "#{client_control_mode}")
+	if err != nil {
+		return true
+	}
+	for _, line := range strings.Fields(string(out)) {
+		if line != "0" {
+			return true
+		}
+	}
+	return false
+}
+
 // compareFormats reports, once per host, whether this tmux evaluates the
 // #{<:} and #{||:} format operators.
 func (h *Host) compareFormats(ctx context.Context, tgt string) bool {
-	switch h.compare.Load() {
-	case 1:
-		return true
-	case 2:
-		return false
+	if known, ok := compareSupport.Load(h); ok {
+		return known.(bool)
 	}
 	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, "#{<:1,2}#{<:2,1}#{||:0,1}")
 	if err != nil {
 		return false
 	}
-	if strings.TrimSpace(string(out)) == "101" {
-		h.compare.Store(1)
-		return true
-	}
-	h.compare.Store(2)
-	return false
+	supported := strings.TrimSpace(string(out)) == "101"
+	compareSupport.Store(h, supported)
+	return supported
 }
+
+// compareSupport caches compareFormats per host.
+var compareSupport sync.Map
 
 // UsageMonitorUnattended reports whether the session is unattended now (see
 // unattendedCondition). It performs no terminal input; the guarded send
