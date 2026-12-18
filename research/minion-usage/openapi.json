@@ -2355,6 +2355,9 @@
         "properties": {
           "enabled": {
             "type": "boolean"
+          },
+          "clear_unresolved": {
+            "type": "boolean"
           }
         },
         "required": [

@@ -16,7 +16,9 @@ const usageContextClearLease = 90 * time.Second
 // setMonitorKeepSmall changes only the context clearing preference of the
 // displayed selection. It keeps the revision, so a quota check, a harness
 // update or a held prompt of the same selection is not disturbed. Turning
-// it off ends any clear in flight: its late outcome cannot be recorded.
+// it off ends an attempt that was not yet sent. An attempt already sent to
+// the Worker cannot be recalled: it stays recorded until its outcome is
+// known, and the caller reports it as unresolved.
 func setMonitorKeepSmall(ctx context.Context, tx *sql.Tx, job MonitorJob, a ops.UsageMonitorSetArgs, now time.Time) error {
 	if a.Revision != job.Revision {
 		return ErrMonitorConflict
@@ -30,11 +32,33 @@ func setMonitorKeepSmall(ctx context.Context, tx *sql.Tx, job MonitorJob, a ops.
 	}
 	status, next := "off", int64(0)
 	if enabled {
-		status, next = "", now.Add(ops.UsageContextClearInterval).UnixMilli()
+		status, next = "", contextClearFirstDue(job.Harness, job.Provider, now)
 	}
-	return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET keep_small=?,clear_status=?,next_clear=?,
-		clear_attempt='',clear_until=0,clear_sent=0 WHERE session_id=? AND revision=?`,
-		enabled, status, next, job.SessionID, job.Revision))
+	return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET keep_small=?,next_clear=?,
+		clear_status=CASE WHEN clear_sent=1 AND clear_attempt<>'' THEN clear_status ELSE ? END,
+		clear_attempt=CASE WHEN clear_sent=1 THEN clear_attempt ELSE '' END,
+		clear_until=CASE WHEN clear_sent=1 THEN clear_until ELSE 0 END
+		WHERE session_id=? AND revision=?`,
+		enabled, next, status, job.SessionID, job.Revision))
+}
+
+// contextClearFirstDue is the first due time of a new or re-enabled
+// preference. A selection the Worker cannot clear has no due time.
+func contextClearFirstDue(harness, provider string, now time.Time) int64 {
+	if harness != "claude" || provider != "Anthropic" {
+		return 0
+	}
+	return now.Add(ops.UsageContextClearInterval).UnixMilli()
+}
+
+// contextClearDispatched reports whether a clear of the session was sent to
+// the Worker and has no outcome yet. Withdrawing the preference or the
+// selection cannot recall it.
+func contextClearDispatched(ctx context.Context, tx *sql.Tx, session string, now time.Time) (bool, error) {
+	var sent bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_monitors WHERE session_id=?
+		AND clear_attempt<>'' AND clear_sent=1 AND clear_until>?)`, session, now.UnixMilli()).Scan(&sent)
+	return sent, err
 }
 
 // contextClearSelection requires the same identity checks as maintenance:
@@ -98,7 +122,11 @@ func (s *Store) ClaimUsageContextClear(ctx context.Context, now time.Time) (job 
 	return job, err
 }
 
-const contextClearActive = `m.session_id=? AND m.worker_id=? AND m.owner_id=? AND m.revision=?
+// A clear is fenced by its own attempt and by the identity of the selection.
+// It does not use the revision: an edit of another preference rotates it
+// without changing what may be cleared. Resuming, retiring or restoring the
+// selection ends the attempt itself.
+const contextClearActive = `m.session_id=? AND m.worker_id=? AND m.owner_id=?
 	AND m.clear_attempt=? AND m.clear_attempt<>'' AND m.clear_until>? AND m.binding=? AND m.account_id=?
 	AND m.name=? AND m.harness=? AND m.provider=? AND m.auth_mode=? AND m.next_check>0 AND m.keep_small=1
 	AND m.handoff_previous_binding='' AND m.update_attempt=''
@@ -106,7 +134,7 @@ const contextClearActive = `m.session_id=? AND m.worker_id=? AND m.owner_id=? AN
 	AND ` + monitorOwnerEligible
 
 func contextClearIDs(j MonitorJob, now time.Time) []any {
-	return []any{j.SessionID, j.WorkerID, j.OwnerID, j.Revision, j.AttemptID, now.UnixMilli(), j.Binding, j.AccountID, j.Name, j.Harness, j.Provider, j.AuthMode}
+	return []any{j.SessionID, j.WorkerID, j.OwnerID, j.AttemptID, now.UnixMilli(), j.Binding, j.AccountID, j.Name, j.Harness, j.Provider, j.AuthMode}
 }
 
 // ContextClearCurrent reports whether the claimed attempt still belongs to
@@ -166,33 +194,46 @@ func validContextClearOutcome(status string) bool {
 	return ops.ValidUsageContextClearStatus(status)
 }
 
-// FinishUsageContextClear records the outcome of the current attempt only.
-// A late reply after withdrawal, a newer revision or a new attempt is ignored.
+// FinishUsageContextClear records the outcome of its own attempt. An attempt
+// that was never sent is recorded only while it is still current. A sent
+// attempt is recorded even after the preference was switched off, so the
+// owner sees what happened; it schedules nothing further in that case.
+// Retiring, resuming or restoring the selection ends the attempt, and its
+// late reply is ignored.
 func (s *Store) FinishUsageContextClear(ctx context.Context, j MonitorJob, status string, now time.Time) error {
 	if !validContextClearOutcome(status) {
 		status = "unavailable"
 	}
 	return s.Tx(ctx, func(tx *sql.Tx) error {
 		var sent bool
-		err := tx.QueryRowContext(ctx, `SELECT m.clear_sent FROM usage_monitors m WHERE `+contextClearActive, contextClearIDs(j, now)...).Scan(&sent)
+		err := tx.QueryRowContext(ctx, `SELECT clear_sent FROM usage_monitors WHERE session_id=? AND worker_id=? AND owner_id=?
+			AND clear_attempt=? AND clear_attempt<>''`, j.SessionID, j.WorkerID, j.OwnerID, j.AttemptID).Scan(&sent)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-		if !sent && (status == "cleared" || status == "uncertain") {
-			return ErrMonitorConflict
+		if !sent {
+			if status == "cleared" || status == "uncertain" {
+				return ErrMonitorConflict
+			}
+			var current bool
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_monitors m WHERE `+contextClearActive+`)`,
+				contextClearIDs(j, now)...).Scan(&current); err != nil || !current {
+				return err
+			}
 		}
 		next := int64(0)
 		if after := contextClearRetry(status); after > 0 {
 			next = now.Add(after).UnixMilli()
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET clear_status=?,last_clear_check=?,next_clear=?,
+		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET clear_status=?,last_clear_check=?,
+			next_clear=CASE WHEN keep_small=1 AND next_check>0 THEN ? ELSE 0 END,
 			last_clear=CASE WHEN ?='cleared' THEN ? ELSE last_clear END,
 			clear_attempt='',clear_until=0,clear_sent=0
-			WHERE session_id=? AND revision=? AND clear_attempt=?`,
-			status, now.UnixMilli(), next, status, now.UnixMilli(), j.SessionID, j.Revision, j.AttemptID)
+			WHERE session_id=? AND clear_attempt=?`,
+			status, now.UnixMilli(), next, status, now.UnixMilli(), j.SessionID, j.AttemptID)
 		return err
 	})
 }

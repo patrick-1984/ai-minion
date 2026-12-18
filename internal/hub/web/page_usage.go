@@ -925,7 +925,8 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 			applySavedMonitors(w, r, c)
 			return
 		}
-		if message := setUsageMonitor(r, c); message != "" {
+		message, clearUnresolved := setUsageMonitor(r, c)
+		if message != "" {
 			writeResultError(w, message)
 			return
 		}
@@ -949,6 +950,9 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 				if r.PostFormValue("monitor_auto_update") == "yes" {
 					message = "Update preference saved. The Worker will check whether it can update and restart this harness."
 				}
+			}
+			if clearUnresolved {
+				message += " A context clear was already sent to the Worker and cannot be recalled. Its outcome is recorded when the Worker answers."
 			}
 			w.Header().Set("HX-Trigger", "usage-monitor-changed")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")

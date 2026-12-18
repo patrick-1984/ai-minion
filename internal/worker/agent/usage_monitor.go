@@ -175,21 +175,32 @@ func (e *Executor) monitorLocalReady(ctx context.Context, current monitorSession
 // monitorIdle checks the local activity and editor evidence after the caller
 // has verified its own authority. It does not grant access to the console.
 func (e *Executor) monitorIdle(ctx context.Context, current monitorSession) string {
+	if reason := e.monitorIdleHost(current); reason != "" {
+		return reason
+	}
+	reader := e.state.(monitorStateReader)
+	now := time.Now()
+	s, found, err := reader.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), now)
+	if err != nil {
+		return "unavailable"
+	}
+	return monitorIdleEvidence(current, s, found, now)
+}
+
+func (e *Executor) monitorIdleHost(current monitorSession) string {
 	if current.session.Attached {
 		return "busy"
 	}
 	if host, ok := e.monitorHost(); !ok || !host.UsageMonitorInputSupported() {
 		return "terminal_upgrade"
 	}
-	reader, ok := e.state.(monitorStateReader)
-	if !ok || !monitorExporterEnabled(current.process) {
+	if _, ok := e.state.(monitorStateReader); !ok || !monitorExporterEnabled(current.process) {
 		return "no_exporter"
 	}
-	now := time.Now()
-	s, found, err := reader.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), now)
-	if err != nil {
-		return "unavailable"
-	}
+	return ""
+}
+
+func monitorIdleEvidence(current monitorSession, s store.HarnessState, found bool, now time.Time) string {
 	if !found || s.ProcessPID != current.process.pid {
 		return "needs_turn"
 	}

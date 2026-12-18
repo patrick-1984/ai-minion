@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
+	"net/http"
 	"slices"
 	"testing"
 	"time"
@@ -33,6 +35,8 @@ func TestUsageContextClearSchedulesAndRecordsOutcome(t *testing.T) {
 		{"no-audit", "failed", false, 30 * time.Minute},
 		{"no-reservation", "unavailable", true, 30 * time.Minute},
 		{"refused-before-send", "changed", true, 30 * time.Minute},
+		{"refused-after-send", "not_shared", true, time.Hour},
+		{"withdrawn-after-send", "uncertain", true, 0},
 		{"cleared", "cleared", true, ops.UsageContextClearInterval},
 		{"fresh", "fresh", true, time.Hour},
 		{"recent", "recent", true, ops.UsageContextClearIdle},
@@ -40,7 +44,9 @@ func TestUsageContextClearSchedulesAndRecordsOutcome(t *testing.T) {
 		{"not-shared", "not_shared", true, time.Hour},
 		{"lost-reply", "uncertain", true, 0},
 		{"malformed", "uncertain", true, 0},
-		{"withdrawn", "off", true, 0},
+		// A clear already sent when the owner switches clearing off cannot be
+		// recalled. Its outcome is recorded and nothing more is scheduled.
+		{"withdrawn", "cleared", true, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -119,6 +125,16 @@ func TestUsageContextClearSchedulesAndRecordsOutcome(t *testing.T) {
 					t.Fatalf("dispatch failed: %v", err)
 				}
 				switch test.name {
+				case "refused-after-send":
+					// A preview-only Worker refuses the request before its handler.
+					refusal := proto.NewError(proto.CodeForbidden, "the Worker is preview-only")
+					refusal.Details = json.RawMessage(`{"reason":"preview_only"}`)
+					return nil, refusal
+				case "withdrawn-after-send":
+					// A withdrawal while the request ran proves nothing.
+					refusal := proto.NewError(proto.CodeForbidden, "access withdrawn")
+					refusal.Details = json.RawMessage(`{"reason":"access_withdrawn"}`)
+					return nil, refusal
 				case "fresh", "recent", "busy":
 					answer.Status = test.status
 				case "not-shared":
@@ -194,5 +210,38 @@ func TestUsageContextClearSchedulesAndRecordsOutcome(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// TestUsageContextClearPreferenceWithoutLiveWorker switches clearing off and
+// on through the owner's HTTP session while the Worker is offline.
+func TestUsageContextClearPreferenceWithoutLiveWorker(t *testing.T) {
+	d, _ := startUsageHTTPHub(t)
+	ownerID := d.user("member")
+	owner, _ := d.login("member")
+	a := monitorHTTPData(t, d, ownerID)
+	call := func(arg any, want int) string {
+		t.Helper()
+		status, body, _ := d.hc.do(http.MethodPost, ops.RESTPrefix+ops.OpUsageMonitorSet, arg, owner)
+		if status != want {
+			t.Fatalf("HTTP %d, want %d: %s", status, want, body)
+		}
+		return body
+	}
+	call(a, http.StatusOK)
+	rows, err := d.st.UsageMonitors(t.Context(), ownerID, a.WorkerID)
+	if err != nil || len(rows) != 1 || !rows[0].KeepSmall {
+		t.Fatalf("selection: %+v %v", rows, err)
+	}
+	for _, on := range []bool{false, true} {
+		change := ops.UsageMonitorSetArgs{WorkerID: a.WorkerID, SessionID: a.SessionID, Revision: rows[0].Revision, Enabled: true, KeepSmall: &on}
+		var result ops.UsageMonitorSetResult
+		if json.Unmarshal([]byte(call(change, http.StatusOK)), &result) != nil || !result.Enabled || result.ClearUnresolved {
+			t.Fatalf("preference result: %+v", result)
+		}
+		saved, err := d.st.UsageMonitors(t.Context(), ownerID, a.WorkerID)
+		if err != nil || saved[0].KeepSmall != on {
+			t.Fatalf("offline preference change to %t not saved", on)
+		}
 	}
 }

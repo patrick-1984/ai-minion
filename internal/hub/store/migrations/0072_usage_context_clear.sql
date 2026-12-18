@@ -10,9 +10,13 @@ ALTER TABLE usage_monitors ADD COLUMN next_clear INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE usage_monitors ADD COLUMN clear_attempt TEXT NOT NULL DEFAULT '';
 ALTER TABLE usage_monitors ADD COLUMN clear_until INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE usage_monitors ADD COLUMN clear_sent INTEGER NOT NULL DEFAULT 0 CHECK(clear_sent IN (0,1));
--- The first clear of an existing active selection is due one interval
--- (12 hours) after its next scheduled quota check, never immediately.
-UPDATE usage_monitors SET next_clear=next_check+43200000 WHERE next_check>0;
+-- The first clear of an existing active Claude selection is due one
+-- interval (12 hours) after the later of the upgrade and its next scheduled
+-- quota check, never immediately, even when that check is overdue. A
+-- selection the Worker cannot clear (Codex) gets no due time.
+UPDATE usage_monitors
+SET next_clear=max(next_check,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER))+43200000
+WHERE next_check>0 AND harness='claude' AND provider='Anthropic';
 CREATE INDEX usage_context_clear_due ON usage_monitors(next_clear,session_id) WHERE keep_small=1;
 -- A stopped, restored or retired selection schedules no clear and a late
 -- outcome of an attempt in flight can no longer be recorded.

@@ -49,7 +49,9 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 			return ops.UsageMonitorSetResult{}, api.NewError(proto.CodeForbidden, "use your own signed-in Hub session to manage monitors")
 		}
 		savedChoice := a.SavedAction != ""
-		legacyResume := a.Enabled && a.AutoUpdate == nil && a.Revision != "" && !savedChoice
+		// A preference change needs no live Worker: switching clearing
+		// off must work while the Worker is offline.
+		legacyResume := a.Enabled && a.AutoUpdate == nil && a.KeepSmall == nil && a.Revision != "" && !savedChoice
 		if a.PrivatePrompt || legacyResume || savedChoice {
 			on, ok := s.online(a.WorkerID)
 			monitorReady := ok && !on.Pending && on.OwnerID == owner && on.WorkerID == a.WorkerID &&
@@ -91,12 +93,13 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 			return alog.RecordTx(ctx, tx, audit.Event{Actor: owner, Action: action, Target: a.WorkerID, Outcome: "success"})
 		}
 		var err error
+		var unresolved bool
 		now := time.Now()
 		if savedChoice {
 			resume := a.SavedAction == "resume" || a.SavedAction == "resume_and_update"
 			err = st.SetSavedUsageMonitor(ctx, owner, a, resume, now, record)
 		} else {
-			err = st.SetUsageMonitor(ctx, owner, a, now, record)
+			unresolved, err = st.SetUsageMonitorReport(ctx, owner, a, now, record)
 		}
 		switch {
 		case errors.Is(err, store.ErrNotFound):
@@ -119,7 +122,7 @@ func registerUsageMonitors(env *Env, st *store.Store, r *api.Registry, svc *work
 			default:
 			}
 		}
-		return ops.UsageMonitorSetResult{Enabled: a.Enabled && err == nil}, err
+		return ops.UsageMonitorSetResult{Enabled: a.Enabled && err == nil, ClearUnresolved: unresolved && err == nil}, err
 	}, api.WithResource(usageUserResource))
 	return s, err
 }

@@ -15,4 +15,5 @@
 
 - [x] 3.1 Show the preference with one passive line, the outcome, the last clear and the next check in Details. Verify with `TestUsageMonitorKeepContextSmall` and `TestUsageMonitorContextExplainsWhyNot`.
 - [x] 3.2 Run the Hub scheduler against a real Linux Worker with `TestLinuxUsageContextClearScheduler`.
-- [x] 3.3 Document the behavior in the usage guide, refresh the registration inventory and regenerate the schemas.
+- [x] 3.3 Fix the review findings: session name in the tmux command, one lifecycle snapshot revalidated after the receipt, exact-account proof, unresolved withdrawal, offline preference changes and checkbox restore, overdue upgrade, revision-independent attempt, typed pre-execution refusals, clear-specific confirmation and no due time for Codex.
+- [x] 3.4 Document the behavior in the usage guide, refresh the registration inventory and regenerate the schemas.

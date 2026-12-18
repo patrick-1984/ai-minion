@@ -6,6 +6,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/api"
 	"github.com/patrick-1984/ai-minion/internal/hub/audit"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -64,6 +65,28 @@ func (s *usageMonitorScheduler) clearContext(ctx context.Context, j store.Monito
 	if err := s.db.FinishUsageContextClear(save, j, status, time.Now()); err != nil {
 		s.log.Warn("usage: could not record a context clear result", "worker_id", j.WorkerID)
 	}
+}
+
+// contextClearRefusedBeforeInput classifies an error frame of the Worker
+// that proves the clear handler typed nothing: the Worker refused the
+// request before running it (preview-only, unshared, origin or access
+// refusal, unknown operation or arguments), or the handler refused before
+// any input. A withdrawal of access while the request ran, a lost stream
+// or a timeout proves nothing and stays uncertain.
+func contextClearRefusedBeforeInput(err error) (string, bool) {
+	e := api.ErrorOf(err)
+	if reason, _ := e.Details["reason"].(string); reason == proto.CodeAccessWithdrawn.String() {
+		return "", false
+	}
+	switch e.Code {
+	case proto.CodeForbidden, proto.CodeNotShared, proto.CodePreviewOnly, proto.CodePaused:
+		return "not_shared", true
+	case proto.CodeUnsupportedOp:
+		return "worker_update", true
+	case proto.CodeInvalidArgument:
+		return "unavailable", true
+	}
+	return "", false
 }
 
 // runContextClearAttempt returns a closed status. Only a Worker that
@@ -138,7 +161,12 @@ func (s *usageMonitorScheduler) runContextClearAttempt(parent context.Context, j
 				status = "changed"
 			}
 		}
-	case err != nil || !valid || r.Validate() != nil:
+	case err != nil:
+		status = "uncertain"
+		if refused, ok := contextClearRefusedBeforeInput(err); ok {
+			status = refused
+		}
+	case !valid || r.Validate() != nil:
 		status = "uncertain"
 	}
 	event.Outcome = status
