@@ -7,3 +7,4 @@
 - [x] 1.5 Test the Windows capability, attribution and announced usage features on the ConPTY and psmux hosts.
 - [x] 1.6 Select every new test in the Windows workflow.
 - [x] 1.7 Restrict the exception to operator-attributed rows, refuse an ambiguous host session and never move a queued event (review findings 1 to 3).
+- [x] 1.8 Never move an event on any report without process access, read selection and evidence in one snapshot, publish only marked carried windows; record the hook-evidence gap.

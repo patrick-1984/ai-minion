@@ -1,6 +1,7 @@
 package store
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -138,5 +139,140 @@ func TestNativeUsageFallbackNeverMovesAQueuedEvent(t *testing.T) {
 	t.Logf("outcome: session account %q, event account %q", report.Sessions[0].AccountID, report.Events[0].AccountID)
 	if got := report.Events[0].AccountID; got != a && got != "" {
 		t.Fatalf("the event moved to another account: %q", got)
+	}
+}
+
+// Second review: a task finished under subscription A, then the same run's
+// latest observation shows API access. Without process access the event keeps
+// only a matching account; it never moves to the API account either.
+func TestNativeUsageFallbackNeverMovesAnEventToTheAPIAccount(t *testing.T) {
+	s, en := fallbackStore(t)
+	now := time.Now()
+	a := ops.UsageID("operator-subscription-profile", "synthetic-hub", "Anthropic", "first")
+	apiID := ops.UsageID("session-access", "Anthropic", "api_key")
+	run := ops.UsageID("native", "conversation")
+	first := now.Add(-3 * time.Minute).UnixMilli()
+	fallbackSave(t, s, en, fallbackSubscription(run, a, first, 10), now, true)
+	hook := fallbackSubscription(run, a, first+1, 10)
+	hook.Sessions[0].Source = "claude-hook"
+	hook.Accounts = nil
+	hook.Events = []ops.UsageEvent{{ID: ops.UsageID("event", "finished-under-a"), NativeID: run, AccountID: a,
+		Kind: "task_finished", Source: "claude-hook", ObservedAt: first + 1}}
+	fallbackSave(t, s, en, hook, now, true)
+	at := now.Add(-time.Minute).UnixMilli()
+	api := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: at,
+		Sessions: []ops.UsageSession{{ID: run, NativeID: run, Name: "tty", Harness: "claude", Provider: "Anthropic",
+			AccountID: apiID, AuthMode: "api", Source: "claude-statusline", ObservedAt: at}},
+		Accounts: []ops.UsageAccount{{ID: apiID, Provider: "Anthropic", Label: "API key", AuthMode: "api",
+			Source: "session-access", ObservedAt: at}}}
+	fallbackSave(t, s, en, api, now, false)
+	report := fallbackLive(now)
+	fallbackRead(t, s, &report)
+	if len(report.Events) != 1 {
+		t.Fatalf("events %+v", report.Events)
+	}
+	t.Logf("outcome: session account %q, event account %q", report.Sessions[0].AccountID, report.Events[0].AccountID)
+	if report.Sessions[0].AccountID != apiID {
+		t.Fatalf("the API observation lost its account: %+v", report.Sessions[0])
+	}
+	if got := report.Events[0].AccountID; got != a && got != "" {
+		t.Fatalf("the event moved to another account: %q", got)
+	}
+}
+
+// Second review: an operator record for account A carries forward windows
+// that an auto-discovered (possibly stale) row stamped with A's id reported.
+// Without process access such inherited quota is never published as A's.
+func TestNativeUsageFallbackDoesNotPublishInheritedUnmarkedQuota(t *testing.T) {
+	s, en := fallbackStore(t)
+	now := time.Now()
+	a := ops.UsageID("subscription", "profile-a")
+	stale := fallbackSubscription(ops.UsageID("native", "auto-run"), a, now.Add(-3*time.Minute).UnixMilli(), 73)
+	stale.Accounts[0].Source = "claude-statusline"
+	fallbackSave(t, s, en, stale, now, false)
+	at := now.Add(-time.Minute).UnixMilli()
+	record := fallbackSubscription(ops.UsageID("native", "operator-run"), a, at, 0)
+	record.Accounts[0].Windows = nil
+	fallbackSave(t, s, en, record, now, true)
+	report := fallbackLive(now)
+	fallbackRead(t, s, &report)
+	for _, acct := range report.Accounts {
+		for _, w := range acct.Windows {
+			if acct.ID == a && w.UsedPercent != nil && *w.UsedPercent == 73 {
+				t.Fatalf("A published the inherited 73%% reading: %+v", report.Accounts)
+			}
+		}
+	}
+	t.Logf("outcome: session account %q, accounts %d", report.Sessions[0].AccountID, len(report.Accounts))
+	// The operator's own earlier readings are still carried.
+	fallbackSave(t, s, en, fallbackSubscription(ops.UsageID("native", "operator-run"), a, now.Add(-50*time.Second).UnixMilli(), 20), now, true)
+	later := fallbackSubscription(ops.UsageID("native", "operator-run"), a, now.Add(-40*time.Second).UnixMilli(), 0)
+	later.Accounts[0].Windows = nil
+	fallbackSave(t, s, en, later, now, true)
+	report = fallbackLive(now)
+	fallbackRead(t, s, &report)
+	if len(report.Accounts) != 1 || len(report.Accounts[0].Windows) != 1 || *report.Accounts[0].Windows[0].UsedPercent != 20 {
+		t.Fatalf("the operator's own reading was not carried alone: %+v", report.Accounts)
+	}
+}
+
+// Second review: the selected observation and the evidence against it come
+// from one snapshot. Observations committed while the report is assembled
+// (another pane's API access and a newer reading of another account) are
+// either all seen or all unseen, never mixed.
+func TestNativeUsageFallbackReadsOneSnapshot(t *testing.T) {
+	s, en := fallbackStore(t)
+	now := time.Now()
+	first := ops.UsageID("operator-subscription-profile", "synthetic-hub", "Anthropic", "first")
+	second := ops.UsageID("operator-subscription-profile", "synthetic-hub", "Anthropic", "second")
+	pane := ops.UsageID("native", "subscription-pane")
+	fallbackSave(t, s, en, fallbackSubscription(pane, first, now.Add(-2*time.Minute).UnixMilli(), 10), now, true)
+	var once sync.Once
+	nativeUsageReadHook = func() {
+		once.Do(func() {
+			apiRun := ops.UsageID("native", "api-pane")
+			apiID := ops.UsageID("session-access", "Anthropic", "api_key")
+			at := now.Add(-3 * time.Minute).UnixMilli()
+			fallbackSave(t, s, en, ops.UsageReport{Version: ops.UsageVersion, ObservedAt: at,
+				Sessions: []ops.UsageSession{{ID: apiRun, NativeID: apiRun, Name: "tty", Harness: "claude", Provider: "Anthropic",
+					AccountID: apiID, AuthMode: "api", Source: "claude-statusline", ObservedAt: at}},
+				Accounts: []ops.UsageAccount{{ID: apiID, Provider: "Anthropic", Label: "API key", AuthMode: "api",
+					Source: "session-access", ObservedAt: at}}}, now, false)
+			fallbackSave(t, s, en, fallbackSubscription(pane, second, now.Add(-time.Minute).UnixMilli(), 20), now, true)
+		})
+	}
+	t.Cleanup(func() { nativeUsageReadHook = nil })
+	report := fallbackLive(now)
+	fallbackRead(t, s, &report)
+	got := report.Sessions[0].AccountID
+	t.Logf("outcome: session account %q", got)
+	if got != first && got != "" {
+		t.Fatalf("the report mixed two snapshots: %q", got)
+	}
+}
+
+// Second review, documented limit (openspec/context/gaps.md): a pane whose
+// API access was recorded only by a completion hook leaves no observation
+// of the host session, so it cannot contradict another pane's operator
+// subscription. This test pins the current outcome.
+func TestNativeUsageFallbackHookOnlyAPIEvidenceIsAKnownLimit(t *testing.T) {
+	s, en := fallbackStore(t)
+	now := time.Now()
+	sub := ops.UsageID("operator-subscription-profile", "synthetic-hub", "Anthropic", "work")
+	apiID := ops.UsageID("session-access", "Anthropic", "api_key")
+	fallbackSave(t, s, en, fallbackSubscription(ops.UsageID("native", "subscription-pane"), sub, now.Add(-time.Minute).UnixMilli(), 40), now, true)
+	apiRun := ops.UsageID("native", "api-pane")
+	at := now.Add(-2 * time.Minute).UnixMilli()
+	hook := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: at,
+		Sessions: []ops.UsageSession{{ID: apiRun, NativeID: apiRun, Name: "tty", Harness: "claude", Provider: "Anthropic",
+			AccountID: apiID, AuthMode: "api", Source: "claude-hook", ObservedAt: at}},
+		Events: []ops.UsageEvent{{ID: ops.UsageID("event", "api-pane-finished"), NativeID: apiRun, AccountID: apiID,
+			Kind: "task_finished", Source: "claude-hook", ObservedAt: at}}}
+	fallbackSave(t, s, en, hook, now, false)
+	report := fallbackLive(now)
+	fallbackRead(t, s, &report)
+	t.Logf("outcome: session account %q, accounts %d", report.Sessions[0].AccountID, len(report.Accounts))
+	if report.Sessions[0].AccountID != sub {
+		t.Fatalf("the documented limit changed; update openspec/context/gaps.md: %+v", report.Sessions[0])
 	}
 }
