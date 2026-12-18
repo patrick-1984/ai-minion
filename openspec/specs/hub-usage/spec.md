@@ -294,17 +294,17 @@ The Hub SHALL present comparable Usage rows and distinguish subscription monitor
 
 #### Scenario: Assign accounts to a bucket in their own workflow
 
-- **WHEN** a user enters Move to bucket on Accounts or Sessions
-- **THEN** the user can explicitly choose the destination and rows, see a matching selection count, and apply or cancel without changing nominations
+- **WHEN** the owner ticks one or more rows on Subscriptions, Accounts or Sessions, whose checkboxes are always shown in the owner's own view
+- **THEN** the move bar appears at once with a matching selection count. The owner chooses the destination and applies, or cancels with Cancel or Escape, without a mode button and without changing nominations. A tap anywhere in the checkbox cell toggles that row and never opens Details. With no row ticked the bar is hidden. Each Subscriptions row carries one checkbox for its provider account, however many allowances it shows
 
 [Source](../../../internal/hub/web/static/usage.js) · [TestUsageInteractionScript](../../../internal/hub/web/page_usage_table_test.go)
 
-<!-- transition {"id":"hub-usage.bucket-mode","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"owner","event":"move-usage-rows","outcome":"counted-batch","expect":{"selectionHiddenByDefault":true,"requiresDestination":true,"countMatches":true,"cancelClearsSelection":true},"source":["code:internal/hub/web/static/usage.js","web:GET /usage","web:POST /usage/{action}","op:usage_bucket_set"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageInteractionScript","via":["test","browser"],"logs":[],"paths":["internal/hub/web/page_usage.go","internal/hub/web/templates/usage.html"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+<!-- transition {"id":"hub-usage.bucket-mode","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"owner","event":"move-usage-rows","outcome":"counted-batch","expect":{"checkboxesAlwaysVisible":true,"modeButton":false,"barHiddenWithoutTicks":true,"requiresDestination":true,"countMatches":true,"cancelClearsSelection":true},"source":["code:internal/hub/web/static/usage.js","web:GET /usage","web:POST /usage/{action}","op:usage_bucket_set"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageInteractionScript","via":["test","browser"],"logs":[],"paths":["internal/hub/web/page_usage.go","internal/hub/web/templates/usage.html","internal/hub/web/static/usage.css"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
 
 #### Scenario: Translate the explicit unassigned bucket choice
 
-- **WHEN** an owner submits selected account rows to Unassigned in the named batch workflow
-- **THEN** the browser form creates only a bucket assignment operation and retains the Accounts view
+- **WHEN** an owner submits ticked account rows to Unassigned from the move bar of Accounts or Subscriptions
+- **THEN** the browser form creates only a bucket assignment operation and retains the view it came from
 
 [Source](../../../internal/hub/web/page_usage.go) · [TestUsageBucketNamedRowMoveDoesNotNominate](../../../internal/hub/web/page_usage_table_test.go)
 
@@ -312,8 +312,8 @@ The Hub SHALL present comparable Usage rows and distinguish subscription monitor
 
 #### Scenario: Keep a selection or detail editor through automatic refresh
 
-- **WHEN** a timed read begins while the named bucket workflow is active or a detail editor opens before the response returns
-- **THEN** the page defers replacement and applies deferred data when it can keep the current controls and draft safe
+- **WHEN** a timed read begins while at least one row is ticked for a bucket move or a detail editor opens before the response returns
+- **THEN** the page defers replacement and keeps the ticks. It applies deferred data once no row is ticked and no editor is open
 
 [Source](../../../internal/hub/web/static/usage.js) · [TestUsageInteractionScript](../../../internal/hub/web/page_usage_table_test.go)
 
@@ -1028,12 +1028,12 @@ An authorized account response SHALL expose the resolved reset forecast separate
 
 ### Requirement: Open Usage details from the row
 
-A primary click or tap on the noninteractive part of a Usage row with a detail opener SHALL invoke that row's existing panel. The explicit button and table semantics SHALL remain available for keyboard users. Row activation MUST NOT submit a form, change selections or bypass access.
+A primary click or tap on the noninteractive part of a Usage row with a detail opener SHALL invoke that row's existing panel. The explicit button and table semantics SHALL remain available for keyboard users. Row activation MUST NOT submit a form, change selections or bypass access. Ticked rows SHALL still open their Details.
 
 #### Scenario: Open the current row after sorting or refresh
 
-- **WHEN** a member activates ordinary text or whitespace in a Usage row with a detail button, including a replacement row
-- **THEN** the associated panel opens once via that row's own button. It retains its keyboard path and its existing close action
+- **WHEN** a member activates ordinary text or whitespace in a Usage row with a detail button, including a replacement row or while rows are ticked for a bucket move
+- **THEN** the associated panel opens once via that row's own button and every tick stays. It retains its keyboard path and its existing close action
 
 [Source](../../../internal/hub/web/static/usage.js) · [TestUsageInteractionScript](../../../internal/hub/web/page_usage_table_test.go)
 
@@ -1041,7 +1041,7 @@ A primary click or tap on the noninteractive part of a Usage row with a detail o
 
 #### Scenario: Preserve independent actions
 
-- **WHEN** the member selects text, uses a modified click, works in bulk mode, activates a link, editor, help control or checkbox, or interacts inside an open panel
+- **WHEN** the member selects text, uses a modified click, activates a link, editor, help control, checkbox or checkbox cell, or interacts inside an open panel
 - **THEN** only the original interaction applies and no row shortcut is invoked. Rows without a detail action stay inert
 
 [Source](../../../internal/hub/web/static/usage.js) · [TestUsageInteractionScript](../../../internal/hub/web/page_usage_table_test.go)

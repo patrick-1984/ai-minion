@@ -60,7 +60,7 @@ const document = {
   getElementById(id) { return names.get(id) || null; },
 };
 const el = (name) => names.get('usage-' + name);
-const tray = ['page', 'batch-open', 'batch', 'batch-submit', 'batch-cancel', 'selected', 'selected-count', 'candidate-filter',
+const tray = ['page', 'batch', 'batch-submit', 'batch-cancel', 'selected', 'selected-count', 'candidate-filter',
   'candidate-search', 'search-count', 'candidates-no-match', 'refresh-progress'];
 for (const name of tray) names.set('usage-' + name, node());
 names.set('usage-page', page);
@@ -84,19 +84,17 @@ function refresh(kind, trigger = 'timer', target = null) {
   return event;
 }
 
-assert.equal(el('batch-open').hidden, false, 'named action is the entry point');
-assert.equal(el('batch').hidden, true);
-assert.ok(cells.every((cell) => cell.hidden), 'selection controls are outside the ordinary review flow');
-click('batch-open');
-assert.equal(el('batch').hidden, false);
-assert.ok(cells.every((cell) => !cell.hidden));
-assert.equal(document.activeElement, destination, 'keyboard focus enters the named workflow');
-assert.equal(el('batch-submit').disabled, true, 'explicit destination and rows are required');
+// Ticking a row is the whole entry: no mode button, the checkboxes are
+// always there and the move bar appears with the first tick.
+assert.equal(el('batch').hidden, true, 'no move bar while no row is ticked');
+assert.ok(cells.every((cell) => !cell.hidden), 'row checkboxes are always visible');
+assert.equal(refresh('beforeRequest').prevented, false, 'an untouched list keeps refreshing');
 rows[0].checked = true;
 page.fire('change', {target: node({matches: () => true})});
+assert.equal(el('batch').hidden, false, 'the first tick shows the move bar');
 assert.equal(el('selected-count').textContent, '1 selected');
 assert.equal(all.indeterminate, true);
-assert.equal(el('batch-submit').disabled, true);
+assert.equal(el('batch-submit').disabled, true, 'a destination is still required');
 destination.value = 'named-bucket';
 page.fire('change', {target: destination});
 assert.equal(el('batch-submit').disabled, false);
@@ -106,12 +104,39 @@ page.fire('change', {target: all});
 assert.equal(el('batch-submit').textContent, 'Move 3 rows');
 assert.equal(el('selected-count').textContent, '3 selected');
 assert.equal(refresh('beforeRequest').prevented, true, 'background request cannot discard the move in progress');
+assert.equal(refresh('beforeSwap').detail.shouldSwap, false, 'a late response cannot wipe the ticks');
 document.activeElement = null;
 click('batch-cancel');
 assert.ok(rows.every((row) => !row.checked));
 assert.equal(destination.value, '');
-assert.equal(document.activeElement, el('batch-open'));
+assert.equal(el('batch').hidden, true, 'cancel hides the move bar');
+assert.equal(document.activeElement, all, 'focus returns to the selection column');
 assert.equal(fired.at(-1), 'usage-refreshed', 'deferred data refresh resumes after cancel');
+
+// Escape clears the ticks unless it closes an open panel first.
+rows[1].checked = true;
+page.fire('change', {target: node({matches: () => true})});
+assert.equal(el('batch').hidden, false);
+let escaped = false;
+busyPanel = true;
+page.fire('keydown', {key: 'Escape', preventDefault() { escaped = true; }});
+assert.equal(rows[1].checked, true, 'Escape closes the open Details first and keeps the ticks');
+busyPanel = false;
+page.fire('keydown', {key: 'Escape', preventDefault() { escaped = true; }});
+assert.equal(escaped, true);
+assert.equal(rows[1].checked, false, 'Escape clears the ticks');
+assert.equal(el('batch').hidden, true);
+
+// Unticking the last row hides the bar and lets a deferred refresh through.
+rows[2].checked = true;
+page.fire('change', {target: node({matches: () => true})});
+const beforeUntick = fired.length;
+assert.equal(refresh('beforeRequest').prevented, true, 'one ticked row defers the timed read');
+rows[2].checked = false;
+page.fire('change', {target: node({matches: () => true})});
+assert.equal(el('batch').hidden, true);
+assert.equal(fired.length, beforeUntick + 1);
+assert.equal(fired.at(-1), 'usage-refreshed', 'the deferred read runs once nothing is ticked');
 
 el('candidate-search').value = 'CLAUDE lab';
 page.fire('input', {target: el('candidate-search')});
@@ -279,17 +304,36 @@ const replacement = usageRow('second');
 document.body.fire('htmx:afterSwap', {detail: {target: {id: 'usage-subscription-data'}}});
 activate(replacement, '', {pointerType: 'touch'});
 assert.deepEqual(opened, ['first', 'second']);
-for (const part of ['button', 'a', 'input', 'label', 'select', 'summary', '[popover]', 'form', '[data-usage-choice]', '[contenteditable]', '[data-control]']) {
+for (const part of ['button', 'a', 'input', 'label', 'select', 'summary', '[popover]', 'form', '[contenteditable]', '[data-control]']) {
   activate(replacement, part);
 }
+// The whole selection cell toggles its checkbox and never opens Details.
+const box = node({click() { this.checked = !this.checked; page.fire('change', {target: this}); }, matches: () => true});
+rows.push(box);
+const choiceCell = node({querySelector: (q) => q.includes('checkbox') ? box : null});
+const inChoice = (onInput) => node({closest: (q) => {
+  if (q === '[data-usage-choice]') return choiceCell;
+  if (q.includes('tbody') && q.includes('tr')) return {querySelector: () => replacement.button};
+  return onInput && q.includes('input') ? box : null;
+}});
+page.fire('click', {target: inChoice(false), button: 0, detail: 1});
+assert.equal(box.checked, true, 'a tap beside the checkbox ticks it');
+assert.equal(el('batch').hidden, false);
+page.fire('click', {target: inChoice(true), button: 0, detail: 1});
+assert.equal(box.checked, true, 'a click on the checkbox itself is left to the browser');
+// A ticked row still opens its Details, and the ticks stay.
+activate(replacement);
+assert.deepEqual(opened, ['first', 'second', 'second'], 'row text opens Details while rows are ticked');
+assert.equal(box.checked, true, 'opening Details keeps the ticks');
+click('batch-cancel');
+assert.equal(box.checked, false);
+rows.pop();
+opened.pop();
 for (const extra of [{button: 1}, {button: 2}, {metaKey: true}, {ctrlKey: true}, {altKey: true},
                      {shiftKey: true}, {defaultPrevented: true}, {detail: 2}]) activate(replacement, '', extra);
 selecting = true;
 activate(replacement);
 selecting = false;
-click('batch-open');
-activate(replacement);
-click('batch-cancel');
 assert.deepEqual(opened, ['first', 'second'], 'controls, selection and modified clicks stay independent');
 
 // A manual quota follow-up can replace an open read-only account panel.

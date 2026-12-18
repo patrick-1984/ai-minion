@@ -12,7 +12,7 @@ A Worker owner can see their own registered Workers. Administrators can see usag
 
 ## Read your budget at a glance
 
-Click or tap a Usage row to open its details. The original button also works with the keyboard. Press Escape to return to the button. You can still select text, use a link, edit a name, choose accounts for a bucket or manage a session without opening the row.
+Click or tap a Usage row to open its details. The original button also works with the keyboard. Press Escape to return to the button. You can still select text, use a link, edit a name, tick rows for a bucket or manage a session without opening the row.
 
 The summary counts each subscription once by its most pressing measured allowance. **At limit** takes precedence over **too fast**, **on target** and **below pace**. An account with no usable rate shows up separately. Running-session input and output tokens are cumulative totals of the latest reported counters. A fraction such as **4/6** means four of six sessions reported that counter. Missing counters stay unknown. A token count cannot be converted into a subscription percentage.
 
@@ -119,7 +119,7 @@ Session lists order names naturally: `wb-2` comes before `wb-10`.
 
 **Sessions** shows disclosed metadata, including start/end observations, folder, harness, model and available counters. **Hourly snapshots** shows cumulative totals for each session. **Activity** shows the recorded event type and session. Diagnostic events carry lifecycle types and timestamps. Prompts, task descriptions, commands, tool payloads and console output are outside the Usage report.
 
-**Token buckets** group sessions or provider accounts. Open **Accounts** or **Sessions**, choose **Move to bucket**, select the rows and destination, then check the count on the Move button. **Cancel** or Escape clears the selection. **Move in bulk** includes other pages. A session or account can belong to one bucket of its kind. Moving a row never starts monitoring. Moving it to a shared bucket changes that bucket's published totals.
+**Token buckets** group sessions or provider accounts. In **Subscriptions**, **Accounts** or **Sessions**, tick the rows you want: the move bar appears with the first tick. Choose the destination and check the count on the Move button. A tap anywhere in the checkbox cell ticks the row; a click on the rest of a row still opens its Details and keeps the ticks. **Cancel** or Escape clears the selection. While rows are ticked, the list waits with its automatic update. **Move in bulk** in Accounts and Sessions includes other pages. A session or account can belong to one bucket of its kind. Moving a row never starts monitoring. Moving it to a shared bucket changes that bucket's published totals.
 
 For longer-term trend charts, see [Subscription usage metrics](observability.md#subscription-usage-metrics). An administrator can copy the account and per-allowance keys from **Details → OpenTelemetry series** while metrics export is active.
 

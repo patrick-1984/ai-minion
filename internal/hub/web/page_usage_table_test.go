@@ -11,6 +11,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/quota"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -52,16 +53,50 @@ func TestUsageTablesSeparateNativeAccountsAndBucketActions(t *testing.T) {
 		mustNotHave(t, body, `class="usage-cards"`, `class="usage-identity">hub-owner@example.test`, "former-presentation@example.test")
 		switch view {
 		case "sessions":
-			mustHave(t, body, "Claude Code", "Account unknown", "Hub owner hub-owner@example.test", `data-usage-choice hidden`, `Move to bucket`, `id="usage-selected-count"`)
-			mustNotHave(t, body, "Start monitoring", `/usage/monitor"`)
+			mustHave(t, body, "Claude Code", "Account unknown", "Hub owner hub-owner@example.test", `<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="`+sid+`" form="usage-selected"`, `Move to bucket`, `id="usage-selected-count"`)
+			mustNotHave(t, body, "Start monitoring", `/usage/monitor"`, `data-usage-choice hidden`, `usage-batch-open`)
 		case "accounts":
-			mustHave(t, body, "Display name Work alias", `data-usage-choice hidden`, `Destination bucket`, `Move to bucket`)
-			mustNotHave(t, body, `class="usage-identity">Work alias`)
+			mustHave(t, body, "Display name Work alias", `<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="`+accountID+`" form="usage-selected"`, `Destination bucket`, `Move to bucket`, "Move in bulk")
+			mustNotHave(t, body, `class="usage-identity">Work alias`, `data-usage-choice hidden`, `usage-batch-open`)
 		case "monitors":
 			mustHave(t, body, `id="usage-saved-monitors"`, `data-control="start-monitor">Manage`, "Claude Code", "Account unknown")
 			mustNotHave(t, body, "Move to bucket", `type="checkbox"`)
 		}
 	}
+}
+
+// Subscriptions lists one row per provider account, so a row can be ticked
+// and moved with the same provider-bucket form as Accounts. The checkbox is
+// always there in the member's own view; the delegated view has none.
+func TestUsageSubscriptionsRowsMoveToProviderBucket(t *testing.T) {
+	f := usagePageFixtures()
+	connect(t, f)
+	body := mainOf(t, onbGet(t, onbUser(t), "/usage?view=overview").Body.String())
+	ids := []string{ops.UsageID("account", "example"), ops.UsageID("account", "empty")}
+	if n := strings.Count(body, `name="member"`); n != len(ids) {
+		t.Fatalf("Subscriptions shows %d row checkboxes, want one per account (%d)", n, len(ids))
+	}
+	for _, id := range ids {
+		mustHave(t, body, `<tr data-key="subscription-`+id+`" tabindex="-1">
+  <td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="`+id+`" form="usage-selected"`)
+	}
+	mustHave(t, body, `aria-label="Select OpenAI Account unknown"`, `id="usage-select-all" data-usage-select-all`,
+		`<form id="usage-selected"`, `<input type="hidden" name="kind" value="provider">`, `<input type="hidden" name="view" value="overview">`,
+		`<option value="b">Personal accounts</option>`, `id="usage-batch" hidden`)
+	mustNotHave(t, body, `<option value="a">Release validation</option>`, "Move in bulk", `data-usage-choice hidden`, `usage-batch-open`)
+
+	res := onbPost(t, onbUser(t), "/usage/bucket", url.Values{"for_user": {onbUserID}, "view": {"overview"}, "kind": {"provider"},
+		"action": {"assign"}, "selection": {"selected"}, "bucket": {"b"}, "member": ids})
+	if got := res.Header().Get("HX-Redirect"); got != "/usage" {
+		t.Fatalf("moving subscription rows left Subscriptions: %q %s", got, res.Body)
+	}
+	calls := f.called(ops.OpUsageBucketSet)
+	if len(calls) != 1 || calls[0].Args["kind"] != "provider" || calls[0].Args["bucket_id"] != "b" || len(calls[0].Args["members"].([]any)) != 2 {
+		t.Fatalf("subscription move = %+v", calls)
+	}
+
+	delegated := mainOf(t, onbGet(t, onbServer(t, onbSessions{role: authz.RoleAdmin, target: "alice"}), "/usage?view=overview").Body.String())
+	mustNotHave(t, delegated, `name="member"`, "usage-selected", "data-usage-select-all")
 }
 
 func TestUsageMonitorMaintenancePreference(t *testing.T) {

@@ -9,6 +9,8 @@
   const readonly = '[data-usage-refresh-readonly]';
   const refreshPosts = new Set();
   const quotaReads = new Set();
+  // At least one row is ticked for a bucket move. Ticking is the whole
+  // workflow: the move bar appears and automatic refresh waits.
   let moving = false;
   let deferred = false;
   let manualPending = false;
@@ -25,7 +27,10 @@
 
   function selectionCount() {
     const form = el('selected');
-    if (!form) return;
+    if (!form) {
+      moving = false;
+      return;
+    }
     const rows = members();
     const count = rows.filter((row) => row.checked).length;
     const all = page.querySelector('[data-usage-select-all]');
@@ -33,24 +38,22 @@
       all.checked = count > 0 && count === rows.length;
       all.indeterminate = count > 0 && count < rows.length;
     }
+    const was = moving;
+    moving = count > 0;
+    el('batch').hidden = !moving;
     text(el('selected-count'), count + ' selected');
     const submit = el('batch-submit');
     text(submit, count ? 'Move ' + count + (count === 1 ? ' row' : ' rows') : 'Move selected rows');
-    submit.disabled = !moving || count === 0 || !form.elements.bucket.value;
+    submit.disabled = count === 0 || !form.elements.bucket.value;
+    if (was && !moving) resume();
   }
 
-  function bucketMode(value, focus = false) {
-    const opener = el('batch-open');
-    if (!opener) return;
-    moving = value;
-    opener.hidden = value;
-    opener.setAttribute('aria-expanded', String(value));
-    el('batch').hidden = !value;
-    for (const cell of page.querySelectorAll('[data-usage-choice]')) cell.hidden = !value;
-    if (!value) el('selected').reset();
+  function clearSelection(focus = false) {
+    const form = el('selected');
+    if (!form) return;
+    form.reset();
     selectionCount();
-    if (focus) (value ? el('selected').elements.bucket : opener).focus({preventScroll: true});
-    if (!value) resume();
+    if (focus) page.querySelector('[data-usage-select-all]')?.focus({preventScroll: true});
   }
 
   function filterCandidates() {
@@ -73,7 +76,7 @@
   function canRefresh(manual = false) {
     const editableOnly = manual ? `:not(${readonly})` : '';
     return !moving && !page.querySelector(`[data-usage-protect][open]${editableOnly}, form.htmx-request, .usage-details:popover-open${editableOnly}`) &&
-      !document.activeElement?.closest(':is(#usage-data, #usage-subscription-data) :is(input, select, textarea)');
+      !document.activeElement?.closest(':is(#usage-data, #usage-subscription-data) :is(input:not([data-control="select-bucket"], [data-usage-select-all]), select, textarea)');
   }
 
   function resume() {
@@ -174,12 +177,21 @@
     const start = pointerStart;
     pointerStart = null;
     const target = event.target;
-    if (target.closest('#usage-batch-open')) return bucketMode(true, true);
-    if (target.closest('#usage-batch-cancel')) return bucketMode(false, true);
+    if (target.closest('#usage-batch-cancel')) return clearSelection(true);
+    // The whole selection cell toggles its checkbox: a comfortable target on
+    // touch screens that never opens Details.
+    const choice = target.closest('[data-usage-choice]');
+    if (choice) {
+      if (!event.defaultPrevented && !target.closest('input, label')) {
+        choice.querySelector('input[type="checkbox"]')?.click();
+      }
+      return;
+    }
 
     // Keep the table semantics and the native popover button. Resolve it on
     // each click so a sort or HTMX replacement cannot leave stale targets.
-    if (moving || event.defaultPrevented || event.button !== 0 || event.detail > 1 ||
+    // Ticked rows still open their Details; the ticks stay.
+    if (event.defaultPrevented || event.button !== 0 || event.detail > 1 ||
         event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     if (start && event.detail && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 6) return;
     const row = target.closest('.usage-table > tbody > tr');
@@ -198,7 +210,7 @@
   page.addEventListener('keydown', (event) => {
     if (moving && event.key === 'Escape' && !page.querySelector('.usage-details:popover-open')) {
       event.preventDefault();
-      bucketMode(false, true);
+      clearSelection(true);
     }
   });
   page.addEventListener('focusout', () => setTimeout(resume, 0));
@@ -255,7 +267,7 @@
       else if (restore?.details !== id) panel?.showPopover?.();
     }
     openReadOnly = [];
-    if (el('batch-open')) bucketMode(false);
+    selectionCount();
     filterCandidates();
     setTimeout(restoreFocus, 0);
   });
@@ -291,6 +303,7 @@
     setTimeout(resume, 0);
   });
 
-  if (el('batch-open')) bucketMode(false);
+  // A reload can restore ticks from the browser's form state.
+  selectionCount();
   filterCandidates();
 })();
