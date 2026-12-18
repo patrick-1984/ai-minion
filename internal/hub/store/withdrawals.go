@@ -54,6 +54,12 @@ const (
 	// WithdrawalInvitationCodeUsed is a use of an invitation code, with the
 	// count of its uses after it (Uses).
 	WithdrawalInvitationCodeUsed = "invitation_code_used"
+	// WithdrawalRDPDesktopRemoved is a deleted saved RDP desktop (a
+	// Hub-hosted desktop Worker): a restored older copy never lists it
+	// again, and its desktop grants go with it.
+	WithdrawalRDPDesktopRemoved = "rdp_desktop_removed"
+	// WithdrawalRDPDesktopGrantRevoked is a revoked desktop grant.
+	WithdrawalRDPDesktopGrantRevoked = "rdp_desktop_grant_revoked"
 )
 
 // Withdrawal is one line of the withdrawal list.
@@ -366,13 +372,15 @@ func (a WithdrawalsApplied) Total() int {
 // a kind whose table the schema of the database does not have is skipped, as
 // is a line of an unknown kind.
 var withdrawalTables = map[string]string{
-	WithdrawalWorkerRemoved:         "worker_tombstones",
-	WithdrawalAPIKeyRevoked:         "api_keys",
-	WithdrawalGrantRevoked:          "session_grant",
-	WithdrawalInvitationKeyRevoked:  "invitation_keys",
-	WithdrawalInvitationKeyUsed:     "invitation_keys",
-	WithdrawalInvitationCodeRevoked: "invitation_codes",
-	WithdrawalInvitationCodeUsed:    "invitation_codes",
+	WithdrawalWorkerRemoved:          "worker_tombstones",
+	WithdrawalAPIKeyRevoked:          "api_keys",
+	WithdrawalGrantRevoked:           "session_grant",
+	WithdrawalInvitationKeyRevoked:   "invitation_keys",
+	WithdrawalInvitationKeyUsed:      "invitation_keys",
+	WithdrawalInvitationCodeRevoked:  "invitation_codes",
+	WithdrawalInvitationCodeUsed:     "invitation_codes",
+	WithdrawalRDPDesktopRemoved:      "rdp_desktops",
+	WithdrawalRDPDesktopGrantRevoked: "rdp_desktop_grants",
 }
 
 // ApplyWithdrawals applies the withdrawal list of the data directory to the
@@ -568,6 +576,11 @@ func (s *Store) applyWithdrawal(ctx context.Context, tx *sql.Tx, w Withdrawal) (
 		return rowsChanged(tx.ExecContext(ctx,
 			`UPDATE invitation_codes SET uses = ?1, code_sealed = CASE WHEN ?1 >= max_uses THEN NULL ELSE code_sealed END
 			  WHERE id = ?2 AND uses < ?1`, w.Uses, w.ID))
+	case WithdrawalRDPDesktopRemoved:
+		// Its desktop grants cascade with it.
+		return rowsChanged(tx.ExecContext(ctx, `DELETE FROM rdp_desktops WHERE id = ?`, w.ID))
+	case WithdrawalRDPDesktopGrantRevoked:
+		return rowsChanged(tx.ExecContext(ctx, `DELETE FROM rdp_desktop_grants WHERE id = ?`, w.ID))
 	}
 	return false, nil
 }
