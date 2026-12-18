@@ -24,7 +24,8 @@ func (s *rdpBroker) trackDrag(d *rdpLease, g rdpGrant, in ops.RDPInputArgs) {
 	switch in.Kind {
 	case "down":
 		d.drag = &rdpDrag{grant: g, release: ops.RDPInputArgs{
-			WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, DesktopID: d.id,
+			// The release goes to the child by its own desktop ID.
+			WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}, DesktopID: d.procID,
 			Layout: in.Layout, Button: in.Button, Kind: "up",
 		}}
 	case "up":
@@ -67,7 +68,9 @@ func (s *rdpBroker) refreshDrag(d *rdpLease) bool {
 	}
 	ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
 	defer cancel()
-	if d.process.Info().Layout != drag.release.Layout || !s.active(ctx, d.owner) {
+	// The lease's own authority rule: the creating browser for an unsaved
+	// desktop, the definition and owner authority for a saved one.
+	if d.process.Info().Layout != drag.release.Layout || !s.current(ctx, d) {
 		drag.timer.Stop()
 		d.drag = nil
 		s.retire(d)

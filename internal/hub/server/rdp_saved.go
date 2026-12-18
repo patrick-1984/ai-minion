@@ -166,121 +166,157 @@ func (s *rdpBroker) recordTx(ctx context.Context, o rdpOwner, action, target, gr
 // browser (desktop_id), which then belongs to the saved desktop.
 func (s *rdpBroker) save(ctx context.Context, o rdpOwner, x ops.RDPManageArgs) (ops.RDPManageResult, error) {
 	var empty ops.RDPManageResult
-	record := func(tx store.Execer, d store.RDPDesktop) error {
-		return s.recordTx(ctx, o, "rdp.save", d.ID, "", "")(tx)
-	}
-	var def store.RDPDesktop
-	var live *rdpLease
 	if x.DesktopID != "" {
-		// A retried live save after a lost response finds its desktop by
-		// the save key: the old desktop ID ended with the promotion.
-		if prior, err := s.db.RDPDesktopBySaveKey(ctx, o.user, x.SaveKey); err == nil {
-			v, err := s.savedView(ctx, prior)
-			if err != nil {
-				return empty, rdpFailure(err)
-			}
-			return ops.RDPManageResult{State: "saved", Saved: &v}, nil
-		}
-		d, _, err := s.resolve(ctx, rdpActor{owner: o}, x.DesktopID)
-		if err != nil {
-			return empty, err
-		}
-		if d.saved != nil {
-			return empty, proto.NewError(proto.CodeConflict, "This desktop is already saved as a Worker.")
-		}
-		if d.login.username == "" {
-			return empty, rdpSavedMissing()
-		}
-		live = d
-		def = store.RDPDesktop{Address: d.address, Username: d.login.username, Domain: d.login.domain, Width: d.login.width, Height: d.login.height}
-	} else {
-		addr, err := rdpEndpoint(x.Address)
-		if err != nil {
-			return empty, err
-		}
-		domain, user, err := rdpLogin(x)
-		if err != nil {
-			return empty, err
-		}
-		def = store.RDPDesktop{Address: addr, Username: user, Domain: domain, Width: x.Width, Height: x.Height}
-		if def.Width == 0 {
-			def.Width, def.Height = 1440, 900
-		}
+		return s.saveLive(ctx, o, x)
 	}
-	row, _, err := s.db.SaveRDPDesktop(ctx, o.user, o.session, x.SaveKey, def, record)
+	addr, err := rdpEndpoint(x.Address)
+	if err != nil {
+		return empty, err
+	}
+	domain, user, err := rdpLogin(x)
+	if err != nil {
+		return empty, err
+	}
+	def := store.RDPDesktop{Address: addr, Username: user, Domain: domain, Width: x.Width, Height: x.Height}
+	if def.Width == 0 {
+		def.Width, def.Height = 1440, 900
+	}
+	row, _, err := s.db.SaveRDPDesktop(ctx, o.user, o.session, x.SaveKey, def, s.saveRecord(ctx, o))
 	if err != nil {
 		return empty, rdpSavedFailure(err)
-	}
-	result := ops.RDPManageResult{State: "saved"}
-	if live != nil {
-		if n := s.promote(live, row); n != nil {
-			view := n.describe(rdpGrant{actor: rdpActor{owner: o}, control: true, clipRead: true, clipWrite: true, lease: n.id})
-			result.Desktop = &view
-		}
 	}
 	v, err := s.savedView(ctx, row)
 	if err != nil {
 		return empty, rdpFailure(err)
 	}
-	result.Saved = &v
-	return result, nil
+	return ops.RDPManageResult{State: "saved", Saved: &v}, nil
 }
 
-// promote gives a live unsaved desktop to its new saved desktop Worker. The
-// old lease closes under its effect lane and clipboard barrier, so an
-// admitted effect finishes first and later ones are refused; its ad-hoc
-// shares and receipts end with it. The new lease has a fresh public ID, a
-// fresh lane and empty receipts on the same desktop child.
-func (s *rdpBroker) promote(d *rdpLease, row store.RDPDesktop) *rdpLease {
-	n, retire := s.swap(d, row)
+func (s *rdpBroker) saveRecord(ctx context.Context, o rdpOwner) func(store.Execer, store.RDPDesktop) error {
+	return func(tx store.Execer, d store.RDPDesktop) error {
+		return s.recordTx(ctx, o, "rdp.save", d.ID, "", "")(tx)
+	}
+}
+
+// saveLive saves a live desktop of this browser. The definition commits only
+// together with the transfer of the live lease (see transfer): a save that
+// cannot take the desktop over commits nothing and can be retried with the
+// same key. A retry after a lost answer finds the committed desktop Worker by
+// its key and answers as the first request did.
+func (s *rdpBroker) saveLive(ctx context.Context, o rdpOwner, x ops.RDPManageArgs) (ops.RDPManageResult, error) {
+	var empty ops.RDPManageResult
+	if prior, err := s.db.RDPDesktopBySaveKey(ctx, o.user, x.SaveKey); err == nil {
+		v, err := s.savedView(ctx, prior)
+		if err != nil {
+			return empty, rdpFailure(err)
+		}
+		result := ops.RDPManageResult{State: "saved", Saved: &v}
+		if n := s.savedLease(prior.ID); n != nil {
+			view := n.describe(rdpGrant{actor: rdpActor{owner: o}, control: true, clipRead: true, clipWrite: true, lease: n.id})
+			result.Desktop = &view
+		}
+		return result, nil
+	}
+	d, _, err := s.resolve(ctx, rdpActor{owner: o}, x.DesktopID)
+	if err != nil {
+		return empty, err
+	}
+	if d.saved != nil {
+		return empty, proto.NewError(proto.CodeConflict, "This desktop is already saved as a Worker.")
+	}
+	if d.login.username == "" {
+		return empty, rdpSavedMissing()
+	}
+	def := store.RDPDesktop{Address: d.address, Username: d.login.username, Domain: d.login.domain, Width: d.login.width, Height: d.login.height}
+	n, row, err := s.transfer(ctx, o, d, x.SaveKey, def)
+	if err != nil {
+		return empty, err
+	}
+	go func() {
+		select {
+		case <-n.process.Done():
+			s.retire(n)
+		case <-s.ctx.Done():
+		}
+	}()
+	view := n.describe(rdpGrant{actor: rdpActor{owner: o}, control: true, clipRead: true, clipWrite: true, lease: n.id})
+	v, err := s.savedView(ctx, row)
+	if err != nil {
+		return empty, rdpFailure(err)
+	}
+	return ops.RDPManageResult{State: "saved", Saved: &v, Desktop: &view}, nil
+}
+
+// transfer gives a live unsaved desktop to a new saved desktop Worker. It
+// takes the old lease's clipboard barrier and effect lane first (an admitted
+// effect finishes, later ones wait), releases a held drag, and then, under
+// the lifecycle fence, checks the lease, its certificate pin and the owner's
+// session, commits the definition and installs the new lease in one step.
+// The old lease closes; its ad-hoc shares and receipts end with it. The new
+// lease has a fresh public ID, a fresh lane and empty receipts on the same
+// desktop child, which keeps its private ID. When any step fails nothing is
+// committed and the old lease stays (or, after an uncertain drag release, is
+// retired).
+func (s *rdpBroker) transfer(ctx context.Context, o rdpOwner, d *rdpLease, key string, def store.RDPDesktop) (*rdpLease, store.RDPDesktop, error) {
+	n, row, retire, err := s.swap(ctx, o, d, key, def)
 	if retire {
 		s.retire(d)
 	}
-	if n != nil {
-		go func() {
-			select {
-			case <-n.process.Done():
-				s.retire(n)
-			case <-s.ctx.Done():
-			}
-		}()
-	}
-	return n
+	return n, row, err
 }
 
-func (s *rdpBroker) swap(d *rdpLease, row store.RDPDesktop) (*rdpLease, bool) {
+func (s *rdpBroker) swap(ctx context.Context, o rdpOwner, d *rdpLease, key string, def store.RDPDesktop) (*rdpLease, store.RDPDesktop, bool, error) {
+	var none store.RDPDesktop
+	busy := rdpError("busy")
 	d.offers.Lock()
 	defer d.offers.Unlock()
-	wait := time.NewTimer(3 * time.Second)
+	wait := time.NewTimer(s.promoteWait)
 	defer wait.Stop()
 	select {
 	case d.lane <- struct{}{}:
 	case <-wait.C:
-		return nil, false
+		return nil, none, false, busy
 	case <-d.process.Done():
-		return nil, false
+		return nil, none, false, rdpError("disconnected")
+	case <-ctx.Done():
+		return nil, none, false, rdpError("timeout")
 	}
 	defer func() { <-d.lane }()
 	if drag := d.drag; drag != nil {
 		drag.timer.Stop()
 		d.drag = nil
-		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
-		delivered := d.process.Input(ctx, drag.release).Outcome == ops.OutcomeDelivered
+		dctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+		delivered := d.process.Input(dctx, drag.release).Outcome == ops.OutcomeDelivered
 		cancel()
 		if !delivered {
-			return nil, true
+			return nil, none, true, rdpError("disconnected")
 		}
+	}
+	s.life.Lock()
+	defer s.life.Unlock()
+	pin, err := s.db.RDPPin(ctx, o.user, d.address)
+	if err != nil || pin.Revision != d.pinRevision || !s.active(ctx, o) {
+		return nil, none, false, rdpError("certificate_changed")
+	}
+	s.mu.Lock()
+	live := s.desktops[d.id] == d && s.ctx.Err() == nil
+	s.mu.Unlock()
+	d.mu.Lock()
+	live = live && !d.closed
+	d.mu.Unlock()
+	if !live {
+		return nil, none, false, rdpError("disconnected")
+	}
+	row, _, err := s.db.SaveRDPDesktop(ctx, o.user, o.session, key, def, s.saveRecord(ctx, o))
+	if err != nil {
+		return nil, none, false, rdpSavedFailure(err)
+	}
+	if s.hookPromote != nil {
+		s.hookPromote()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.desktops[d.id] != d || s.ctx.Err() != nil {
-		return nil, false
-	}
 	d.mu.Lock()
-	if d.closed {
-		d.mu.Unlock()
-		return nil, false
-	}
 	d.closed = true
 	clear(d.shares)
 	d.mu.Unlock()
@@ -290,17 +326,29 @@ func (s *rdpBroker) swap(d *rdpLease, row store.RDPDesktop) (*rdpLease, bool) {
 	delete(s.desktops, d.id)
 	s.desktops[n.id] = n
 	delete(s.status, row.ID)
-	return n, false
+	return n, row, false, nil
 }
 
-// lifecycle pauses or deletes a saved desktop. The change commits first
-// (owner session, owner and revision checked in its transaction), then the
-// opening attempt is canceled and the live lease retired.
+// lifecycle pauses or deletes a saved desktop. Under the lifecycle fence the
+// change commits (owner session, owner and revision checked in its
+// transaction), the opening attempt is canceled and the live leases are
+// collected; a publication or promotion either finished before (and is
+// collected) or meets the committed change. The leases retire after the
+// fence.
 func (s *rdpBroker) lifecycle(ctx context.Context, o rdpOwner, x ops.RDPManageArgs) (ops.RDPManageResult, error) {
 	remove := x.Action == "delete"
+	s.life.Lock()
 	row, err := s.db.ChangeRDPDesktop(ctx, o.user, o.session, x.DesktopWorkerID, remove, func(tx store.Execer, d store.RDPDesktop) error {
 		return s.recordTx(ctx, o, "rdp."+x.Action, d.ID, "", "")(tx)
 	})
+	var leases []*rdpLease
+	if err == nil {
+		leases = s.withdraw(row.ID, remove)
+	}
+	s.life.Unlock()
+	for _, d := range leases {
+		s.retire(d)
+	}
 	if err != nil {
 		if errors.Is(err, store.ErrRDPAccess) {
 			if s.active(ctx, o) {
@@ -309,7 +357,6 @@ func (s *rdpBroker) lifecycle(ctx context.Context, o rdpOwner, x ops.RDPManageAr
 		}
 		return ops.RDPManageResult{}, rdpSavedFailure(err)
 	}
-	s.withdraw(row.ID, remove)
 	if remove {
 		return ops.RDPManageResult{State: "deleted"}, nil
 	}
@@ -320,24 +367,27 @@ func (s *rdpBroker) lifecycle(ctx context.Context, o rdpOwner, x ops.RDPManageAr
 	return ops.RDPManageResult{State: "paused", Saved: &v}, nil
 }
 
-// withdraw cancels the opening attempt and retires the lease of a saved
-// desktop whose definition changed or was deleted.
-func (s *rdpBroker) withdraw(id string, removed bool) {
+// withdraw cancels the opening attempt of a saved desktop whose definition
+// changed or was deleted and returns its leases to retire. The caller holds
+// the lifecycle fence.
+func (s *rdpBroker) withdraw(id string, removed bool) []*rdpLease {
 	s.mu.Lock()
-	if cancel := s.slots[id]; cancel != nil {
-		cancel()
+	defer s.mu.Unlock()
+	if slot := s.slots[id]; slot != nil {
+		slot.cancel()
 	}
 	if removed {
 		delete(s.status, id)
 	} else {
 		s.status[id] = ops.RDPDesktopOffline
 	}
-	s.mu.Unlock()
-	for _, d := range s.entries() {
+	var out []*rdpLease
+	for _, d := range s.desktops {
 		if d.saved != nil && d.saved.id == id {
-			s.retire(d)
+			out = append(out, d)
 		}
 	}
+	return out
 }
 
 // grant changes the durable access of one Worker to a saved desktop. After

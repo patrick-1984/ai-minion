@@ -44,13 +44,19 @@ func errDesktopWorker() *Error {
 }
 
 // desktopRefusal answers an operation whose arguments name a saved desktop
-// of the calling user with unsupported_op. A desktop of another user is left
+// of the calling user's own browser session with unsupported_op. Any other
+// caller, and a desktop of another user, is left
 // to the ordinary lookup, which answers as for an unknown Worker, so the
 // existence of someone else's desktop does not leak. The desktop operations
 // themselves and workers_list are not affected.
 func (r *Registry) desktopRefusal(ctx context.Context, op ops.Op, args any, requestWorker string, p authz.Principal) error {
 	g, _ := r.desktops()
-	if g == nil || op.Name == ops.OpRDPManage || ops.RDPClientOp(op.Name) || op.Name == ops.OpWorkersList || p.UserID == "" {
+	// Only the principal that can discover the desktop (its owner's own
+	// browser session, where workers_list shows it) learns that the ID names
+	// one. An API key, whose resources may be narrower, an act-as session and
+	// a Worker meet the same answer as for an unknown Worker.
+	if g == nil || op.Name == ops.OpRDPManage || ops.RDPClientOp(op.Name) || op.Name == ops.OpWorkersList || p.UserID == "" ||
+		p.Kind != authz.KindBrowserSession || p.ActorID != "" {
 		return nil
 	}
 	ids := workerIDsOf(args)
