@@ -20,6 +20,18 @@ type nativeUsageAccount struct {
 	ops.UsageAccount
 	ClaudeScope string `json:"local_claude_scope,omitempty"`
 	Carried     bool   `json:"local_carried,omitempty"`
+	// Explicit marks a subscription the operator selected (a manual record
+	// or an exporter bound to an account or profile), not one an exporter
+	// discovered from the profile's login. Rows without it are ambiguous.
+	Explicit bool `json:"local_explicit,omitempty"`
+}
+
+// NativeUsageSave qualifies a native observation the Worker stores.
+type NativeUsageSave struct {
+	// ClaudeScope is the verified local profile and process of the reading.
+	ClaudeScope string
+	// Explicit is true when the operator selected the subscription account.
+	Explicit bool
 }
 
 // SaveNativeUsage is called locally by an explicitly configured exporter.
@@ -32,6 +44,13 @@ func (s *Store) SaveNativeUsage(ctx context.Context, enrollment Enrollment, r op
 // reading from the same verified local profile and process. It leaves access
 // mode and account attribution to the current session snapshot.
 func (s *Store) SaveNativeUsageWithClaudeScope(ctx context.Context, enrollment Enrollment, r ops.UsageReport, now time.Time, claudeScope string) error {
+	return s.SaveNativeUsageWith(ctx, enrollment, r, now, NativeUsageSave{ClaudeScope: claudeScope})
+}
+
+// SaveNativeUsageWith is [Store.SaveNativeUsageWithClaudeScope] that also
+// records whether the operator selected the subscription account.
+func (s *Store) SaveNativeUsageWith(ctx context.Context, enrollment Enrollment, r ops.UsageReport, now time.Time, save NativeUsageSave) error {
+	claudeScope := save.ClaudeScope
 	if err := r.Check(now); err != nil {
 		return err
 	}
@@ -115,7 +134,8 @@ func (s *Store) SaveNativeUsageWithClaudeScope(ctx context.Context, enrollment E
 				return err
 			}
 		}
-		measured := nativeUsageAccount{UsageAccount: *a, ClaudeScope: measuredScope}
+		measured := nativeUsageAccount{UsageAccount: *a, ClaudeScope: measuredScope,
+			Explicit: save.Explicit && a.AuthMode == "subscription"}
 		b, err := json.Marshal(measured)
 		if err != nil {
 			return err
@@ -193,9 +213,10 @@ type NativeUsageRead struct {
 	// NoProcessAccess is true on a platform whose Worker can never read the
 	// access (environment and settings) of a session's process, so a
 	// session there has no independently verified account by construction.
-	// An explicitly attributed subscription observation then keeps its
-	// account while the session's access is unknown; observed API access
-	// and a different verified account still win.
+	// An operator-selected subscription observation then keeps its account
+	// while the session's access is unknown and no other run of the same
+	// host session contradicts it; observed API access and a different
+	// verified account still win, and a queued event never moves to it.
 	NoProcessAccess bool
 }
 
@@ -213,6 +234,12 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 	if err != nil {
 		return err
 	}
+	var others map[string][]ops.UsageSession
+	if read.NoProcessAccess {
+		if others, err = s.nativeRuns(ctx, string(filter)); err != nil {
+			return err
+		}
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT body,account FROM (
 	SELECT body,account,row_number() OVER(PARTITION BY session_name ORDER BY observed_at DESC,native_id) rn
 	FROM usage_native WHERE session_name IN (SELECT value FROM json_each(?))) WHERE rn=1`, string(filter))
@@ -222,6 +249,7 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 	known := map[string]string{}
 	runs := map[string]int{}              // native run shown for each requested session
 	sessionAccount := map[string]string{} // the account each native session finally has
+	fallback := map[string]bool{}         // native sessions attributed without process access
 	accountRows := map[string]ops.UsageAccount{}
 	for _, a := range report.Accounts {
 		accountRows[a.ID+"|"+a.SourceSessionID] = a
@@ -273,9 +301,11 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 		// verified account cannot take a subscription from an exporter.
 		// Where it can never be read, unknown access is no evidence against
 		// the observation's own explicit attribution.
-		unverified := (base.Harness == "claude" || base.Harness == "codex") && base.AccountID == "" &&
-			(!read.NoProcessAccess || base.AuthMode != "unknown")
+		excused := read.NoProcessAccess && base.AuthMode == "unknown" && n.AuthMode == "subscription" &&
+			explicitAccount(account, n.AccountID) && !contradicted(others[n.Name], n, base, report.ObservedAt)
+		unverified := (base.Harness == "claude" || base.Harness == "codex") && base.AccountID == "" && !excused
 		conflict := (base.AuthMode == "api" || unverified) && n.AuthMode == "subscription"
+		fallback[n.NativeID] = excused && !conflict
 		if conflict {
 			n.AuthMode, n.AccountID, n.Provider, n.CustomEndpoint = base.AuthMode, base.AccountID, base.Provider, base.CustomEndpoint
 		}
@@ -384,12 +414,65 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 		e.SessionID = known[e.NativeID]
 		// An event never names an account other than its session's own: a
 		// session corrected to API access must not feed a subscription bucket.
+		// Without process access the event keeps only the account it was
+		// recorded with, and only when that is still the session's; it never
+		// moves to another one.
 		if acct, ok := sessionAccount[e.NativeID]; ok && e.AccountID != acct {
-			e.AccountID = acct
+			if fallback[e.NativeID] {
+				e.AccountID = ""
+			} else {
+				e.AccountID = acct
+			}
 		}
 		report.Events = append(report.Events, e)
 	}
 	return events.Err()
+}
+
+// explicitAccount reports whether the stored account of an observation is the
+// operator-selected subscription the observation names.
+func explicitAccount(raw sql.NullString, id string) bool {
+	var stored nativeUsageAccount
+	return raw.Valid && id != "" && json.Unmarshal([]byte(raw.String), &stored) == nil &&
+		stored.Explicit && stored.ID == id && stored.AuthMode == "subscription"
+}
+
+// contradicted reports whether another native run of the same live host
+// session (several panes, or an earlier run) observed API access or another
+// subscription: the session's own access is then ambiguous.
+func contradicted(runs []ops.UsageSession, n, base ops.UsageSession, now int64) bool {
+	for _, o := range runs {
+		if o.NativeID == n.NativeID || base.StartedAt == nil || o.ObservedAt < *base.StartedAt || o.ObservedAt > now {
+			continue
+		}
+		if o.AuthMode == "api" || o.AuthMode == "subscription" && o.AccountID != n.AccountID {
+			return true
+		}
+	}
+	return false
+}
+
+// nativeRuns returns the latest observation of every native run of the named
+// host sessions.
+func (s *Store) nativeRuns(ctx context.Context, filter string) (map[string][]ops.UsageSession, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT body FROM usage_native WHERE session_name IN (SELECT value FROM json_each(?))`, filter)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string][]ops.UsageSession{}
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		var n ops.UsageSession
+		if err := json.Unmarshal([]byte(body), &n); err != nil {
+			return nil, err
+		}
+		out[n.Name] = append(out[n.Name], n)
+	}
+	return out, rows.Err()
 }
 
 // markStoppedRuns ends the Claude run of a session whose SessionEnd hook was

@@ -3058,6 +3058,7 @@ internal/worker/store/usage_maintenance_test.go	test	worker-session-operations
 internal/worker/store/usage_migration_verification_test.go	test	worker-usage
 internal/worker/store/usage_native.go	runtime	worker-usage
 internal/worker/store/usage_native_access_test.go	test	worker-usage
+internal/worker/store/usage_native_fallback_test.go	test	worker-usage
 internal/worker/store/usage_native_limits_test.go	test	worker-usage
 internal/worker/store/usage_native_test.go	test	worker-usage
 internal/worker/store/usage_test.go	test	worker-usage

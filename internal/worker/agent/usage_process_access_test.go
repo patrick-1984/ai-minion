@@ -44,7 +44,8 @@ func attributedUsageSession(t *testing.T) (ops.UsageSession, []ops.UsageAccount,
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := e.st.SaveNativeUsage(ctx, en, r, now); err != nil {
+	// --account is the operator's selection, as worker_usage_record saves it.
+	if err := e.st.SaveNativeUsageWith(ctx, en, r, now, store.NativeUsageSave{Explicit: true}); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := e.call(ops.OpWorkerUsage, allActions, ops.WorkerUsageArgs{WorkerID: selfWorker})

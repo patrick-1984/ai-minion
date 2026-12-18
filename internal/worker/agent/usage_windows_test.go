@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
@@ -100,6 +101,48 @@ func TestWindowsWorkerAnnouncesNoLinuxUsageFeatures(t *testing.T) {
 			var report ops.UsageReport
 			if err := json.Unmarshal(raw, &report); err != nil || report.Version != ops.UsageVersion || !strings.Contains(string(raw), `"sessions"`) {
 				t.Fatalf("worker_usage report = %s, %v", raw, err)
+			}
+		})
+	}
+}
+
+// The signed hello the connector sends, not only the executor's list: on
+// both Windows session hosts it carries none of the Linux-only usage
+// features and still announces worker_usage.
+func TestWindowsHelloAnnouncesNoLinuxUsageFeatures(t *testing.T) {
+	for _, name := range []string{"conpty", "psmux"} {
+		t.Run(name, func(t *testing.T) {
+			var host term.SessionHost = conpty.New()
+			if name == "psmux" {
+				h, err := tmux.NewPsmux("psmux.exe", tmux.WithExec(fakePsmuxExec))
+				if err != nil {
+					t.Fatal(err)
+				}
+				host = h
+			}
+			hub, err := identity.GenerateKey()
+			if err != nil {
+				t.Fatal(err)
+			}
+			c, err := startConnectorRuntimeOn(t, host, map[string]string{"MINION_SERVER": "https://hub.example:8443"}, enrolledState(t, hub, false))
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.dialer.script(func(p ConnectParams) (*Attempt, error) {
+				return &Attempt{Pin: p.Pin, OpPub: p.Pin.Pub, TranscriptHash: randomHash(), Version: proto.Current,
+					Reply: Reply{Type: proto.TypeWelcome, Welcome: okWelcome()}, Session: newFakeSession()}, nil
+			})
+			conn, _ := Lookup[*Connector](c.rt)
+			eventually(t, func() bool { return conn.Status().State == ConnConnected })
+			hello := c.dialer.call(0)
+			for _, f := range []string{proto.FeatureUsageMonitorV1, proto.FeatureUsagePrivateMonitorV1,
+				proto.FeatureUsageMonitorModelV1, proto.FeatureClaudeQuotaV1, proto.FeatureUsageMaintenanceV1} {
+				if slices.Contains(hello.Features, f) {
+					t.Errorf("the hello announces %s: %v", f, hello.Features)
+				}
+			}
+			if !slices.Contains(hello.Ops, ops.OpWorkerUsage) || slices.Contains(hello.Ops, ops.OpUsageMaintenance) {
+				t.Fatalf("hello ops %v: worker_usage must be announced, usage_maintenance not", hello.Ops)
 			}
 		})
 	}

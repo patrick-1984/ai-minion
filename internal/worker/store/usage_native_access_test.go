@@ -31,7 +31,7 @@ func TestNativeUsageAttributionFollowsTheProcessAccessCapability(t *testing.T) {
 			Source: "local-attribution", ObservedAt: then}},
 		Events: []ops.UsageEvent{{ID: ops.UsageID("event", "attributed"), NativeID: native, AccountID: attributed,
 			Kind: "turn_finished", Source: "claude-statusline", ObservedAt: then}}}
-	if err := s.SaveNativeUsage(ctx, en, sample, now); err != nil {
+	if err := s.SaveNativeUsageWith(ctx, en, sample, now, NativeUsageSave{Explicit: true}); err != nil {
 		t.Fatal(err)
 	}
 	apiID := ops.UsageID("session-access", "Anthropic", "api_key")
