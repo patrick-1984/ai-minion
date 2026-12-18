@@ -1,0 +1,407 @@
+package server
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/desktop"
+	"github.com/patrick-1984/ai-minion/internal/hub/audit"
+	"github.com/patrick-1984/ai-minion/internal/hub/authz"
+	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+)
+
+// Saved desktops: Hub-hosted desktop Workers. The definition (address, login
+// name, domain, size) is stored; the password never is. A lease of a saved
+// desktop belongs to the desktop, not to the browser that signed it in, and
+// lives while the definition revision and the owner's authority generation
+// are unchanged (rdpBroker.current). Grants are durable rows evaluated on
+// every call (rdpBroker.allowedSaved).
+
+func rdpSavedMissing() error {
+	return proto.NewError(proto.CodeNotFound, "The saved desktop is not available.")
+}
+
+func rdpSavedFailure(err error) error {
+	switch {
+	case errors.Is(err, store.ErrRDPDesktopSaveConflict):
+		return proto.NewError(proto.CodeConflict, "This save request already saved another desktop. Save again.")
+	case errors.Is(err, store.ErrRDPDesktopSource):
+		return proto.NewError(proto.CodeInvalidArgument, "Choose an approved Worker that is not a saved desktop.")
+	case errors.Is(err, store.ErrRDPAccess):
+		return rdpDenied()
+	}
+	return rdpFailure(err)
+}
+
+// savedRow reads a saved desktop of the owner user; the same answer for a
+// missing desktop and one of another owner.
+func (s *rdpBroker) savedRow(ctx context.Context, o rdpOwner, id string) (store.RDPDesktop, error) {
+	d, err := s.db.RDPDesktopByID(ctx, id)
+	if err != nil || d.OwnerID != o.user {
+		return store.RDPDesktop{}, rdpSavedMissing()
+	}
+	return d, nil
+}
+
+// savedLease returns the live lease of the saved desktop id, if any.
+func (s *rdpBroker) savedLease(id string) *rdpLease {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, d := range s.desktops {
+		if d.saved != nil && d.saved.id == id {
+			return d
+		}
+	}
+	return nil
+}
+
+func (s *rdpBroker) setStatus(id, state string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if state == "" {
+		delete(s.status, id)
+	} else {
+		s.status[id] = state
+	}
+}
+
+// state is the readiness of a saved desktop in this Hub run.
+func (s *rdpBroker) state(id string) string {
+	if d := s.savedLease(id); d != nil {
+		select {
+		case <-d.process.Done():
+		default:
+			return ops.RDPDesktopOnline
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if v := s.status[id]; v != "" {
+		return v
+	}
+	return ops.RDPDesktopSignInNeeded
+}
+
+// noteAttempt records the readiness a failed or reviewed attempt implies.
+func (s *rdpBroker) noteAttempt(id, state string, err error) {
+	if id == "" {
+		return
+	}
+	if err != nil {
+		var failure desktop.Failure
+		reason := ""
+		if errors.As(err, &failure) {
+			reason = string(failure)
+		} else if e, ok := err.(*proto.Error); ok && len(e.Details) > 0 {
+			reason = string(e.Details)
+		}
+		switch {
+		case strings.Contains(reason, "unavailable"), strings.Contains(reason, "timeout"), errors.Is(err, context.DeadlineExceeded):
+			s.setStatus(id, ops.RDPDesktopUnreachable)
+		case strings.Contains(reason, "certificate_changed"), strings.Contains(reason, "trust_required"):
+			s.setStatus(id, ops.RDPDesktopReviewCertificate)
+		case strings.Contains(reason, "authentication_failed"):
+			s.setStatus(id, ops.RDPDesktopSignInNeeded)
+		}
+		return
+	}
+	switch state {
+	case "trust_required", "certificate_changed":
+		s.setStatus(id, ops.RDPDesktopReviewCertificate)
+	case "ready":
+		s.setStatus(id, ops.RDPDesktopSignInNeeded)
+	}
+}
+
+func (s *rdpBroker) savedView(ctx context.Context, d store.RDPDesktop) (ops.RDPSavedDesktop, error) {
+	v := ops.RDPSavedDesktop{WorkerID: d.ID, WorkerName: d.Name, Address: d.Address, Username: d.Username, Domain: d.Domain,
+		Width: d.Width, Height: d.Height, State: s.state(d.ID)}
+	if lease := s.savedLease(d.ID); lease != nil && v.State == ops.RDPDesktopOnline {
+		v.DesktopID = lease.id
+	}
+	grants, err := s.db.RDPDesktopGrants(ctx, d.ID)
+	if err != nil {
+		return v, err
+	}
+	for _, g := range grants {
+		row := ops.RDPDesktopGrant{WorkerID: g.SourceWorkerID, Access: g.Access, ClipboardRead: g.ClipboardRead, ClipboardWrite: g.ClipboardWrite}
+		if current, err := s.db.CurrentRDPDesktopGrant(ctx, d.ID, g.SourceWorkerID); err == nil && current.ID == g.ID {
+			row.Current = true
+		}
+		v.Grants = append(v.Grants, row)
+	}
+	return v, nil
+}
+
+func (s *rdpBroker) savedList(ctx context.Context, o rdpOwner) ([]ops.RDPSavedDesktop, error) {
+	rows, err := s.db.RDPDesktops(ctx, o.user)
+	if err != nil {
+		return nil, err
+	}
+	out := []ops.RDPSavedDesktop{}
+	for _, d := range rows {
+		v, err := s.savedView(ctx, d)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, v)
+	}
+	return out, nil
+}
+
+func (s *rdpBroker) recordTx(ctx context.Context, o rdpOwner, action, target, grant, detail string) func(store.Execer) error {
+	return func(tx store.Execer) error {
+		return s.audit.RecordTx(ctx, tx, audit.Event{Actor: o.user, Action: action, Target: target, GrantID: grant, Detail: detail, Outcome: "success"})
+	}
+}
+
+// save stores a desktop definition as a desktop Worker: from the New
+// connection form (address and login) or from a live desktop of this
+// browser (desktop_id), which then belongs to the saved desktop.
+func (s *rdpBroker) save(ctx context.Context, o rdpOwner, x ops.RDPManageArgs) (ops.RDPManageResult, error) {
+	var empty ops.RDPManageResult
+	record := func(tx store.Execer, d store.RDPDesktop) error {
+		return s.recordTx(ctx, o, "rdp.save", d.ID, "", "")(tx)
+	}
+	var def store.RDPDesktop
+	var live *rdpLease
+	if x.DesktopID != "" {
+		// A retried live save after a lost response finds its desktop by
+		// the save key: the old desktop ID ended with the promotion.
+		if prior, err := s.db.RDPDesktopBySaveKey(ctx, o.user, x.SaveKey); err == nil {
+			v, err := s.savedView(ctx, prior)
+			if err != nil {
+				return empty, rdpFailure(err)
+			}
+			return ops.RDPManageResult{State: "saved", Saved: &v}, nil
+		}
+		d, _, err := s.resolve(ctx, rdpActor{owner: o}, x.DesktopID)
+		if err != nil {
+			return empty, err
+		}
+		if d.saved != nil {
+			return empty, proto.NewError(proto.CodeConflict, "This desktop is already saved as a Worker.")
+		}
+		if d.login.username == "" {
+			return empty, rdpSavedMissing()
+		}
+		live = d
+		def = store.RDPDesktop{Address: d.address, Username: d.login.username, Domain: d.login.domain, Width: d.login.width, Height: d.login.height}
+	} else {
+		addr, err := rdpEndpoint(x.Address)
+		if err != nil {
+			return empty, err
+		}
+		domain, user, err := rdpLogin(x)
+		if err != nil {
+			return empty, err
+		}
+		def = store.RDPDesktop{Address: addr, Username: user, Domain: domain, Width: x.Width, Height: x.Height}
+		if def.Width == 0 {
+			def.Width, def.Height = 1440, 900
+		}
+	}
+	row, _, err := s.db.SaveRDPDesktop(ctx, o.user, o.session, x.SaveKey, def, record)
+	if err != nil {
+		return empty, rdpSavedFailure(err)
+	}
+	result := ops.RDPManageResult{State: "saved"}
+	if live != nil {
+		if n := s.promote(live, row); n != nil {
+			view := n.describe(rdpGrant{actor: rdpActor{owner: o}, control: true, clipRead: true, clipWrite: true, lease: n.id})
+			result.Desktop = &view
+		}
+	}
+	v, err := s.savedView(ctx, row)
+	if err != nil {
+		return empty, rdpFailure(err)
+	}
+	result.Saved = &v
+	return result, nil
+}
+
+// promote gives a live unsaved desktop to its new saved desktop Worker. The
+// old lease closes under its effect lane and clipboard barrier, so an
+// admitted effect finishes first and later ones are refused; its ad-hoc
+// shares and receipts end with it. The new lease has a fresh public ID, a
+// fresh lane and empty receipts on the same desktop child.
+func (s *rdpBroker) promote(d *rdpLease, row store.RDPDesktop) *rdpLease {
+	n, retire := s.swap(d, row)
+	if retire {
+		s.retire(d)
+	}
+	if n != nil {
+		go func() {
+			select {
+			case <-n.process.Done():
+				s.retire(n)
+			case <-s.ctx.Done():
+			}
+		}()
+	}
+	return n
+}
+
+func (s *rdpBroker) swap(d *rdpLease, row store.RDPDesktop) (*rdpLease, bool) {
+	d.offers.Lock()
+	defer d.offers.Unlock()
+	wait := time.NewTimer(3 * time.Second)
+	defer wait.Stop()
+	select {
+	case d.lane <- struct{}{}:
+	case <-wait.C:
+		return nil, false
+	case <-d.process.Done():
+		return nil, false
+	}
+	defer func() { <-d.lane }()
+	if drag := d.drag; drag != nil {
+		drag.timer.Stop()
+		d.drag = nil
+		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+		delivered := d.process.Input(ctx, drag.release).Outcome == ops.OutcomeDelivered
+		cancel()
+		if !delivered {
+			return nil, true
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.desktops[d.id] != d || s.ctx.Err() != nil {
+		return nil, false
+	}
+	d.mu.Lock()
+	if d.closed {
+		d.mu.Unlock()
+		return nil, false
+	}
+	d.closed = true
+	clear(d.shares)
+	d.mu.Unlock()
+	n := &rdpLease{id: ops.NewUUIDv7(), procID: d.procID, address: d.address, pinRevision: d.pinRevision, owner: d.owner, login: d.login,
+		saved:     &rdpSaved{id: row.ID, name: row.Name, owner: row.OwnerID, revision: row.Revision, authority: row.Authority},
+		connected: d.connected, process: d.process, shares: map[string]rdpGrant{}, lane: make(chan struct{}, 1), receipts: map[string]rdpReceipt{}}
+	delete(s.desktops, d.id)
+	s.desktops[n.id] = n
+	delete(s.status, row.ID)
+	return n, false
+}
+
+// lifecycle pauses or deletes a saved desktop. The change commits first
+// (owner session, owner and revision checked in its transaction), then the
+// opening attempt is canceled and the live lease retired.
+func (s *rdpBroker) lifecycle(ctx context.Context, o rdpOwner, x ops.RDPManageArgs) (ops.RDPManageResult, error) {
+	remove := x.Action == "delete"
+	row, err := s.db.ChangeRDPDesktop(ctx, o.user, o.session, x.DesktopWorkerID, remove, func(tx store.Execer, d store.RDPDesktop) error {
+		return s.recordTx(ctx, o, "rdp."+x.Action, d.ID, "", "")(tx)
+	})
+	if err != nil {
+		if errors.Is(err, store.ErrRDPAccess) {
+			if s.active(ctx, o) {
+				return ops.RDPManageResult{}, rdpSavedMissing()
+			}
+		}
+		return ops.RDPManageResult{}, rdpSavedFailure(err)
+	}
+	s.withdraw(row.ID, remove)
+	if remove {
+		return ops.RDPManageResult{State: "deleted"}, nil
+	}
+	v, err := s.savedView(ctx, row)
+	if err != nil {
+		return ops.RDPManageResult{}, rdpFailure(err)
+	}
+	return ops.RDPManageResult{State: "paused", Saved: &v}, nil
+}
+
+// withdraw cancels the opening attempt and retires the lease of a saved
+// desktop whose definition changed or was deleted.
+func (s *rdpBroker) withdraw(id string, removed bool) {
+	s.mu.Lock()
+	if cancel := s.slots[id]; cancel != nil {
+		cancel()
+	}
+	if removed {
+		delete(s.status, id)
+	} else {
+		s.status[id] = ops.RDPDesktopOffline
+	}
+	s.mu.Unlock()
+	for _, d := range s.entries() {
+		if d.saved != nil && d.saved.id == id {
+			s.retire(d)
+		}
+	}
+}
+
+// grant changes the durable access of one Worker to a saved desktop. After
+// the change commits, an admitted clipboard transfer from this desktop and an
+// admitted effect on it finish before grant returns; everything later is
+// decided on the new grant.
+func (s *rdpBroker) grant(ctx context.Context, o rdpOwner, x ops.RDPManageArgs) (ops.RDPManageResult, error) {
+	action := "rdp.grant"
+	if x.Access == "remove" {
+		action = "rdp.revoke"
+	}
+	g, err := s.db.SetRDPDesktopGrant(ctx, o.user, o.session, x.DesktopWorkerID, x.WorkerID, x.Access, x.ClipboardRead, x.ClipboardWrite,
+		func(tx store.Execer, g store.RDPDesktopGrant) error {
+			detail := fmt.Sprintf("source=%s access=%s clipboard_read=%t clipboard_write=%t", g.SourceWorkerID, x.Access, g.ClipboardRead, g.ClipboardWrite)
+			return s.recordTx(ctx, o, action, g.DesktopID, g.ID, detail)(tx)
+		})
+	if err != nil {
+		return ops.RDPManageResult{}, rdpSavedFailure(err)
+	}
+	if d := s.savedLease(g.DesktopID); d != nil {
+		d.offers.Lock()
+		//nolint:staticcheck // An empty critical section drains admitted transfers.
+		d.offers.Unlock()
+		s.checkDrag(d)
+	}
+	row, err := s.db.RDPDesktopByID(ctx, g.DesktopID)
+	if err != nil {
+		return ops.RDPManageResult{}, rdpSavedMissing()
+	}
+	v, err := s.savedView(ctx, row)
+	if err != nil {
+		return ops.RDPManageResult{}, rdpFailure(err)
+	}
+	return ops.RDPManageResult{State: "granted", Saved: &v}, nil
+}
+
+// desktopWorkers lists the saved desktops of the calling user for
+// workers_list: only to the owner's own browser session or API key, never to
+// a Worker or an act-as session. Online stays false: a desktop Worker never
+// has a transport link; its readiness is Desktop.State.
+func (s *rdpBroker) desktopWorkers(ctx context.Context, p authz.Principal) ([]ops.WorkerInfo, error) {
+	if p.UserID == "" || p.ActorID != "" || p.Kind != authz.KindBrowserSession && p.Kind != authz.KindAPIKey {
+		return nil, nil
+	}
+	rows, err := s.db.RDPDesktops(ctx, p.UserID)
+	if err != nil || len(rows) == 0 {
+		return nil, err
+	}
+	owner := p.UserID
+	if u, err := s.db.UserByID(ctx, p.UserID); err == nil && u.Username != "" {
+		owner = u.Username
+	}
+	out := make([]ops.WorkerInfo, 0, len(rows))
+	for _, d := range rows {
+		at := ops.Timestamp(store.FromUnixMS(d.CreatedAt))
+		out = append(out, ops.WorkerInfo{ID: d.ID, Name: d.Name, OwnerID: d.OwnerID, Owner: owner, Kind: ops.WorkerKindDesktop,
+			EnrolledAt: &at, Desktop: &ops.WorkerDesktop{State: s.state(d.ID), Address: d.Address}})
+	}
+	slices.SortFunc(out, func(a, b ops.WorkerInfo) int { return strings.Compare(a.Name+"\x00"+a.ID, b.Name+"\x00"+b.ID) })
+	return out, nil
+}
+
+// DesktopOwner implements api.DesktopGuard: whether id names a saved desktop
+// and its owner.
+func (s *rdpBroker) DesktopOwner(ctx context.Context, id string) (string, bool, error) {
+	return s.db.RDPDesktopOwner(ctx, id)
+}

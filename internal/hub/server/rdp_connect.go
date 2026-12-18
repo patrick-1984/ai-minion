@@ -120,6 +120,15 @@ func (s *rdpBroker) manage(ctx context.Context, o rdpOwner, x ops.RDPManageArgs)
 	}
 	switch x.Action {
 	case "inspect", "connect", "forget":
+		if x.DesktopWorkerID != "" {
+			row, err := s.savedRow(ctx, o, x.DesktopWorkerID)
+			if err != nil {
+				return empty, err
+			}
+			if x.Action == "inspect" {
+				x.Address = row.Address
+			}
+		}
 		addr, err := rdpEndpoint(x.Address)
 		if err != nil {
 			return empty, err
@@ -127,12 +136,22 @@ func (s *rdpBroker) manage(ctx context.Context, o rdpOwner, x ops.RDPManageArgs)
 		x.Address = addr
 		switch x.Action {
 		case "inspect":
-			return s.preview(ctx, o, addr)
+			res, err := s.preview(ctx, o, addr)
+			s.noteAttempt(x.DesktopWorkerID, res.State, err)
+			return res, err
 		case "connect":
-			return s.open(ctx, o, x)
+			res, err := s.open(ctx, o, x)
+			s.noteAttempt(x.DesktopWorkerID, "", err)
+			return res, err
 		default:
 			return s.forget(ctx, o, x)
 		}
+	case "save":
+		return s.save(ctx, o, x)
+	case "pause", "delete":
+		return s.lifecycle(ctx, o, x)
+	case "grant":
+		return s.grant(ctx, o, x)
 	case "disconnect", "share":
 		actor := rdpActor{owner: o}
 		d, g, err := s.resolve(ctx, actor, x.DesktopID)
@@ -140,8 +159,21 @@ func (s *rdpBroker) manage(ctx context.Context, o rdpOwner, x ops.RDPManageArgs)
 			return empty, err
 		}
 		if x.Action == "disconnect" {
+			if d.saved != nil {
+				// A saved desktop's lease belongs to its definition:
+				// disconnecting it pauses the desktop Worker.
+				x.DesktopWorkerID = d.saved.id
+				if _, err := s.lifecycle(ctx, o, ops.RDPManageArgs{Action: "pause", DesktopWorkerID: d.saved.id}); err != nil {
+					return empty, err
+				}
+				return ops.RDPManageResult{State: "disconnected"}, nil
+			}
 			s.retire(d)
 			return ops.RDPManageResult{State: "disconnected"}, nil
+		}
+		if d.saved != nil {
+			// Durable desktop access replaces live shares on a saved desktop.
+			return empty, proto.NewError(proto.CodeConflict, "Change access to a saved desktop with its Worker access form.")
 		}
 		if err := s.share(ctx, d, x); err != nil {
 			return empty, err
@@ -261,7 +293,7 @@ func (s *rdpBroker) pin(ctx context.Context, o rdpOwner, before, after store.RDP
 		}
 		s.mu.Unlock()
 		for _, d := range s.entries() {
-			if d.owner.user == o.user && d.address == before.Address && d.pinRevision != pin.Revision {
+			if d.ownerUser() == o.user && d.address == before.Address && d.pinRevision != pin.Revision {
 				s.retire(d)
 			}
 		}
@@ -301,6 +333,22 @@ func rdpLogin(a ops.RDPManageArgs) (domain, user string, err error) {
 
 func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (ops.RDPManageResult, error) {
 	var empty ops.RDPManageResult
+	var saved *rdpSaved
+	if a.DesktopWorkerID != "" {
+		// A saved desktop signs in with its saved login, at its saved
+		// address, under the definition revision and owner authority read
+		// now. Both are rechecked before the password is released and
+		// before the lease is published.
+		row, err := s.savedRow(ctx, o, a.DesktopWorkerID)
+		if err != nil {
+			return empty, err
+		}
+		if row.Address != a.Address {
+			return empty, rdpError("challenge_expired")
+		}
+		a.Username, a.Domain, a.Width, a.Height = row.Username, row.Domain, row.Width, row.Height
+		saved = &rdpSaved{id: row.ID, name: row.Name, owner: row.OwnerID, revision: row.Revision, authority: row.Authority}
+	}
 	domain, user, err := rdpLogin(a)
 	if err != nil {
 		return empty, err
@@ -320,6 +368,29 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 	id := ops.NewUUIDv7()
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
+	if saved != nil {
+		// One cancellable opening attempt per saved desktop: pause and
+		// delete cancel it.
+		s.mu.Lock()
+		if _, busy := s.slots[saved.id]; busy {
+			s.mu.Unlock()
+			return empty, rdpError("busy")
+		}
+		s.slots[saved.id] = cancel
+		s.mu.Unlock()
+		defer func() {
+			s.mu.Lock()
+			delete(s.slots, saved.id)
+			s.mu.Unlock()
+		}()
+	}
+	savedCurrent := func() bool {
+		if saved == nil {
+			return true
+		}
+		ok, err := s.db.RDPDesktopCurrent(ctx, saved.id, saved.revision, saved.authority)
+		return err == nil && ok
+	}
 	s.trust.Lock()
 	pin, err := s.pin(ctx, o, c.before, store.RDPPin{Address: a.Address, Fingerprint: c.peer.Fingerprint, Security: c.peer.Security})
 	if err == nil {
@@ -349,7 +420,7 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 		s.trust.Lock()
 		defer s.trust.Unlock()
 		current, err := s.db.RDPPin(ctx, o.user, pin.Address)
-		if err != nil || pin != current || !s.active(ctx, o) || password == "" {
+		if err != nil || pin != current || !s.active(ctx, o) || password == "" || !savedCurrent() {
 			return "", store.ErrRDPAccess
 		}
 		value := password
@@ -368,16 +439,36 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 		proc.Close()
 		return empty, rdpError("certificate_changed")
 	}
-	d := &rdpLease{id: id, owner: o, address: a.Address, pinRevision: pin.Revision, connected: s.now().UnixMilli(), process: proc,
+	if !savedCurrent() || ctx.Err() != nil {
+		// Paused, deleted or its owner's authority ended while opening.
+		proc.Close()
+		return empty, rdpDenied()
+	}
+	d := &rdpLease{id: id, procID: id, owner: o, saved: saved, address: a.Address, pinRevision: pin.Revision, connected: s.now().UnixMilli(), process: proc,
+		login:  rdpLoginMeta{username: user, domain: domain, width: a.Width, height: a.Height},
 		shares: map[string]rdpGrant{}, lane: make(chan struct{}, 1), receipts: map[string]rdpReceipt{}}
+	var replaced []*rdpLease
 	s.mu.Lock()
 	if s.ctx.Err() != nil {
 		s.mu.Unlock()
 		proc.Close()
 		return empty, rdpError("disconnected")
 	}
+	if saved != nil {
+		// A new sign-in replaces the saved desktop's previous lease. Its
+		// grants are durable and apply to the new lease at once.
+		for _, old := range s.desktops {
+			if old.saved != nil && old.saved.id == saved.id {
+				replaced = append(replaced, old)
+			}
+		}
+		delete(s.status, saved.id)
+	}
 	s.desktops[id] = d
 	s.mu.Unlock()
+	for _, old := range replaced {
+		s.retire(old)
+	}
 	go func() {
 		select {
 		case <-proc.Done():
@@ -385,7 +476,7 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 		case <-s.ctx.Done():
 		}
 	}()
-	view := d.describe(rdpGrant{actor: rdpActor{owner: o}, control: true, clipboard: true})
+	view := d.describe(rdpGrant{actor: rdpActor{owner: o}, control: true, clipRead: true, clipWrite: true, lease: d.id})
 	return ops.RDPManageResult{State: "connected", Desktop: &view}, nil
 }
 
@@ -399,7 +490,10 @@ func (s *rdpBroker) share(ctx context.Context, d *rdpLease, a ops.RDPManageArgs)
 		if err != nil {
 			return rdpFailure(err)
 		}
-		g = rdpGrant{actor: rdpActor{worker: a.WorkerID, enrollment: w}, control: a.Access == "control", clipboard: a.Clipboard, revision: ops.NewUUIDv7()}
+		// A live share keeps its single clipboard choice: read, and write
+		// together with control.
+		g = rdpGrant{actor: rdpActor{worker: a.WorkerID, enrollment: w}, control: a.Access == "control", clipRead: a.Clipboard,
+			clipWrite: a.Clipboard && a.Access == "control", revision: ops.NewUUIDv7(), lease: d.id}
 	}
 	defer s.checkDrag(d)
 	// Release the source barrier before awaiting an in-flight local drag.

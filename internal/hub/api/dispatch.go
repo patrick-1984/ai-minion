@@ -191,6 +191,12 @@ func (d *Dispatcher) serve(w http.ResponseWriter, r *http.Request, rt route) {
 		d.refused(w, op.Name, "arguments", id.Principal.Kind, err)
 		return
 	}
+	// A saved RDP desktop is listed as a Worker but serves no Worker
+	// operation, grant endpoint, key binding or reassignment.
+	if err := d.Handlers.desktopRefusal(r.Context(), op, args, requestWorker, id.Principal); err != nil {
+		d.refused(w, op.Name, "desktop_worker", id.Principal.Kind, err)
+		return
+	}
 	// A repeated request of a de-duplicated write gets the answer it was
 	// given then, and nothing runs again. The caller is authenticated as the
 	// one that was authorised for exactly this request, but that authority

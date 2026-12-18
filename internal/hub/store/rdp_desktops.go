@@ -367,3 +367,13 @@ func (s *Store) RDPDesktopGrants(ctx context.Context, desktopID string) ([]RDPDe
 	}
 	return out, rows.Err()
 }
+
+// RDPDesktopBySaveKey returns the desktop that owner saved under key;
+// ErrRDPAccess when there is none.
+func (s *Store) RDPDesktopBySaveKey(ctx context.Context, owner, key string) (RDPDesktop, error) {
+	d, err := scanRDPDesktop(s.db.QueryRowContext(ctx, `SELECT `+rdpDesktopColumns+` FROM rdp_desktops WHERE owner_id=? AND save_key=?`, owner, key).Scan)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RDPDesktop{}, ErrRDPAccess
+	}
+	return d, err
+}
