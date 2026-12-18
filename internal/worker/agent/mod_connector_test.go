@@ -32,6 +32,15 @@ type connRun struct {
 
 func startConnectorRuntime(t *testing.T, env map[string]string, prepare func(dir string, st *store.Store), configure ...func(*Registry)) (*connRun, error) {
 	t.Helper()
+	host := newFakeHost()
+	c, err := startConnectorRuntimeOn(t, host, env, prepare, configure...)
+	c.host = host
+	return c, err
+}
+
+// startConnectorRuntimeOn is startConnectorRuntime with a given terminal host.
+func startConnectorRuntimeOn(t *testing.T, host term.SessionHost, env map[string]string, prepare func(dir string, st *store.Store), configure ...func(*Registry)) (*connRun, error) {
+	t.Helper()
 	dir := t.TempDir()
 	if prepare != nil {
 		st, err := store.Open(dir)
@@ -41,7 +50,6 @@ func startConnectorRuntime(t *testing.T, env map[string]string, prepare func(dir
 		prepare(dir, st)
 		_ = st.Close()
 	}
-	host := newFakeHost()
 	core := coreDeps{
 		openStore:  func(ctx context.Context, d string) (*store.Store, error) { return store.OpenContext(ctx, d) },
 		newHost:    func(string) (term.SessionHost, error) { return host, nil },
@@ -73,7 +81,7 @@ func startConnectorRuntime(t *testing.T, env map[string]string, prepare func(dir
 	if err == nil {
 		t.Cleanup(func() { _ = rt.Stop(context.Background()) })
 	}
-	return &connRun{rt: rt, host: host, dir: dir, dialer: dialer, logs: logs}, err
+	return &connRun{rt: rt, dir: dir, dialer: dialer, logs: logs}, err
 }
 
 func enrolledState(t *testing.T, hub *identity.Key, preview bool) func(string, *store.Store) {

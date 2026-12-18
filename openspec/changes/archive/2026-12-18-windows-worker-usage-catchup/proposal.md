@@ -5,7 +5,7 @@ The published Windows Worker is v0.35.15 while Linux runs v0.35.26. A Windows re
 ## What Changes
 
 - Make the platform's process-access capability explicit next to the process-access adapters: the unix adapter can read process access, the non-unix adapter never can.
-- On a platform without process access, an explicitly attributed subscription observation keeps its account while the session's access is unknown, as in v0.35.15. Observed API or custom-endpoint access and a different verified account still win; a subscription session without its verified account still drops the attribution. Linux behaviour is unchanged.
+- On a platform without process access, an operator-attributed subscription observation (marked when it is stored) keeps its account while the session's access is unknown, as in v0.35.15, unless another run of the same host session observed API access or another subscription; a queued event never moves to it. Observed API or custom-endpoint access and a different verified account still win; a subscription session without its verified account still drops the attribution. Linux behaviour is unchanged.
 - Add a platform-neutral populated-upgrade test from the v0.35.15 schema (migrations 0001 to 0020) through migration 0021, including the private backup, the newer-schema refusal and the restore from the backup.
 - Add Windows-tagged tests for the capability, the attribution through the real Windows adapters and the usage features a Windows Worker announces on the ConPTY and psmux session hosts, and select every new test in the Windows workflow.
 

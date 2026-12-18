@@ -140,7 +140,8 @@ func newUsageRecordCmd(deps workerConfigDeps) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return st.SaveNativeUsage(cmd.Context(), enrollment, r, now)
+		// --account and --subscription-profile are the operator's selection.
+		return st.SaveNativeUsageWith(cmd.Context(), enrollment, r, now, store.NativeUsageSave{Explicit: opts.Account != nil})
 	}}
 	addNamedSettingFlags(cmd, deps.reg(), config.KeyStateDir)
 	f := cmd.Flags()

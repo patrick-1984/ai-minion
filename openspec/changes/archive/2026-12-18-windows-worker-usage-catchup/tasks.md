@@ -6,3 +6,4 @@
 - [x] 1.4 Test the populated v0.35.15 store upgrade, private backup, newer-schema refusal and restore on every platform.
 - [x] 1.5 Test the Windows capability, attribution and announced usage features on the ConPTY and psmux hosts.
 - [x] 1.6 Select every new test in the Windows workflow.
+- [x] 1.7 Restrict the exception to operator-attributed rows, refuse an ambiguous host session and never move a queued event (review findings 1 to 3).

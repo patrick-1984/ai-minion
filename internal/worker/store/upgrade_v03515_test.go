@@ -126,11 +126,36 @@ func TestPopulatedV03515StoreUpgradesAndRollsBack(t *testing.T) {
 		if err := s.NativeUsageWith(ctx, &report, 0, NativeUsageRead{NoProcessAccess: true}); err != nil {
 			t.Fatal(err)
 		}
-		if got := report.Sessions[0]; got.AccountID != account || len(report.Accounts) != 1 || report.Accounts[0].ID != account {
-			t.Fatalf("attribution lost: %+v %+v", got, report.Accounts)
+		// A row stored before the provenance existed is ambiguous: without
+		// process access it is not attributed; the stored row is unchanged.
+		if got := report.Sessions[0]; got.AccountID != "" || len(report.Accounts) != 0 {
+			t.Fatalf("a legacy row without provenance was attributed: %+v %+v", got, report.Accounts)
+		}
+		var stored string
+		if err := s.db.QueryRowContext(ctx, `SELECT account FROM usage_native WHERE native_id=?`, native).Scan(&stored); err != nil ||
+			!strings.Contains(stored, account) {
+			t.Fatalf("the stored attribution did not survive: %q, %v", stored, err)
 		}
 	}
 	checkData(s)
+	// The next operator-attributed observation is attributed again.
+	again := sample
+	again.ObservedAt = now.Add(-30 * time.Second).UnixMilli()
+	again.Sessions = []ops.UsageSession{sample.Sessions[0]}
+	again.Sessions[0].ObservedAt = again.ObservedAt
+	if err := s.SaveNativeUsageWith(ctx, en, again, now, NativeUsageSave{Explicit: true}); err != nil {
+		t.Fatal(err)
+	}
+	started := now.Add(-time.Hour).UnixMilli()
+	live := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: now.UnixMilli(), Sessions: []ops.UsageSession{{
+		ID: ops.UsageID("host", "build"), Name: "build", StartedAt: &started, Harness: "claude", Provider: "Anthropic",
+		AuthMode: "unknown", Source: "session-host", ObservedAt: now.UnixMilli()}}}
+	if err := s.NativeUsageWith(ctx, &live, 0, NativeUsageRead{NoProcessAccess: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := live.Sessions[0]; got.AccountID != account || len(live.Accounts) != 1 || live.Accounts[0].ID != account {
+		t.Fatalf("an explicit attribution after the upgrade was lost: %+v %+v", got, live.Accounts)
+	}
 	// The new table works on the upgraded store.
 	grant, err := s.UsageMonitorGrantID(ctx, en.WorkerID, en.OwnerID)
 	if err != nil || grant == "" {
