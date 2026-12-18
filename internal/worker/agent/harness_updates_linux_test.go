@@ -1,0 +1,360 @@
+//go:build linux && !android
+
+package agent
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
+)
+
+type memHarnessStore struct {
+	mu   sync.Mutex
+	rows map[string]string
+}
+
+func (m *memHarnessStore) HarnessUpdateRecord(_ context.Context, name string) (string, bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	body, ok := m.rows[name]
+	return body, ok, nil
+}
+
+func (m *memHarnessStore) SetHarnessUpdateRecord(_ context.Context, name, body string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.rows == nil {
+		m.rows = map[string]string{}
+	}
+	m.rows[name] = body
+	return nil
+}
+
+func testHarnessUpdater(st harnessUpdateStore, local func() bool) *harnessUpdater {
+	u := newHarnessUpdater(st, slog.New(slog.NewTextHandler(io.Discard, nil)), local)
+	u.jitter = func(time.Duration) time.Duration { return 0 }
+	return u
+}
+
+// withHarnessHome points the identification at a private fixture home and
+// a chosen environment.
+func withHarnessHome(t *testing.T, home string, env ...string) {
+	t.Helper()
+	saved := harnessUpdateHome
+	harnessUpdateHome = func() (string, []byte) { return home, []byte(strings.Join(env, "\x00")) }
+	t.Cleanup(func() { harnessUpdateHome = saved })
+}
+
+func harnessFixtureStandalone(t *testing.T, binary []byte, release string) (home, root, launcher, triple string) {
+	t.Helper()
+	home = maintenanceFixtureHome(t, "")
+	maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+	root, launcher, triple = writeStandaloneFixture(t, filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin"), release,
+		maintenanceFixtureVersion(binary, release))
+	return home, root, launcher, triple
+}
+
+// Refusals first: an installation that is missing, not a standard layout,
+// under a network or update policy, or served by a managed background
+// server is never handed to an updater.
+func TestHarnessUpdatesIdentifyOnlyVerifiedInstallations(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	empty := privateMonitorFixtureDir(t)
+	withHarnessHome(t, empty)
+	for _, inst := range findHarnessInstallations(t.Context()) {
+		if !inst.Missing || inst.Launcher != "" {
+			t.Fatalf("an empty home has an installation: %+v", inst)
+		}
+	}
+	odd := privateMonitorFixtureDir(t)
+	maintenanceTestWrite(t, filepath.Join(odd, ".local", "bin", "codex"), []byte("#!/bin/sh\n"), 0o700)
+	maintenanceTestWrite(t, filepath.Join(odd, ".local", "bin", "claude"), []byte("#!/bin/sh\n"), 0o700)
+	withHarnessHome(t, odd)
+	for _, inst := range findHarnessInstallations(t.Context()) {
+		if inst.Skip != ops.HarnessUpdateDetailLayout || inst.Launcher != "" {
+			t.Fatalf("a launcher outside a verified layout was accepted: %+v", inst)
+		}
+	}
+	home, _, launcher, _ := harnessFixtureStandalone(t, binary, "0.178.0")
+	withHarnessHome(t, home, "HTTPS_PROXY=http://192.0.2.10:3128")
+	if inst := findCodexHarnessInstallation(t.Context(), home, []byte("HTTPS_PROXY=http://192.0.2.10:3128")); inst.Skip != ops.HarnessUpdateDetailManaged {
+		t.Fatalf("a network policy was not respected: %+v", inst)
+	}
+	inst := findCodexHarnessInstallation(t.Context(), home, nil)
+	if inst.Skip != "" || inst.Kind != "standalone" || inst.Launcher != launcher || inst.Verify == nil {
+		t.Fatalf("the standard standalone layout was not identified: %+v", inst)
+	}
+	for _, e := range inst.Env {
+		if k, _, _ := strings.Cut(e, "="); k != "HOME" && k != "PATH" && k != "TERM" && k != "NO_COLOR" && k != "LANG" {
+			t.Fatalf("the updater environment carries %s", k)
+		}
+	}
+	maintenanceTestWrite(t, filepath.Join(home, ".codex", "app-server-daemon", "daemon-updater.pid"), []byte("1"), 0o600)
+	if inst := findCodexHarnessInstallation(t.Context(), home, nil); inst.Skip != ops.HarnessUpdateDetailServer {
+		t.Fatalf("a managed background server was not respected: %+v", inst)
+	}
+	claudeHome := privateMonitorFixtureDir(t)
+	versions := filepath.Join(claudeHome, ".local", "share", "claude", "versions")
+	maintenanceTestWrite(t, filepath.Join(versions, "2.1.300"), maintenanceFixtureVersion(binary, "2.1.300"), 0o700)
+	if err := os.MkdirAll(filepath.Join(claudeHome, ".local", "bin"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(versions, "2.1.300"), filepath.Join(claudeHome, ".local", "bin", "claude")); err != nil {
+		t.Fatal(err)
+	}
+	if inst := findClaudeHarnessInstallation(t.Context(), claudeHome, nil); inst.Skip != "" || inst.Kind != "native" {
+		t.Fatalf("the native Claude layout was not identified: %+v", inst)
+	}
+	if inst := findClaudeHarnessInstallation(t.Context(), claudeHome, []byte("DISABLE_AUTOUPDATER=1")); inst.Skip != ops.HarnessUpdateDetailManaged {
+		t.Fatalf("an update policy was not respected: %+v", inst)
+	}
+	maintenanceTestWrite(t, filepath.Join(claudeHome, ".claude", "settings.json"), []byte(`{"autoUpdates":false}`), 0o600)
+	if inst := findClaudeHarnessInstallation(t.Context(), claudeHome, nil); inst.Skip != ops.HarnessUpdateDetailManaged {
+		t.Fatalf("a settings update policy was not respected: %+v", inst)
+	}
+}
+
+// The scheduled check installs beside running processes of the same
+// installation: no running, busy or second process holds it back, and the
+// running processes keep their release.
+func TestHarnessUpdatesInstallBesideRunningProcesses(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	home, root, launcher, triple := harnessFixtureStandalone(t, binary, "0.178.0")
+	withHarnessHome(t, home)
+	verifier := verifyCodexStandaloneAsset
+	verifyCodexStandaloneAsset = func(_ context.Context, version, name string, _ [sha256.Size]byte, file *os.File) bool {
+		return file != nil && name == "codex-"+triple && version == "0.179.0"
+	}
+	t.Cleanup(func() { verifyCodexStandaloneAsset = verifier })
+	// Two interactive processes of the installation, one of them "busy"
+	// (reading its input), both started from the old release.
+	var procs []*exec.Cmd
+	for range 2 {
+		cmd := exec.CommandContext(t.Context(), launcher)
+		cmd.Env = []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = in.Close() })
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		procs = append(procs, cmd)
+		t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	}
+	oldImage := filepath.Join(root, "releases", "0.178.0-"+triple, "bin", "codex")
+	waitImage := func(pid int, want string) {
+		t.Helper()
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			image, err := os.Readlink(filepath.Join("/proc", strconv.Itoa(pid), "exe"))
+			if err == nil && image == want {
+				return
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("process %d runs %q, want %q", pid, image, want)
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+	for _, p := range procs {
+		waitImage(p.Process.Pid, oldImage)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte("0.179.0"), 0o600)
+	st := &memHarnessStore{}
+	u := testHarnessUpdater(st, func() bool { return true })
+	u.CheckAll(t.Context())
+	status := u.Status(t.Context())
+	var codex ops.HarnessUpdateState
+	for _, h := range status.Harnesses {
+		if h.Name == "codex" {
+			codex = h
+		}
+	}
+	if codex.Outcome != ops.HarnessUpdateUpdated || codex.Previous != "0.178.0" || codex.Installed != "0.179.0" || codex.Install != "standalone" ||
+		codex.UpdatedAt == nil || status.Validate() != nil {
+		t.Fatalf("scheduled check = %+v", status)
+	}
+	if link, err := os.Readlink(filepath.Join(root, "current")); err != nil || link != filepath.Join(root, "releases", "0.179.0-"+triple) {
+		t.Fatalf("the vendor updater did not select the new release: %q", link)
+	}
+	for _, p := range procs {
+		waitImage(p.Process.Pid, oldImage)
+	}
+	// Nothing newer: the next check is current and keeps the update time.
+	u.CheckAll(t.Context())
+	for _, h := range u.Status(t.Context()).Harnesses {
+		if h.Name == "codex" && (h.Outcome != ops.HarnessUpdateCurrent || h.UpdatedAt == nil || *h.UpdatedAt != *codex.UpdatedAt) {
+			t.Fatalf("repeated check = %+v", h)
+		}
+	}
+}
+
+// A failing or hanging updater is reported with its exit status or as a
+// timeout, keeps no output and is not retried before the next check.
+func TestHarnessUpdatesReportFailureAndTimeout(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	home, _, _, _ := harnessFixtureStandalone(t, binary, "0.178.0")
+	withHarnessHome(t, home)
+	st := &memHarnessStore{}
+	u := testHarnessUpdater(st, func() bool { return true })
+	maintenanceTestWrite(t, filepath.Join(home, "update-fail.fixture"), nil, 0o600)
+	u.CheckAll(t.Context())
+	codexState := func() []ops.HarnessUpdateState {
+		for _, h := range u.Status(t.Context()).Harnesses {
+			if h.Name == "codex" {
+				return []ops.HarnessUpdateState{h}
+			}
+		}
+		return nil
+	}
+	got := codexState()
+	if len(got) != 1 || got[0].Outcome != ops.HarnessUpdateFailed || got[0].ExitCode != 7 || got[0].Installed != "0.178.0" {
+		t.Fatalf("failed updater = %+v", got)
+	}
+	if strings.Contains(st.rows["codex"], "failed\n") {
+		t.Fatal("updater output reached the record")
+	}
+	if err := os.Remove(filepath.Join(home, "update-fail.fixture")); err != nil {
+		t.Fatal(err)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "update-hang.fixture"), nil, 0o600)
+	saved := harnessUpdaterDeadline
+	harnessUpdaterDeadline = 500 * time.Millisecond
+	t.Cleanup(func() { harnessUpdaterDeadline = saved })
+	started := time.Now()
+	u.CheckAll(t.Context())
+	got = codexState()
+	if len(got) != 1 || got[0].Outcome != ops.HarnessUpdateTimeout || time.Since(started) > 20*time.Second {
+		t.Fatalf("hanging updater = %+v after %v", got, time.Since(started))
+	}
+}
+
+// The schedule over two simulated days: every 6 hours (with jitter), a
+// failing updater is not retried in a loop, and either switch stops it.
+func TestHarnessUpdatesScheduleAndSwitches(t *testing.T) {
+	type tc struct {
+		name           string
+		local, hub     bool
+		minRuns, max   int
+		wantNextOnStop bool
+	}
+	for _, c := range []tc{
+		{"on", true, true, 7, 8, true},
+		{"local off", false, true, 0, 0, false},
+		{"hub off", true, false, 0, 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			st := &memHarnessStore{}
+			var mu sync.Mutex
+			clock := time.Date(2026, 12, 18, 0, 0, 0, 0, time.UTC)
+			start := clock
+			u := testHarnessUpdater(st, func() bool { return c.local })
+			u.jitter = func(d time.Duration) time.Duration { return d / 2 }
+			u.now = func() time.Time { mu.Lock(); defer mu.Unlock(); return clock }
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			u.after = func(d time.Duration) <-chan time.Time {
+				mu.Lock()
+				clock = clock.Add(d)
+				now := clock
+				mu.Unlock()
+				if now.Sub(start) > 48*time.Hour {
+					cancel()
+				}
+				ch := make(chan time.Time, 1)
+				ch <- now
+				return ch
+			}
+			var runs []time.Time
+			u.find = func(context.Context) []harnessInstallation {
+				return []harnessInstallation{{Name: "codex", Kind: "standalone", Key: "k", Launcher: "/fixture/codex"}}
+			}
+			u.version = func(context.Context, harnessInstallation) string { return "0.178.0" }
+			u.update = func(context.Context, harnessInstallation) harnessUpdaterRun {
+				runs = append(runs, u.now())
+				return harnessUpdaterRun{Started: true, Exit: 1}
+			}
+			if err := u.SetHub(t.Context(), c.hub); err != nil {
+				t.Fatal(err)
+			}
+			u.Run(ctx)
+			if len(runs) < c.minRuns || len(runs) > c.max {
+				t.Fatalf("%d updater runs in two days, want %d to %d", len(runs), c.minRuns, c.max)
+			}
+			for i := 1; i < len(runs); i++ {
+				if gap := runs[i].Sub(runs[i-1]); gap < harnessUpdateInterval-harnessUpdateJitter {
+					t.Fatalf("a failed check was retried after %v", gap)
+				}
+			}
+			if len(runs) > 0 && runs[0].Sub(start) < harnessUpdateFirstCheck {
+				t.Fatal("the first check ran right at start")
+			}
+			status := u.Status(t.Context())
+			if status.Enabled != (c.local && c.hub) || (status.NextCheckAt != nil) != c.wantNextOnStop || status.Validate() != nil {
+				t.Fatalf("status = %+v", status)
+			}
+		})
+	}
+}
+
+// Only the current owner's Hub scheduler on the authenticated link sets the
+// Hub's switch; every other caller is refused and changes nothing.
+func TestHarnessUpdatesOpRefusesOtherCallers(t *testing.T) {
+	ex, _ := realExecutor(t)
+	workerID, owner, _, st := maintenanceTestEnrollment(t, ex)
+	u := testHarnessUpdater(st, func() bool { return true })
+	ex.Handle(ops.OpHarnessUpdates, func(ctx context.Context, rq Request) (any, error) { return ex.harnessUpdatesOp(ctx, rq, u) })
+	args := ops.HarnessUpdatesArgs{WorkerID: workerID, HubEnabled: false}
+	raw, _ := json.Marshal(args)
+	rq := Request{Op: ops.OpHarnessUpdates, Origin: &proto.Origin{Kind: proto.OriginUser, UserID: owner},
+		Actions: []ops.Action{ops.ActionOperate}, TargetWorkerID: workerID, Args: raw}
+	link := context.WithValue(t.Context(), usageMaintenanceLinkKey{}, usageMaintenanceLink{ctx: t.Context()})
+	for name, call := range map[string]func() error{
+		"no link": func() error { _, err := ex.harnessUpdatesOp(t.Context(), rq, u); return err },
+		"another user": func() error {
+			other := rq
+			other.Origin = &proto.Origin{Kind: proto.OriginUser, UserID: ops.NewUUIDv7()}
+			_, err := ex.harnessUpdatesOp(link, other, u)
+			return err
+		},
+		"another worker": func() error {
+			other := rq
+			other.Args, _ = json.Marshal(ops.HarnessUpdatesArgs{WorkerID: ops.NewUUIDv7()})
+			other.TargetWorkerID = ""
+			_, err := ex.harnessUpdatesOp(link, other, u)
+			return err
+		},
+		"act as": func() error {
+			other := rq
+			other.Origin = &proto.Origin{Kind: proto.OriginUser, UserID: owner, ActorID: ops.NewUUIDv7()}
+			_, err := ex.harnessUpdatesOp(link, other, u)
+			return err
+		},
+	} {
+		if err := call(); err == nil {
+			t.Fatalf("%s: the Hub switch was accepted", name)
+		}
+		if !u.hubEnabled(t.Context()) {
+			t.Fatalf("%s: a refused call changed the Hub switch", name)
+		}
+	}
+	got, err := ex.harnessUpdatesOp(link, rq, u)
+	if err != nil || got.HubEnabled || got.Enabled || got.NextCheckAt != nil || got.Validate() != nil {
+		t.Fatalf("owner's scheduler = %+v, %v", got, err)
+	}
+}

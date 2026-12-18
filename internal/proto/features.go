@@ -98,6 +98,13 @@ const (
 	// fixed clear command into a verified idle, empty editor of a managed
 	// monitor. The Hub schedules no clear for a Worker without it.
 	FeatureUsageContextClearV1 = "usage.context_clear.v1"
+	// FeatureHarnessUpdatesV1: a Linux Worker keeps the Claude Code and
+	// Codex installations of its own user current with the vendors' own
+	// updaters on a schedule, serves harness_updates (the Hub's per-Worker
+	// switch and the Worker's record of its checks) and installs the update
+	// of a managed monitor with the same updater, whatever the state of the
+	// running sessions. The Hub shows "needs a newer Linux Worker" without it.
+	FeatureHarnessUpdatesV1 = "harness.updates.v1"
 	// FeatureSessionInstanceV1 is reserved for the whole instance contract:
 	// instance ids in sessions_list, instance-aware session events, and the
 	// refusal of a target that names another instance than the session behind

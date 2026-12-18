@@ -97,6 +97,9 @@ func (e *Executor) Features() []string {
 	if e.handles(ops.OpUsageContextClear) {
 		out = append(out, proto.FeatureUsageContextClearV1)
 	}
+	if e.handles(ops.OpHarnessUpdates) {
+		out = append(out, proto.FeatureHarnessUpdatesV1)
+	}
 	if e.keepService() != nil {
 		out = append(out, proto.FeatureSessionKeepV1)
 	}

@@ -73,6 +73,8 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 		return []string{proto.FeatureAppInstallV1}
 	case OpUsageMaintenance:
 		return []string{proto.FeatureUsageMonitorV1, proto.FeatureUsageMaintenanceV1}
+	case OpHarnessUpdates:
+		return []string{proto.FeatureHarnessUpdatesV1}
 	case OpUsageContextClear:
 		return []string{proto.FeatureUsageMonitorV1, proto.FeatureUsageContextClearV1}
 	case OpWorkerUsage:

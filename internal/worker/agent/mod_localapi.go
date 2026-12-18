@@ -270,7 +270,7 @@ func (l localExecutor) openCodexMonitor(ctx context.Context, rq localapi.Request
 }
 
 func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progress func(json.RawMessage)) (json.RawMessage, error) {
-	if base, _ := localapi.SplitOp(rq.Op); base == ops.OpUsageMaintenance || base == ops.OpUsageContextClear {
+	if base, _ := localapi.SplitOp(rq.Op); base == ops.OpUsageMaintenance || base == ops.OpUsageContextClear || base == ops.OpHarnessUpdates {
 		return nil, l.protoError(base, apiErr(proto.CodeForbidden, "", "only the Hub usage scheduler can request harness maintenance"))
 	}
 	if rq.Op == OpLocalCodexMonitor {

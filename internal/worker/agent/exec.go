@@ -154,6 +154,10 @@ type Executor struct {
 	// apkUpdateBusy serializes both Android APK update paths.
 	apkUpdateBusy atomic.Bool
 
+	// harnessUpdates runs the scheduled vendor updates of the harness
+	// installations; nil until the harness updates module attaches it.
+	harnessUpdates atomic.Pointer[harnessUpdater]
+
 	// mem keeps the completed write results that the database could not
 	// store, so that a duplicate request id still finds the precise answer
 	// (see write).

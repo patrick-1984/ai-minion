@@ -8,11 +8,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
+	"time"
 )
 
 const conversation = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
@@ -83,6 +86,8 @@ func main() {
 			record(home, "app-start", v)
 		}
 		accountServer(home, v, dedicated, scratch, true)
+	case len(args) == 1 && args[0] == "update":
+		vendorUpdate(home)
 	case filepath.Base(os.Args[0]) == "codex":
 		fmt.Println("Codex fixture", v)
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -258,4 +263,100 @@ func claudeConsole(home, version string) {
 			os.Exit(6)
 		}
 	}
+}
+
+// vendorUpdate stands in for "codex update" and "claude update": it installs
+// the version named in <launcher>-update.fixture beside the running release
+// (a new standalone release with its selector switched, a replaced npm
+// package or a new native Claude version) the way the vendors' updaters do.
+// It records its environment keys and refuses an open input.
+func vendorUpdate(home string) {
+	var keys []string
+	for _, e := range os.Environ() {
+		k, _, _ := strings.Cut(e, "=")
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	record(home, "update-env", strings.Join(keys, ","))
+	if in, _ := io.ReadAll(os.Stdin); len(in) != 0 {
+		os.Exit(9)
+	}
+	exists := func(name string) bool { _, err := os.Stat(filepath.Join(home, name)); return err == nil }
+	if exists("update-hang.fixture") {
+		time.Sleep(time.Hour)
+	}
+	if exists("update-fail.fixture") {
+		record(home, "update", "failed")
+		os.Exit(7)
+	}
+	name := filepath.Base(os.Args[0])
+	if name == "codex.js" {
+		name = "codex"
+	}
+	target, err := os.ReadFile(filepath.Join(home, name+"-update.fixture"))
+	if err != nil {
+		record(home, "update", "current")
+		return
+	}
+	version := strings.TrimSpace(string(target))
+	self, err := os.ReadFile("/proc/self/exe")
+	exe, linkErr := os.Readlink("/proc/self/exe")
+	if err != nil || linkErr != nil {
+		os.Exit(3)
+	}
+	marker := "\nfixture-" + "release="
+	cut := strings.LastIndex(string(self), marker)
+	if cut < 0 {
+		os.Exit(3)
+	}
+	data := []byte(string(self[:cut]) + marker + version + "\n")
+	replace := func(path string, content []byte, perm os.FileMode) {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			os.Exit(3)
+		}
+		temp := path + ".update"
+		if os.WriteFile(temp, content, perm) != nil || os.Rename(temp, path) != nil {
+			os.Exit(3)
+		}
+	}
+	switch {
+	case name == "claude":
+		dataHome := os.Getenv("XDG_DATA_HOME")
+		if dataHome == "" {
+			dataHome = filepath.Join(home, ".local", "share")
+		}
+		path := filepath.Join(dataHome, "claude", "versions", version)
+		replace(path, data, 0o700)
+		launcher := filepath.Join(home, ".local", "bin", "claude")
+		_ = os.Remove(launcher + ".pending")
+		if os.Symlink(path, launcher+".pending") != nil || os.Rename(launcher+".pending", launcher) != nil {
+			os.Exit(3)
+		}
+	case strings.Contains(exe, "/node_modules/@openai/codex/"):
+		pkg, _, _ := strings.Cut(exe, "/node_modules/@openai/codex/")
+		pkg += "/node_modules/@openai/codex"
+		_ = filepath.WalkDir(pkg, func(path string, d fs.DirEntry, err error) error {
+			if err == nil && d.Type().IsRegular() && (d.Name() == "codex" || d.Name() == "codex.js") {
+				replace(path, data, 0o700)
+			}
+			return nil
+		})
+		replace(filepath.Join(pkg, "package.json"), []byte(fmt.Sprintf(`{"name":"@openai/codex","version":%q,"bin":{"codex":"bin/codex.js"}}`, version)), 0o600)
+	default:
+		release := filepath.Dir(filepath.Dir(exe))
+		root := filepath.Dir(filepath.Dir(release))
+		_, triple, _ := strings.Cut(filepath.Base(release), "-")
+		dir := filepath.Join(root, "releases", version+"-"+triple)
+		replace(filepath.Join(dir, "bin", "codex"), data, 0o700)
+		replace(filepath.Join(dir, "bin", "codex-code-mode-host"), []byte("helper"), 0o700)
+		replace(filepath.Join(dir, "codex-path", "rg"), []byte("search"), 0o700)
+		replace(filepath.Join(dir, "codex-resources", "bwrap"), []byte("sandbox helper"), 0o700)
+		replace(filepath.Join(dir, "codex-package.json"), []byte(fmt.Sprintf(`{"layoutVersion":1,"version":%q,"target":%q,"variant":"codex","entrypoint":"bin/codex","resourcesDir":"codex-resources","pathDir":"codex-path"}`, version, triple)), 0o600)
+		_ = os.Remove(filepath.Join(root, ".current.update"))
+		if os.Symlink(dir, filepath.Join(root, ".current.update")) != nil || os.Rename(filepath.Join(root, ".current.update"), filepath.Join(root, "current")) != nil {
+			os.Exit(3)
+		}
+		replace(filepath.Join(root, "auto-update-version"), []byte(filepath.Base(dir)+"\n"), 0o600)
+	}
+	record(home, "update", version)
 }
