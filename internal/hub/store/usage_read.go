@@ -236,7 +236,8 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 		bind = append(bind, bucketOwner, args.After, args.After, args.BucketID, args.BucketID, bucketOwner, args.BucketID)
 	case "workers":
 		q = usageVisible + `SELECT v.id,v.name,nullif(u.observed_at,0),u.inventory,coalesce(u.status,'waiting'),u.inventory_at,` +
-			usageWorkerProfiles + ` FROM visible v LEFT JOIN usage_workers u ON u.worker_id=v.id WHERE v.id>? ORDER BY v.id`
+			usageWorkerProfiles + `,h.report,nullif(h.reported_at,0),coalesce(h.enabled,1) FROM visible v LEFT JOIN usage_workers u ON u.worker_id=v.id
+ LEFT JOIN worker_harness_updates h ON h.worker_id=v.id WHERE v.id>? ORDER BY v.id`
 		bind = append(bind, includeProfiles, usageWorkerProfilesLimit, args.After)
 	}
 
@@ -370,8 +371,22 @@ page:
 			var row ops.UsageWorkerRow
 			var inventory sql.NullString
 			var profiles string
-			if err := rows.Scan(&row.ID, &row.Name, &row.ObservedAt, &inventory, &row.Status, &row.InventoryAt, &profiles); err != nil {
+			var updates sql.NullString
+			var updatesOn bool
+			if err := rows.Scan(&row.ID, &row.Name, &row.ObservedAt, &inventory, &row.Status, &row.InventoryAt, &profiles,
+				&updates, &row.HarnessUpdatesAt, &updatesOn); err != nil {
 				return out, err
+			}
+			row.HarnessUpdatesOff = !updatesOn
+			if updates.Valid {
+				var report ops.HarnessUpdatesResult
+				if json.Unmarshal([]byte(updates.String), &report) == nil && report.Validate() == nil {
+					row.HarnessUpdates = &report
+				} else {
+					row.HarnessUpdatesAt = nil
+				}
+			} else {
+				row.HarnessUpdatesAt = nil
 			}
 			if profiles != "[]" {
 				var summaries []struct {

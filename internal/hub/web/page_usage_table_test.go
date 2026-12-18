@@ -201,7 +201,7 @@ func TestUsageMonitorMaintenancePreference(t *testing.T) {
 	srv := onbUser(t)
 	body := mainOf(t, onbGet(t, srv, "/usage?view=monitors").Body.String())
 	mustHave(t, body, "verified@example.test", "Stop managing", `data-control="quick-update" checked`, "Keep harness updated",
-		"Update installed. Waiting for a verified restart.", "Running version</dt><dd>1.2.3", "Available version</dt><dd>1.2.4", "Last maintenance check")
+		"Update installed; restarts when the session is idle.", "Running version</dt><dd>1.2.3", "Available version</dt><dd>1.2.4", "Last maintenance check")
 	for _, enabled := range []bool{true, false} {
 		form := url.Values{"for_user": {onbUserID}, "view": {"monitors"}, "monitor_worker": {onbWorkerID}, "monitor_session": {sid},
 			"monitor_account": {account}, "monitor_binding": {binding}, "monitor_revision": {onbInviteID}, "monitor_action": {"maintenance"}}

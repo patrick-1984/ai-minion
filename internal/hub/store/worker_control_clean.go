@@ -46,13 +46,14 @@ func (s *Store) DeleteSessionControlOfWorker(ctx context.Context, ex Execer, wor
 	}
 	// And the Unattended preset an administrator assigned (C1) with its
 	// delivery state (D10), and the Android update attempt sent with an
-	// administrator's rights (AND-04). The tables are newer than archives a
+	// administrator's rights (AND-04), and the Hub's switch of the scheduled
+	// harness updates with the Worker's last record of them. The tables are newer than archives a
 	// restore applies withdrawals to, so each delete runs only where its
 	// table exists.
 	q, canQuery := ex.(interface {
 		QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 	})
-	for _, table := range []string{"worker_unattended", "worker_policy_delivery", "android_update_attempt"} {
+	for _, table := range []string{"worker_unattended", "worker_policy_delivery", "android_update_attempt", "worker_harness_updates"} {
 		if canQuery {
 			var n int
 			if err := q.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?`, table).Scan(&n); err != nil {

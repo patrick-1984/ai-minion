@@ -144,10 +144,15 @@ func registerUsageCollection(ctx context.Context, env *Env, st *store.Store, r *
 	if err != nil {
 		return err
 	}
+	harnessUpdates, err := registerHarnessUpdates(env, st, r, svc, rt)
+	if err != nil {
+		return err
+	}
 	run, cancel := context.WithCancel(ctx)
 	var mu sync.Mutex
 	var group sync.WaitGroup
 	env.OnStart(func(context.Context) error {
+		group.Go(func() { harnessUpdates.run(run) })
 		group.Go(func() { monitors.run(run) })
 		group.Go(func() { monitors.runMaintenance(run) })
 		group.Go(func() { monitors.runContextClear(run) })

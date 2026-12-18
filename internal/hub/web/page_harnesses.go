@@ -18,8 +18,10 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/proto"
 )
 
 const harnessesPath = "/harnesses"
@@ -66,6 +68,9 @@ func harnessLabel(key string) string {
 type harnessCell struct {
 	Text, Tone string
 	Missing    bool
+	// Update is the last scheduled update check of this harness on this
+	// Worker, in plain words; empty when there is none to show.
+	Update string
 }
 
 type harnessRow struct {
@@ -74,10 +79,17 @@ type harnessRow struct {
 	Scanned         template.HTML
 	Cells           []harnessCell
 	Missing         bool
+	// Updates is the one passive line about the Worker's scheduled
+	// harness updates; UpdatesOn and CanSwitch drive its switch.
+	Updates              string
+	UpdatesOn, CanSwitch bool
 }
 
 type harnessPage struct {
 	Scope, MineURL, AllURL, RefreshURL, ScanURL, ChooseURL, ClearURL, UsageURL string
+	UpdatesURL                                                                 string
+	// Span is the number of columns of the matrix (Worker, harnesses, last checked).
+	Span int
 	ForUser                                                                    string
 	CanFilter, ShowOwner, OnlyMissing, Private, HasWorkers                     bool
 	Vendors                                                                    []harnessVendor
@@ -126,13 +138,89 @@ func harnessCellFor(w ops.WorkerInfo, row *ops.UsageWorkerRow, key string) harne
 			if h.Version != "" {
 				text += " v" + h.Version
 			}
-			return harnessCell{Text: text, Tone: "positive"}
+			return withUpdate(harnessCell{Text: text, Tone: "positive"}, row, key)
 		case "unsupported":
 			return unknown("not supported by this Worker")
 		}
 		return harnessCell{Text: "Missing", Tone: "warning", Missing: true}
 	}
 	return unknown("not in this scan")
+}
+
+// harnessUpdateText says what the last scheduled update check of one
+// harness did, in plain words.
+func harnessUpdateText(h ops.HarnessUpdateState) string {
+	switch h.Outcome {
+	case ops.HarnessUpdateUpdated:
+		if h.Previous != "" {
+			return "Updated " + h.Previous + " to " + h.Installed
+		}
+		return "Updated to " + h.Installed
+	case ops.HarnessUpdateCurrent:
+		return "Up to date"
+	case ops.HarnessUpdateFailed:
+		if h.ExitCode > 0 {
+			return "Update failed (exit " + strconv.Itoa(h.ExitCode) + "); retried at the next check"
+		}
+		return "Update failed; retried at the next check"
+	case ops.HarnessUpdateTimeout:
+		return "Update timed out; retried at the next check"
+	case ops.HarnessUpdateUnverified:
+		return "Updated, but the new version could not be verified"
+	case ops.HarnessUpdateSkipped:
+		switch h.Detail {
+		case ops.HarnessUpdateDetailManaged:
+			return "Skipped: installation managed by the host or a policy"
+		case ops.HarnessUpdateDetailProtected:
+			return "Skipped: installation of another user"
+		case ops.HarnessUpdateDetailServer:
+			return "Skipped: a managed Codex background server would be restarted"
+		case ops.HarnessUpdateDetailUnsupported:
+			return "Skipped: no unattended updater"
+		}
+		return "Skipped: installation not verified"
+	}
+	return ""
+}
+
+// harnessUpdatesLine is the passive line of one Worker's scheduled updates.
+func harnessUpdatesLine(w ops.WorkerInfo, row *ops.UsageWorkerRow) (string, bool, bool) {
+	feature := slices.Contains(w.Features, proto.FeatureHarnessUpdatesV1)
+	switch {
+	case row != nil && row.HarnessUpdatesOff:
+		return "Automatic harness updates are off for this Worker on the Hub.", false, true
+	case !feature && (row == nil || row.HarnessUpdates == nil):
+		if !w.Online {
+			return "Automatic harness updates: not reported yet (offline).", true, true
+		}
+		return "Automatic harness updates need a newer Linux Worker.", true, false
+	case row == nil || row.HarnessUpdates == nil:
+		return "Automatic harness updates are on; waiting for the Worker's first report.", true, true
+	case !row.HarnessUpdates.LocalEnabled:
+		return "Automatic harness updates are off on the Worker (minion worker config set harness_updates on to resume).", true, true
+	}
+	line := "Claude Code and Codex are updated with their own updaters every " +
+		strconv.FormatInt(max(row.HarnessUpdates.IntervalSecs/3600, 1), 10) + " hours"
+	if next := row.HarnessUpdates.NextCheckAt; next != nil {
+		line += "; next check " + time.UnixMilli(*next).UTC().Format("Jan 2 15:04 UTC")
+	}
+	return line + ". Running sessions use the new version when they start again; managed monitors with Keep harness updated restart when idle.", true, true
+}
+
+// withUpdate adds the last scheduled update check of the harness.
+func withUpdate(c harnessCell, row *ops.UsageWorkerRow, key string) harnessCell {
+	if row == nil || row.HarnessUpdates == nil {
+		return c
+	}
+	for _, h := range row.HarnessUpdates.Harnesses {
+		if h.Name == key {
+			c.Update = harnessUpdateText(h)
+			if c.Update != "" && h.CheckedAt != nil {
+				c.Update += " (" + time.UnixMilli(*h.CheckedAt).UTC().Format("Jan 2 15:04 UTC") + ")"
+			}
+		}
+	}
+	return c
 }
 
 func harnessesScope(r *http.Request) (all, canFilter bool) { return dashboardScope(r) }
@@ -192,6 +280,7 @@ func harnessesPageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 		MineURL: harnessQuery(false, missing), AllURL: harnessQuery(true, missing), RefreshURL: harnessQuery(all, missing),
 		ScanURL: harnessesPath + "/scan" + harnessQuery(all, false)[len(harnessesPath):], ClearURL: harnessQuery(all, false),
 		ChooseURL: harnessesPath + "/choose" + harnessQuery(all, missing)[len(harnessesPath):], UsageURL: usagePath + "?view=workers",
+		UpdatesURL: harnessesPath + "/updates",
 	}
 	if all {
 		p.Scope = scopeAll
@@ -218,6 +307,7 @@ func harnessesPageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	for _, k := range cols {
 		p.Columns = append(p.Columns, harnessLabel(k))
 	}
+	p.Span = len(p.Columns) + 2
 	workers, err := harnessWorkers(r, c, all)
 	if err != nil {
 		return nil, err
@@ -231,6 +321,7 @@ func harnessesPageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	for _, w := range workers {
 		row := harnessRow{ID: w.ID, Name: w.Name, Owner: w.Owner, Online: w.Online, Scanned: checkedTime(nil, "Not scanned")}
 		ur := inv[w.ID]
+		row.Updates, row.UpdatesOn, row.CanSwitch = harnessUpdatesLine(w, ur)
 		if ur != nil && ur.InventoryAt != nil {
 			row.Scanned = checkedTime(ur.InventoryAt, "Not scanned")
 			if newest == nil || *ur.InventoryAt > *newest {
@@ -276,6 +367,15 @@ func harnessesPost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUse
 			}
 		}
 		writeOp(w, r, c, ops.OpAccountPrefsSet, ops.AccountPrefsSetArgs{WriteArgs: newWriteArgs(), WantedHarnesses: &names}, "Your harness choice is saved.")
+	case "updates":
+		worker := r.PostFormValue("worker")
+		enabled := r.PostFormValue("enabled") == "on"
+		text := "Automatic harness updates are off for this Worker."
+		if enabled {
+			text = "Automatic harness updates are on for this Worker."
+		}
+		w.Header().Set("HX-Trigger", "harnesses-checked")
+		writeOp(w, r, c, ops.OpWorkerHarnessUpdatesSet, ops.WorkerHarnessUpdatesSetArgs{WriteArgs: newWriteArgs(), WorkerID: worker, Enabled: enabled}, text)
 	case "scan":
 		all, _ := harnessesScope(r)
 		workers, err := harnessWorkers(r, c, all)
