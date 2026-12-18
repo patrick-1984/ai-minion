@@ -10,7 +10,7 @@ The claim admits a due Claude selection only while no quota attempt, harness upd
 
 ## Dispatch
 
-The Hub audits the reservation (`usage_monitor.context_clear`, outcome `reserved`) before it can send. It sends only to a connected Worker of the same owner with `usage.monitor.v1`, `usage.context_clear.v1` and the announced operation, on the scheduler path the Worker router already uses for maintenance. A watcher cancels the call when the attempt stops being current. Once the request may have been written, an error or malformed reply is uncertain, except an error frame that proves the request was refused before the clear could run (forbidden or preview-only, not shared, paused, unknown operation, invalid arguments). A withdrawal of access while the request ran stays uncertain. The final audit record carries only the closed outcome.
+The Hub audits the reservation (`usage_monitor.context_clear`, outcome `reserved`) before it can send. It sends only to a connected Worker of the same owner with `usage.monitor.v1`, `usage.context_clear.v1` and the announced operation, on the scheduler path the Worker router already uses for maintenance. A watcher cancels the call when the attempt stops being current. Once the request may have been written, an error or malformed reply is uncertain, except an error frame that proves the request was refused before the clear could run (forbidden or preview-only, not shared, paused, no free operation slot, unknown operation, invalid arguments). A withdrawal of access while the request ran stays uncertain. The final audit record carries only the closed outcome.
 
 ## Worker guards
 
@@ -25,6 +25,10 @@ The operation is accepted only with the authenticated scheduler link of the curr
 - `monitorComposer` and `ConfirmUsageMonitorIdle`: the current Claude composer is empty and the tmux server confirms the exact editor row, caret, detached session and active pane.
 
 Everything is checked under the Worker's maintenance lock and the pane lock, and again after the receipt is recorded, immediately before the keys: the lifecycle snapshot and the composer digest must not have changed. The new tmux method `ClearUsageMonitor` evaluates the editor predicate, the expected session name, a single pane and a single window in the same `if-shell` command queue as `send-keys -l /clear` and `Enter`, so a rename to an unshared name refuses.
+
+From the last re-reads through the keys the Worker holds the pane lock and its store's write lock (an immediate transaction). Share changes from the Hub and from `minion worker config share`, and the lifecycle events of the Claude hooks, are committed through that store, so they land either before the re-reads and refuse the clear, or after the keys. The last re-reads run in this order: the credential generation of the account proof, one lifecycle snapshot, the share and access policy. A change that lands within the few milliseconds between the last check and the keys and is not serialized by the store, such as a credential file written by another process, is not caught; the command typed is only `/clear`.
+
+Known limits: a clear cancelled by switching off after the keys were sent is recorded as uncertain on the Hub, while the Worker's local record keeps the confirmed outcome. A clear started by hand in the same process whose hook reports after the scheduled keys can confirm the scheduled attempt.
 
 A conversation whose lifecycle shows a start and no turn is reported `fresh` and left alone. The Worker reads only the projected lifecycle flag `TurnSeen`. It adds no probe and does not read the conversation or its context size.
 

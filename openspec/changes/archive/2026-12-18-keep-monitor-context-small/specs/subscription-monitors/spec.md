@@ -69,7 +69,7 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 
 #### Scenario: Record a refusal that proves nothing was typed
 
-- **WHEN** the Worker answers the sent request with a refusal issued before the clear could run, such as a preview-only Worker or an unshared session
+- **WHEN** the Worker answers the sent request with a refusal issued before the clear could run, such as a preview-only Worker, an unshared session or no free operation slot
 - **THEN** the Hub records the typed no-input outcome and tries again later instead of holding the selection
 
 [Source](../../../../../../internal/hub/server/usage_context_clear.go) · [TestUsageContextClearSchedulesAndRecordsOutcome](../../../../../../internal/hub/server/usage_context_clear_test.go)

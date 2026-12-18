@@ -37,6 +37,7 @@ func TestUsageContextClearSchedulesAndRecordsOutcome(t *testing.T) {
 		{"refused-before-send", "changed", true, 30 * time.Minute},
 		{"refused-after-send", "not_shared", true, time.Hour},
 		{"withdrawn-after-send", "uncertain", true, 0},
+		{"rate-limited-after-send", "busy", true, ops.UsageContextClearIdle},
 		{"cleared", "cleared", true, ops.UsageContextClearInterval},
 		{"fresh", "fresh", true, time.Hour},
 		{"recent", "recent", true, ops.UsageContextClearIdle},
@@ -130,6 +131,9 @@ func TestUsageContextClearSchedulesAndRecordsOutcome(t *testing.T) {
 					refusal := proto.NewError(proto.CodeForbidden, "the Worker is preview-only")
 					refusal.Details = json.RawMessage(`{"reason":"preview_only"}`)
 					return nil, refusal
+				case "rate-limited-after-send":
+					// Every operation slot of the Worker was busy: the handler never ran.
+					return nil, proto.NewError(proto.CodeRateLimited, "the Worker serves too many operations at once")
 				case "withdrawn-after-send":
 					// A withdrawal while the request ran proves nothing.
 					refusal := proto.NewError(proto.CodeForbidden, "access withdrawn")
