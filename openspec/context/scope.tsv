@@ -963,6 +963,10 @@ internal/hub/hubid/service.go	runtime	hub-identity
 internal/hub/hubid/service_test.go	test	hub-identity
 internal/hub/hubid/status.go	runtime	hub-identity
 internal/hub/hubid/util_test.go	fixture	hub-identity
+internal/hub/quota/history.go	runtime	hub-usage
+internal/hub/quota/insights.go	runtime	hub-usage
+internal/hub/quota/insights_test.go	test	hub-usage
+internal/hub/quota/worker.go	runtime	hub-usage
 internal/hub/selfupdate/docker.go	runtime	hub-updates
 internal/hub/selfupdate/replace.go	runtime	hub-updates
 internal/hub/selfupdate/selfupdate_test.go	test	hub-updates
@@ -1325,6 +1329,8 @@ internal/hub/store/usage_buckets.go	runtime	hub-usage
 internal/hub/store/usage_claude.go	runtime	hub-usage
 internal/hub/store/usage_claude_test.go	test	hub-usage
 internal/hub/store/usage_collector.go	runtime	hub-usage
+internal/hub/store/usage_insights.go	runtime	hub-usage
+internal/hub/store/usage_insights_test.go	test	hub-usage
 internal/hub/store/usage_limits_test.go	test	hub-usage
 internal/hub/store/usage_maintenance.go	runtime	subscription-monitors
 internal/hub/store/usage_maintenance_test.go	test	subscription-monitors
@@ -1341,6 +1347,8 @@ internal/hub/store/usage_scope_boundary_test.go	test	hub-usage
 internal/hub/store/usage_shared.go	runtime	hub-usage-readback
 internal/hub/store/usage_shared_test.go	test	hub-usage-readback
 internal/hub/store/usage_test.go	test	hub-usage
+internal/hub/store/usage_tokens.go	runtime	hub-usage
+internal/hub/store/usage_tokens_test.go	test	hub-usage
 internal/hub/store/usage_upstream_quota_test.go	test	hub-usage
 internal/hub/store/user_prefs.go	runtime	hub-accounts
 internal/hub/store/user_prefs_test.go	test	hub-accounts
@@ -1625,9 +1633,12 @@ internal/hub/web/testdata/rdp_test.js	test	rdp-desktops
 internal/hub/web/testdata/session_live_test.js	fixture	hub-session-console
 internal/hub/web/testdata/session_screen.golden	fixture	hub-session-console
 internal/hub/web/testdata/signed_in_page.golden	fixture	hub-accounts
+internal/hub/web/testdata/usage_saved_order_test.js	test	hub-usage
 internal/hub/web/testdata/usage_table_test.js	test	hub-usage
 internal/hub/web/testdata/workbench_ui_test.js	fixture	hub-interface-shell
 internal/hub/web/usage_disclosure.go	runtime	hub-usage
+internal/hub/web/usage_display_order_test.go	test	hub-usage
+internal/hub/web/usage_forecast.go	runtime	hub-usage
 internal/hub/web/usage_limit_rows_test.go	test	hub-usage
 internal/hub/web/usage_quota_boundary_test.go	test	hub-usage
 internal/hub/web/web.go	runtime	hub-interface-shell
@@ -1978,6 +1989,7 @@ internal/ops/hub_settings_test.go	test	hub-settings
 internal/ops/hub_trust.go	contract	hub-access
 internal/ops/hub_update.go	contract	hub-updates
 internal/ops/hub_usage.go	contract	hub-usage
+internal/ops/hub_usage_tokens.go	contract	hub-usage
 internal/ops/hub_worker_access.go	contract	hub-access
 internal/ops/hub_worker_access_test.go	test	hub-access
 internal/ops/hub_worker_app_update.go	contract	hub-android-updates

@@ -80,6 +80,88 @@ func TestUsageSummaryComparableProviderPeriodsAndUnits(t *testing.T) {
 	}
 }
 
+func TestUsageSummaryLastKnownWithinMeasuredCycle(t *testing.T) {
+	now := time.Date(2026, 12, 18, 8, 0, 0, 0, time.UTC)
+	nowMS := now.UnixMilli()
+	week, short := (7 * 24 * time.Hour).Milliseconds(), (5 * time.Hour).Milliseconds()
+	at := now.Add(-time.Hour).UnixMilli()
+	weeklyReset, shortReset := now.Add(3*24*time.Hour).UnixMilli(), now.Add(time.Hour).UnixMilli()
+	for _, tt := range []struct {
+		name        string
+		window      UsageWindow
+		accountTime int64
+		want        *UsageLastKnownMean
+	}{
+		{
+			name: "measured zero", accountTime: nowMS,
+			window: UsageWindow{Period: "rolling", DurationMS: &week, ResetsAt: &weeklyReset, MeasuredAt: at, UsedPercent: new(0.0)},
+			want:   &UsageLastKnownMean{Accounts: 1, OldestAt: at, NewestAt: at},
+		},
+		{
+			name: "legacy fixed short cycle", accountTime: at,
+			window: UsageWindow{Period: "fixed", DurationMS: &short, ResetsAt: &shortReset, UsedPercent: new(19.0)},
+			want:   &UsageLastKnownMean{MeanUsedPercent: 19, Accounts: 1, OldestAt: at, NewestAt: at},
+		},
+		{
+			name: "expired exactly at reset", accountTime: at,
+			window: UsageWindow{Period: "rolling", DurationMS: &week, ResetsAt: &nowMS, UsedPercent: new(54.0)},
+		},
+		{
+			name: "recorded before the current cycle", accountTime: nowMS,
+			window: UsageWindow{Period: "rolling", DurationMS: &week, ResetsAt: &weeklyReset, MeasuredAt: now.Add(-5 * 24 * time.Hour).UnixMilli(), UsedPercent: new(54.0)},
+		},
+		{
+			name: "unstarted cycle", accountTime: at,
+			window: UsageWindow{Period: "rolling", DurationMS: &week, ResetsAt: new(now.Add(8 * 24 * time.Hour).UnixMilli()), UsedPercent: new(54.0)},
+		},
+		{
+			name: "measurement after report", accountTime: at,
+			window: UsageWindow{Period: "rolling", DurationMS: &week, ResetsAt: &weeklyReset, MeasuredAt: nowMS, UsedPercent: new(54.0)},
+		},
+		{
+			name: "no reset", accountTime: at,
+			window: UsageWindow{Period: "rolling", DurationMS: &week, UsedPercent: new(54.0)},
+		},
+		{
+			name: "no duration", accountTime: at,
+			window: UsageWindow{Period: "rolling", ResetsAt: &weeklyReset, UsedPercent: new(54.0)},
+		},
+		{
+			name: "total despite reset", accountTime: at,
+			window: UsageWindow{Period: "total", DurationMS: &week, ResetsAt: &weeklyReset, UsedPercent: new(54.0)},
+		},
+		{
+			name: "unknown utilization", accountTime: at,
+			window: UsageWindow{Period: "rolling", DurationMS: &week, ResetsAt: &weeklyReset},
+		},
+		{
+			name: "malformed utilization", accountTime: at,
+			window: UsageWindow{Period: "rolling", DurationMS: &week, ResetsAt: &weeklyReset, UsedPercent: new(math.NaN())},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.window.Scope = "general"
+			account := UsageAccount{ID: UsageID("last-known"), Provider: "Anthropic", AuthMode: "subscription",
+				ObservedAt: tt.accountTime, Windows: []UsageWindow{tt.window}}
+			out := SummarizeUsage([]UsageAccountRow{{UsageAccount: account}}, now)
+			if len(out.Groups) != 1 {
+				t.Fatalf("unexpected groups: %+v", out.Groups)
+			}
+			g := out.Groups[0]
+			stale := 1
+			if tt.window.UsedPercent == nil {
+				stale = 0
+			}
+			if g.Known != 0 || g.MeanUsedPercent != nil || g.Stale != stale || g.Unknown != 1-stale {
+				t.Fatalf("fresh mean or coverage changed: %+v", g)
+			}
+			if (g.LatestKnown == nil) != (tt.want == nil) || g.LatestKnown != nil && *g.LatestKnown != *tt.want {
+				t.Fatalf("last-known mean = %+v, want %+v", g.LatestKnown, tt.want)
+			}
+		})
+	}
+}
+
 func TestUsageProviderAliasesShareQuotaCohort(t *testing.T) {
 	now := time.Now()
 	pct := 40.

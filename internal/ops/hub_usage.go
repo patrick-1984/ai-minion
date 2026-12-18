@@ -77,11 +77,59 @@ type UsageSource struct {
 	Label     string `json:"label"`
 }
 
+// UsageForecast is the predicted percentage consumed at a horizon from
+// UsageListResult.AsOf. A nil estimate has a reason and no risk colour.
+type UsageForecast struct {
+	Hours       int      `json:"hours"`
+	UsedPercent *float64 `json:"used_percent"`
+	Risk        string   `json:"risk,omitempty"` // green, amber, red
+	Status      string   `json:"status"`         // estimated, reset, stale, early, unknown
+}
+
+// UsageLookback compares the measured change ending at the last reading
+// with an even budget for the actual interval, not a calendar hour.
+type UsageLookback struct {
+	Hours       int                  `json:"hours"`
+	Status      string               `json:"status"` // measured, reset_boundary, insufficient_history, unknown
+	Observation *UsagePaceComparison `json:"observation,omitempty"`
+}
+
+type UsagePaceComparison struct {
+	From              int64   `json:"from"`
+	To                int64   `json:"to"`
+	CoveredMS         int64   `json:"covered_ms"`
+	UsedPoints        float64 `json:"used_points"`
+	ExpectedPoints    float64 `json:"expected_points"`
+	BudgetDeltaPoints float64 `json:"budget_delta_points"`
+	PaceDeltaPercent  float64 `json:"pace_delta_percent"`
+	Pace              string  `json:"pace"`
+}
+
+// UsageWindowInsight belongs to one window of an authorized account row,
+// at the same index. It is never accepted from a Worker as a measurement.
+type UsageWindowInsight struct {
+	Reading             string          `json:"reading"` // current, older, reset, unknown
+	ExpectedUsedPercent *float64        `json:"expected_used_percent"`
+	BudgetDeltaPoints   *float64        `json:"budget_delta_points"`
+	Lookbacks           []UsageLookback `json:"lookbacks"`
+	MeasuredAt          int64           `json:"measured_at"`
+	ResetInMS           *int64          `json:"reset_in_ms"`
+	ElapsedPercent      *float64        `json:"elapsed_percent"`
+	WeekPositionPercent *float64        `json:"week_position_percent,omitempty"`
+	PaceDeltaPercent    *float64        `json:"pace_delta_percent"`
+	Pace                string          `json:"pace"`            // too_fast, too_slow, on_target, exhausted, stale, early, unknown
+	Basis               string          `json:"basis,omitempty"` // cycle_average, recent_trend, exhausted
+	Forecasts           []UsageForecast `json:"forecasts"`
+}
+
 type UsageAccountRow struct {
-	Alias     string          `json:"alias,omitempty"`
-	Position  int             `json:"position"`
-	Sources   []UsageSource   `json:"sources,omitempty"`
-	Collector *UsageCollector `json:"collector,omitempty"`
+	WorkerShortID  string               `json:"worker_short_id,omitempty"`
+	WorkerName     string               `json:"worker_name,omitempty"`
+	WindowInsights []UsageWindowInsight `json:"window_insights,omitempty"`
+	Alias          string               `json:"alias,omitempty"`
+	Position       int                  `json:"position"`
+	Sources        []UsageSource        `json:"sources,omitempty"`
+	Collector      *UsageCollector      `json:"collector,omitempty"`
 	UsageAccount
 	WorkerID string `json:"worker_id"` // origin of the most recent authorized observation
 	BucketID string `json:"bucket_id,omitempty"`

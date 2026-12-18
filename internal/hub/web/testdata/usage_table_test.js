@@ -33,7 +33,11 @@ const matches = [
 ];
 const source = node({'data-usage-refresh': true});
 const fired = [];
+const pendingTimers = new Map();
+let timerID = 0;
 let busyPanel = false;
+let editing = false;
+let readOnlyOpen = false;
 let rowControls = [];
 const page = {
   ...listeners(),
@@ -47,6 +51,7 @@ const page = {
   querySelector(selector) {
     if (selector === '[data-usage-select-all]') return all;
     if (selector.includes(':popover-open') && busyPanel) return node();
+    if (selector.includes('[data-usage-protect]') && (editing || (readOnlyOpen && !selector.includes(':not(')))) return node();
     return null;
   },
 };
@@ -56,12 +61,19 @@ const document = {
 };
 const el = (name) => names.get('usage-' + name);
 const tray = ['page', 'batch-open', 'batch', 'batch-submit', 'batch-cancel', 'selected', 'selected-count', 'candidate-filter',
-  'candidate-search', 'search-count', 'candidates-no-match'];
+  'candidate-search', 'search-count', 'candidates-no-match', 'refresh-progress'];
 for (const name of tray) names.set('usage-' + name, node());
 names.set('usage-page', page);
 names.set('usage-selected', form);
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/usage.js'), 'utf8'), {
-  document, window: {htmx: {trigger(_el, name) { fired.push(name); }}}, setTimeout(fn) { fn(); },
+  document, window: {htmx: {trigger(_el, name, detail) { fired.push(detail?.usageManual ? 'manual' : name); }}},
+  setTimeout(fn, delay = 0) {
+    if (!delay) { fn(); return; }
+    const id = ++timerID;
+    pendingTimers.set(id, {fn, delay});
+    return id;
+  },
+  clearTimeout(id) { pendingTimers.delete(id); },
 });
 
 function click(id) { page.fire('click', {target: {closest: (selector) => selector === '#usage-' + id}}); }
@@ -133,3 +145,111 @@ assert.equal(inline.defaultChecked, true, 'committed checkbox state becomes the 
 inline.checked = false;
 afterSetting(false, null);
 assert.equal(inline.checked, true, 'a lost response restores the last confirmed state');
+
+const refreshForm = node({'data-usage-refresh-submit': true});
+const averagesID = 'usage-account-averages';
+const reviewID = 'usage-review';
+const region = {
+  id: 'usage-subscription-data',
+  contains: () => false,
+  querySelectorAll: () => readOnlyOpen ? [{id: averagesID}, {id: reviewID}] : [],
+};
+function request(element, {manual = false, response = null} = {}) {
+  const xhr = { getResponseHeader: (name) => name === 'X-Usage-Refresh' ? response : null };
+  const requestConfig = {elt: element, triggeringEvent: {detail: {usageManual: manual}}};
+  return (kind, extra = {}) => {
+    const detail = {elt: element, xhr, requestConfig, target: region, shouldSwap: true, successful: true, ...extra};
+    const event = {detail, prevented: false, preventDefault() { this.prevented = true; }};
+    document.body.fire('htmx:' + kind, event);
+    return event;
+  };
+}
+function manualRead() {
+  const read = request(source, {manual: true});
+  assert.equal(read('beforeRequest').prevented, false);
+  read('beforeSend');
+  return read;
+}
+function runTimer(delay) {
+  const entry = Array.from(pendingTimers).find(([, timer]) => timer.delay === delay);
+  assert.ok(entry, `expected timer at ${delay}ms`);
+  pendingTimers.delete(entry[0]);
+  entry[1].fn();
+}
+
+busyPanel = false;
+document.activeElement = null;
+const oldRead = request(source);
+oldRead('beforeSend');
+const ready = request(refreshForm, {response: 'ready'});
+const initialTriggers = fired.length;
+ready('beforeSend');
+ready('beforeSwap');
+assert.equal(fired.length, initialTriggers, 'posting alone does not dispatch a data read');
+ready('afterRequest');
+assert.equal(fired.length, initialTriggers, 'manual read waits behind the existing data GET');
+assert.equal(oldRead('beforeSwap').detail.shouldSwap, false, 'a read started before the newer POST cannot overwrite the view');
+assert.equal(el('refresh-progress').textContent, 'Updating view…');
+readOnlyOpen = true;
+oldRead('afterRequest');
+assert.equal(fired.at(-1), 'manual', 'POST completion eventually dispatches an explicit data read');
+assert.equal(refresh('beforeRequest').prevented, true, 'background reads defer while readonly detail is open');
+
+const pending = manualRead();
+editing = true;
+assert.equal(pending('beforeSwap').detail.shouldSwap, false, 'an edit opened in flight blocks even an explicit swap');
+pending('afterRequest');
+assert.match(el('refresh-progress').textContent, /waiting for editing/i);
+editing = false;
+const beforeResume = fired.length;
+page.fire('toggle', {});
+assert.equal(fired.length, beforeResume + 1);
+assert.equal(fired.at(-1), 'manual', 'finishing the edit resumes the pending explicit read');
+const read = manualRead();
+assert.equal(read('beforeSwap').detail.shouldSwap, true, 'explicit read can refresh readonly review');
+const nextAverages = node({tagName: 'DETAILS', open: false});
+const nextReview = node({showPopover() { this.open = true; }});
+names.set(averagesID, nextAverages);
+names.set(reviewID, nextReview);
+read('afterSwap');
+read('afterRequest');
+assert.equal(nextAverages.open, true, 'the refreshed Account averages stays open');
+assert.equal(nextReview.open, true, 'the refreshed readonly account details stays open');
+assert.equal(el('refresh-progress').textContent, 'Updated');
+assert.deepEqual(Array.from(pendingTimers.values(), (timer) => timer.delay), [4500], 'ordinary refresh does not add quota follow-ups');
+
+const queued = request(refreshForm, {response: 'queued'});
+queued('beforeSend');
+queued('afterRequest');
+assert.deepEqual(Array.from(pendingTimers.values(), (timer) => timer.delay), [5000, 16000, 40000]);
+const first = manualRead();
+first('beforeSwap');
+first('afterSwap');
+first('afterRequest');
+assert.match(el('refresh-progress').textContent, /checking for quota readings/i);
+for (const delay of [5000, 16000, 40000]) {
+  const beforeFollowup = fired.length;
+  runTimer(delay);
+  assert.equal(fired.length, beforeFollowup + 1);
+  assert.equal(fired.at(-1), 'manual', 'queued quotas trigger bounded reads of the existing view');
+  const followup = manualRead();
+  followup('beforeSwap');
+  followup('afterSwap');
+  followup('afterRequest');
+}
+assert.deepEqual(Array.from(pendingTimers.values(), (timer) => timer.delay), [4500]);
+runTimer(4500);
+assert.equal(el('refresh-progress').textContent, '', 'the completed notice clears');
+
+const refused = request(refreshForm);
+refused('beforeSend');
+const beforeRefusal = fired.length;
+refused('afterRequest', {successful: false});
+assert.equal(fired.length, beforeRefusal, 'a failed POST does not kick off quota reads');
+assert.equal(el('refresh-progress').textContent, 'Could not request a refresh.');
+assert.deepEqual(Array.from(pendingTimers.values(), (timer) => timer.delay), [4500]);
+
+const noUpdate = request(refreshForm);
+noUpdate('beforeSend');
+noUpdate('afterRequest');
+assert.equal(fired.length, beforeRefusal, 'a response without the refresh header leaves data untouched');

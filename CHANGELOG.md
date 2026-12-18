@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.21
+
+- [Usage](docs/guides/usage.md#read-your-budget-at-a-glance) compares each subscription with its own reset, marks the current point in the week and shows remaining time, recent spending and forecasts. The authenticated Hub API returns the same measures and running-session token coverage.
+- The two account lists show private display names, numeric ordering and compact Worker IDs. Refresh updates open averages and reads delayed quota results in place. Older measurements show their age and eligible groups retain a dated last-known average.
+- This release updates only the Hub image. Workers and all other payloads retain their previous signed builds.
+
 ## v0.35.20
 
 - [Usage](docs/guides/usage.md) retries a temporary Claude quota failure on the normal five-minute schedule and shows the next eligible check. Account-wide and model-specific limits have separate rows with Warsaw times. The Hub fingerprint fits beside the navigation controls.

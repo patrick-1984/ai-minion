@@ -3,7 +3,11 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"html"
+	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -226,5 +230,342 @@ func TestUsageHTTPMetadataDoesNotRouteOfflineConsole(t *testing.T) {
 		if code == http.StatusOK || !strings.Contains(body, "worker_offline") {
 			t.Fatalf("console snapshot was not refused for an offline Worker: %d %s", code, body)
 		}
+	}
+}
+
+func TestUsageHTTPLastKnownAveragesKeepScopeAndFreshMean(t *testing.T) {
+	d, _ := startUsageHTTPHub(t)
+	rootID, bobID := d.userID("root"), d.user("bob")
+	root, _ := d.login("root")
+	bob, _ := d.login("bob")
+	rootWorker := d.enrol("root-workstation", rootID, store.WorkerKindPrivate)
+	bobWorker := d.enrol("bob-laptop", bobID, store.WorkerKindPrivate)
+	now := time.Now().Truncate(time.Millisecond)
+	oldest, newest := now.Add(-time.Hour), now.Add(-30*time.Minute)
+	window := func(scope string, reset time.Time, used *float64) ops.UsageWindow {
+		return ops.UsageWindow{Scope: scope, Period: "rolling", DurationMS: new((7 * 24 * time.Hour).Milliseconds()),
+			ResetsAt: new(reset.UnixMilli()), UsedPercent: used}
+	}
+	account := func(id string, at time.Time, windows ...ops.UsageWindow) ops.UsageAccount {
+		return ops.UsageAccount{ID: ops.UsageID("weekly-fixture", id), Provider: "Anthropic", AuthMode: "subscription",
+			Source: "claude-usage", ObservedAt: at.UnixMilli(), Windows: windows}
+	}
+	save := func(worker, owner string, accounts ...ops.UsageAccount) {
+		t.Helper()
+		if err := d.st.SaveUsage(t.Context(), worker, owner, ops.UsageReport{
+			Version: ops.UsageVersion, ObservedAt: now.UnixMilli(), Accounts: accounts,
+		}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	later := now.Add(48 * time.Hour)
+	save(bobWorker, bobID,
+		account("first", oldest, window("general", later, new(0.0)), window("model Fable", later, new(11.0))),
+		account("second", newest, window("general", later, new(24.0)), window("model Fable", later, new(39.0))),
+		account("expired", oldest, window("general", now.Add(-time.Minute), new(75.0))),
+		account("unknown", oldest, window("general", later, nil)),
+	)
+	save(rootWorker, rootID, account("fresh", now, window("general", later, new(51.0)), window("model Fable", later, new(71.0))))
+
+	read := func(headers map[string]string) map[string]ops.UsageWindowGroup {
+		t.Helper()
+		var got ops.UsageListResult
+		code, body, _ := d.hc.do(http.MethodGet, ops.RESTPrefix+ops.OpUsageList+"?section=overview", nil, headers)
+		if code != http.StatusOK {
+			t.Fatalf("read overview: %d %s", code, body)
+		}
+		if err := json.Unmarshal([]byte(body), &got); err != nil {
+			t.Fatal(err)
+		}
+		if got.Overview == nil || len(got.Overview.Groups) != 2 {
+			t.Fatalf("expected separate general and Fable cohorts: %s", body)
+		}
+		byScope := make(map[string]ops.UsageWindowGroup)
+		for _, g := range got.Overview.Groups {
+			byScope[g.Scope] = g
+		}
+		return byScope
+	}
+	bobGroups, rootGroups := read(bob), read(root)
+	for _, w := range []struct {
+		scope          string
+		stale, unknown int
+		last, fresh    float64
+	}{
+		{"general", 3, 1, 12, 51},
+		{"model Fable", 2, 2, 25, 71},
+	} {
+		last := bobGroups[w.scope]
+		want := ops.UsageLastKnownMean{MeanUsedPercent: w.last, Accounts: 2, OldestAt: oldest.UnixMilli(), NewestAt: newest.UnixMilli()}
+		if last.Known != 0 || last.Stale != w.stale || last.Unknown != w.unknown ||
+			last.MeanUsedPercent != nil || last.LatestKnown == nil || *last.LatestKnown != want {
+			t.Fatalf("unexpected all-stale %s cohort in private view: %+v, last known %+v", w.scope, last, last.LatestKnown)
+		}
+		fresh := rootGroups[w.scope]
+		if fresh.Known != 1 || fresh.Stale != w.stale || fresh.Unknown != w.unknown ||
+			fresh.MeanUsedPercent == nil || *fresh.MeanUsedPercent != w.fresh || fresh.LatestKnown != nil {
+			t.Fatalf("unexpected mixed %s cohort in domain view: %+v", w.scope, fresh)
+		}
+	}
+	warsaw, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	formatTime := func(at time.Time) string { return at.In(warsaw).Format("2 Jan 15:04 MST") }
+	for _, v := range []struct {
+		headers   map[string]string
+		want      []string
+		without   string
+		lastKnown int
+	}{
+		{bob, []string{"12.0%", "25.0%", "0 fresh · 3 older · 1 unknown", "0 fresh · 2 older · 2 unknown",
+			formatTime(oldest) + " – " + formatTime(newest)}, "51.0%", 2},
+		{root, []string{"51.0%", "71.0%"}, "", 0},
+	} {
+		_, table, found := strings.Cut(d.page("/usage", v.headers), `id="usage-limit-summary"`)
+		if !found {
+			t.Fatal("account averages table was not rendered")
+		}
+		table, _, _ = strings.Cut(table, "</table>")
+		for _, want := range v.want {
+			if !strings.Contains(table, want) {
+				t.Errorf("account averages omitted %q: %s", want, table)
+			}
+		}
+		if v.without != "" && strings.Contains(table, v.without) {
+			t.Errorf("account averages included %q: %s", v.without, table)
+		}
+		if got := strings.Count(table, "Last known · 2 accounts"); got != v.lastKnown {
+			t.Errorf("account averages labelled %d last-known results, want %d", got, v.lastKnown)
+		}
+	}
+}
+
+func TestUsageHTTPWindowInsights(t *testing.T) {
+	d, _ := startUsageHTTPHub(t)
+	bobID, rootID := d.user("bob"), d.userID("root")
+	bob, _ := d.login("bob")
+	root, _ := d.login("root")
+	const workerName = "Fixture analysis workstation"
+	bobWorker := d.enrol(workerName, bobID, store.WorkerKindPrivate)
+	rootWorker := d.enrol("Fixture private peer", rootID, store.WorkerKindPrivate)
+	oldWorker := d.connectReadbackWorker(bobWorker, bobID, nil, false, nil)
+	bobAccount, rootAccount := ops.UsageID("insight", "member"), ops.UsageID("insight", "private peer")
+	const week = 168 * time.Hour
+	measured := time.Now().Add(-time.Minute).Truncate(time.Minute)
+	reset := measured.Add(week / 2)
+	fableMeasured, fableReset := measured.Add(-45*time.Minute), measured.Add(36*time.Hour)
+	window := func(scope string, reset time.Time, used float64) ops.UsageWindow {
+		return ops.UsageWindow{Scope: scope, Period: "rolling", DurationMS: new(week.Milliseconds()),
+			ResetsAt: new(reset.UnixMilli()), UsedPercent: new(used)}
+	}
+	session := func(name string, at time.Time, counters ops.UsageCounters) ops.UsageSession {
+		return ops.UsageSession{ID: ops.UsageID("insight-session", name), Name: name, AuthMode: "subscription",
+			Provider: "Anthropic", ObservedAt: at.UnixMilli(), Source: "fixture", UsageCounters: counters}
+	}
+	save := func(worker, owner, id, label string, at time.Time, window ops.UsageWindow, sessions ...ops.UsageSession) {
+		t.Helper()
+		for i := range sessions {
+			sessions[i].AccountID = id
+		}
+		r := ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: at.UnixMilli(), Sessions: sessions,
+			Accounts: []ops.UsageAccount{{ID: id, Provider: "Anthropic", AuthMode: "subscription", Source: "claude-usage",
+				Label: label, NativeLabel: label, ObservedAt: at.UnixMilli(), Windows: []ops.UsageWindow{window}}}}
+		if err := d.st.SaveUsage(t.Context(), worker, owner, r, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const bobLabel, peerLabel = "analyst@example.test", "peer-canary@example.test"
+	for _, point := range []struct{ hours, used int }{{24, 40}, {12, 45}, {6, 50}, {1, 56}} {
+		at := measured.Add(-time.Duration(point.hours) * time.Hour)
+		save(bobWorker, bobID, bobAccount, bobLabel, at, window("general", reset, float64(point.used)))
+	}
+	save(bobWorker, bobID, bobAccount, bobLabel, fableMeasured, window("model Fable", fableReset, 23))
+	save(bobWorker, bobID, bobAccount, bobLabel, measured, window("general", reset, 57.5),
+		session("input-only", measured, ops.UsageCounters{InputTokens: new(int64(12345)), CacheReadTokens: new(int64(43210))}),
+		session("zero-output", measured, ops.UsageCounters{OutputTokens: new(int64(0)), ReasoningTokens: new(int64(43210))}))
+	save(rootWorker, rootID, rootAccount, peerLabel, measured, window("general", reset, 99),
+		session("peer", measured, ops.UsageCounters{InputTokens: new(int64(54321))}))
+
+	read := func(headers map[string]string, query string) ops.UsageListResult {
+		t.Helper()
+		status, body, _ := d.hc.do(http.MethodGet, ops.RESTPrefix+ops.OpUsageList+"?"+query, nil, headers)
+		if status != http.StatusOK {
+			t.Fatalf("usage_list %s returned %d: %s", query, status, body)
+		}
+		for _, key := range []string{`"quota_trends"`, `"weight"`, `"points"`, `"rate"`} {
+			if strings.Contains(body, key) {
+				t.Errorf("usage_list exposed private trend field %s", key)
+			}
+		}
+		var result ops.UsageListResult
+		if err := json.Unmarshal([]byte(body), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	accountQuery := "section=accounts&subscription_only=true&worker_id=" + bobWorker
+	account := read(bob, accountQuery)
+	if len(account.Accounts) != 1 || account.Accounts[0].ID != bobAccount {
+		t.Fatalf("the filtered member view returned %+v", account.Accounts)
+	}
+	row := account.Accounts[0]
+	short := bobWorker[len(bobWorker)-8:]
+	if row.WorkerID != bobWorker || row.WorkerShortID != short || row.WorkerName != workerName || row.NativeLabel != bobLabel {
+		t.Fatalf("account source and identity = %+v", row)
+	}
+	insights := func(r ops.UsageAccountRow) map[string]ops.UsageWindowInsight {
+		t.Helper()
+		if len(r.Windows) != 2 || len(r.WindowInsights) != len(r.Windows) {
+			t.Fatalf("expected two independently annotated allowances, got %v / %v", r.Windows, r.WindowInsights)
+		}
+		byScope := make(map[string]ops.UsageWindowInsight)
+		for i, w := range r.Windows {
+			byScope[w.Scope] = r.WindowInsights[i]
+		}
+		return byScope
+	}
+	byScope := insights(row)
+	general, fable := byScope["general"], byScope["model Fable"]
+	checkClock := func(in ops.UsageWindowInsight, resets, at time.Time) {
+		t.Helper()
+		remaining := resets.UnixMilli() - account.AsOf
+		wantPosition := 100 * float64(week.Milliseconds()-remaining) / float64(week.Milliseconds())
+		if in.MeasuredAt != at.UnixMilli() || in.ResetInMS == nil || *in.ResetInMS != remaining ||
+			in.WeekPositionPercent == nil || math.Abs(*in.WeekPositionPercent-wantPosition) > 1e-8 {
+			t.Fatalf("allowance clock for %s / %s: %+v", resets, at, in)
+		}
+	}
+	checkClock(general, reset, measured)
+	checkClock(fable, fableReset, fableMeasured)
+	if general.Reading != "current" || general.Pace != "too_fast" || general.Basis != "recent_trend" ||
+		general.ExpectedUsedPercent == nil || *general.ExpectedUsedPercent != 50 ||
+		general.BudgetDeltaPoints == nil || *general.BudgetDeltaPoints != 7.5 || general.PaceDeltaPercent == nil || *general.PaceDeltaPercent != 15 {
+		t.Fatalf("midweek budget projection: %+v", general)
+	}
+	if fable.Reading != "older" || fable.Pace != "stale" || fable.Basis != "" {
+		t.Fatalf("an old Fable reading supplies no current risk: %+v", fable)
+	}
+	if len(general.Lookbacks) != 4 || len(fable.Lookbacks) != 4 || len(general.Forecasts) != 3 || len(fable.Forecasts) != 3 {
+		t.Fatalf("unexpected lookback or forecast horizons: %+v / %+v", general, fable)
+	}
+	for i, want := range []struct {
+		hours                            int
+		used, expected, difference, rate float64
+	}{{1, 1.5, 0.60, 0.90, 152}, {6, 7.5, 3.57, 3.93, 110}, {12, 12.5, 7.14, 5.36, 75}, {24, 17.5, 14.29, 3.21, 22.5}} {
+		look := general.Lookbacks[i]
+		observation := ops.UsagePaceComparison{From: measured.Add(-time.Duration(want.hours) * time.Hour).UnixMilli(), To: measured.UnixMilli(),
+			CoveredMS: (time.Duration(want.hours) * time.Hour).Milliseconds(), UsedPoints: want.used, ExpectedPoints: want.expected,
+			BudgetDeltaPoints: want.difference, PaceDeltaPercent: want.rate, Pace: "too_fast"}
+		if look.Hours != want.hours || look.Status != "measured" || look.Observation == nil || *look.Observation != observation {
+			t.Fatalf("%dh lookback = %+v / %+v, want %+v", want.hours, look, look.Observation, observation)
+		}
+		if old := fable.Lookbacks[i]; old.Hours != want.hours || old.Status != "insufficient_history" || old.Observation != nil {
+			t.Fatalf("Fable %dh borrowed unsupported history: %+v", want.hours, old)
+		}
+	}
+	last := 57.5
+	for i, hours := range []int{6, 12, 24} {
+		f := general.Forecasts[i]
+		if f.Hours != hours || f.Status != "estimated" || f.Risk != "amber" || f.UsedPercent == nil || *f.UsedPercent <= last || *f.UsedPercent >= 100 {
+			t.Fatalf("%dh forecast for general: %+v", hours, f)
+		}
+		last = *f.UsedPercent
+		if old := fable.Forecasts[i]; old.Hours != hours || old.Status != "stale" || old.UsedPercent != nil || old.Risk != "" {
+			t.Fatalf("%dh stale Fable forecast: %+v", hours, old)
+		}
+	}
+	allBob := read(bob, "section=accounts")
+	if len(allBob.Accounts) != 1 || allBob.Accounts[0].ID != bobAccount || len(read(bob, "section=accounts&worker_id="+rootWorker).Accounts) != 0 {
+		t.Fatal("member gained the other owner's account or history")
+	}
+	if peer := read(root, "section=accounts&worker_id="+rootWorker); len(peer.Accounts) != 1 || peer.Accounts[0].NativeLabel != peerLabel {
+		t.Fatalf("peer was absent even from its authorized view: %+v", peer.Accounts)
+	}
+	view := read(bob, "section=overview&worker_id="+bobWorker).Overview
+	if view == nil || view.Accounts != 1 || view.Budget == nil || view.Budget.Ahead != 1 || view.Budget.Older != 0 || view.Tokens == nil {
+		t.Fatalf("member overview = %+v", view)
+	}
+	if token := view.Tokens; token.Sessions != 2 || token.InputSessions != 1 || token.OutputSessions != 1 ||
+		token.InputTokens == nil || *token.InputTokens != 12345 || token.OutputTokens == nil || *token.OutputTokens != 0 ||
+		token.ObservedAt != measured.UnixMilli() || token.OldestObservedAt != measured.UnixMilli() {
+		t.Fatalf("overview token coverage = %+v", token)
+	}
+	if peer := read(bob, "section=overview&worker_id="+rootWorker).Overview; peer == nil || peer.Accounts != 0 || peer.Tokens == nil || peer.Tokens.Sessions != 0 {
+		t.Fatalf("guessed Worker ID exposed the peer overview: %+v", peer)
+	}
+	warsaw, err := time.LoadLocation("Europe/Warsaw")
+	if err != nil {
+		t.Fatal(err)
+	}
+	formatReading := func(at time.Time) string { return at.In(warsaw).Format("2 Jan 15:04 MST") }
+
+	for _, page := range []struct{ url, key string }{{"/usage?worker=" + bobWorker, "subscription-"}, {"/usage?view=accounts&worker=" + bobWorker, "account-"}} {
+		body := d.page(page.url, bob)
+		_, memberRow, found := strings.Cut(body, `data-key="`+page.key+bobAccount+`"`)
+		memberRow, _, _ = strings.Cut(memberRow, "</tr>")
+		memberRow = html.UnescapeString(memberRow)
+		if !found || strings.Contains(body, peerLabel) || strings.Contains(body, rootAccount) || strings.Contains(body, "Stale window") {
+			t.Fatalf("%s is missing the member row, exposed the private peer, or used ambiguous stale language", page.url)
+		}
+		for _, want := range []string{bobLabel, `aria-label="Worker ` + workerName + ` · ` + short + `">` + short, `role="tooltip">` + workerName,
+			"15% too fast", "7.5 pts ahead", "Waiting for comparable readings from this allowance.", "Forecasts resume when a new reading arrives",
+			"+0.90", "+3.93", "+5.36", "+3.21", "+152.0% rate", "+22.5% rate",
+			formatReading(measured.Add(-24*time.Hour)) + " – " + formatReading(measured)} {
+			if !strings.Contains(memberRow, want) {
+				t.Errorf("%s: member row omitted %q", page.url, want)
+			}
+		}
+		generalHTML, fableHTML := "", ""
+		for _, limit := range strings.Split(memberRow, `<li class="usage-limit">`)[1:] {
+			limit, _, _ = strings.Cut(limit, "</li>")
+			switch {
+			case strings.Contains(limit, `>All models · Weekly</span>`):
+				generalHTML = limit
+			case strings.Contains(limit, `>Fable · Weekly</span>`):
+				fableHTML = limit
+			}
+		}
+		for _, marker := range []struct {
+			html, countdown string
+			in              ops.UsageWindowInsight
+		}{{generalHTML, "in 3d 11h", general}, {fableHTML, "in 1d 11h", fable}} {
+			_, position, present := strings.Cut(marker.html, `<line x1="`)
+			position, _, _ = strings.Cut(position, `%"`)
+			got, err := strconv.ParseFloat(position, 64)
+			if !present || err != nil || math.Abs(got-*marker.in.WeekPositionPercent) > 0.01 {
+				t.Errorf("%s: marker %q disagrees with API %.4f%%", page.url, position, *marker.in.WeekPositionPercent)
+			}
+			if !strings.Contains(marker.html, marker.countdown) {
+				t.Errorf("%s: allowance omitted countdown %q", page.url, marker.countdown)
+			}
+		}
+		laterRows := read(bob, accountQuery).Accounts
+		if len(laterRows) != 1 || laterRows[0].ID != bobAccount {
+			t.Fatalf("%s: subsequent API read lost the member account", page.url)
+		}
+		later := insights(laterRows[0])["general"]
+		if len(later.Forecasts) != len(general.Forecasts) {
+			t.Fatalf("%s: subsequent API read lost forecast horizons", page.url)
+		}
+		for i, before := range general.Forecasts {
+			wantEstimate := func(f ops.UsageForecast) string {
+				return fmt.Sprintf(`<span class="usage-horizon">+%dh </span><span class="usage-estimate">%.1f%%</span>`, f.Hours, *f.UsedPercent)
+			}
+			after := later.Forecasts[i]
+			if after.UsedPercent == nil || !strings.Contains(generalHTML, wantEstimate(before)) && !strings.Contains(generalHTML, wantEstimate(after)) {
+				t.Errorf("%s: %dh forecast differs from both surrounding API readings", page.url, before.Hours)
+			}
+		}
+		if page.key == "subscription-" {
+			for _, value := range []string{"Running sessions · tokens", "<b>12\u202f345</b> in (1/2)", "<b>0</b> out (1/2)"} {
+				if !strings.Contains(body, value) {
+					t.Errorf("%s: token summary omitted %q", page.url, value)
+				}
+			}
+		}
+	}
+	if n := oldWorker.opened(); n != 0 {
+		t.Fatalf("reading Hub projections opened %d streams to the older Worker", n)
 	}
 }

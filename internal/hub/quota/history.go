@@ -1,0 +1,194 @@
+package quota
+
+import (
+	"math"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+)
+
+// A checkpoint is a genuine provider reading. The store keeps the last
+// observation in each ten-minute slot for at most 24 hours plus one slot.
+// This limits each allowance to 146 checkpoints even under rapid updates.
+const spacing = hourMS / 6
+
+type Point struct {
+	At   int64   `json:"t"`
+	Used float64 `json:"p"`
+}
+
+func checkpoints(points []Point, then int64, old float64, now int64, used float64) []Point {
+	first := now - 24*hourMS - spacing
+	out := make([]Point, 0, len(points)+2)
+	add := func(p Point) {
+		if p.At < first {
+			return
+		}
+		if n := len(out); n > 0 && out[n-1].At/spacing == p.At/spacing {
+			out[n-1] = p
+		} else {
+			out = append(out, p)
+		}
+	}
+	for _, p := range points {
+		if p.At < then {
+			add(p)
+		}
+	}
+	add(Point{At: then, Used: old})
+	add(Point{At: now, Used: used})
+	return out
+}
+
+func compare(used, expected float64) (float64, string) {
+	delta := round(100 * (used/expected - 1))
+	switch {
+	case delta > 5:
+		return delta, "too_fast"
+	case delta < -5:
+		return delta, "too_slow"
+	default:
+		return delta, "on_target"
+	}
+}
+
+func position(w ops.UsageWindow, observed, now int64) ops.UsageWindowInsight {
+	at := w.MeasurementTime(observed)
+	out := ops.UsageWindowInsight{MeasuredAt: at, Pace: "unknown", Reading: "unknown"}
+	if now <= 0 {
+		return out
+	}
+	if w.ResetsAt != nil && *w.ResetsAt > 0 && w.Period != "total" {
+		if *w.ResetsAt <= now {
+			out.Reading, out.Pace = "reset", "stale"
+			return out
+		}
+		out.ResetInMS = new(*w.ResetsAt - now)
+	}
+	if out.ResetInMS != nil && w.DurationMS != nil && *w.DurationMS >= *out.ResetInMS && *w.DurationMS < *w.ResetsAt &&
+		(w.Period == "fixed" || w.Period == "rolling") {
+		out.ElapsedPercent = new(100 * float64(*w.DurationMS-*out.ResetInMS) / float64(*w.DurationMS))
+		if *w.DurationMS == weekMS {
+			out.WeekPositionPercent = out.ElapsedPercent
+		}
+	}
+	if at <= 0 || at > now || w.MeasuredAt > observed || w.UsedPercent == nil || *w.UsedPercent < 0 || *w.UsedPercent > 100 || math.IsNaN(*w.UsedPercent) {
+		return out
+	}
+	out.Reading = "current"
+	if now-at > ops.UsageMeterMaxAge.Milliseconds() {
+		out.Reading, out.Pace = "older", "stale"
+	} else if *w.UsedPercent >= 100 {
+		out.Pace = "exhausted"
+	}
+	if !w.InMeasuredCycle(at, now) {
+		return out
+	}
+	since := at - (*w.ResetsAt - *w.DurationMS)
+	expected := 100 * float64(since) / float64(*w.DurationMS)
+	out.ExpectedUsedPercent = new(round(expected))
+	out.BudgetDeltaPoints = new(round(*w.UsedPercent - expected))
+	// At very small denominators one rounded provider tick would dominate.
+	if since < max(1, min(hourMS, *w.DurationMS/20)) {
+		if out.Pace == "unknown" {
+			out.Pace = "early"
+		}
+		return out
+	}
+	delta, pace := compare(*w.UsedPercent, expected)
+	out.PaceDeltaPercent = &delta
+	if out.Pace == "unknown" {
+		out.Pace = pace
+	}
+	return out
+}
+
+func observedPace(w ops.UsageWindow, in ops.UsageWindowInsight, points []Point) []ops.UsageLookback {
+	lookbacks := make([]ops.UsageLookback, 0, 4)
+	for _, hours := range [...]int{1, 6, 12, 24} {
+		h := ops.UsageLookback{Hours: hours, Status: "unknown"}
+		if in.ExpectedUsedPercent != nil {
+			target := in.MeasuredAt - int64(hours)*hourMS
+			start := *w.ResetsAt - *w.DurationMS
+			h.Status = "insufficient_history"
+			if target < start {
+				h.Status = "reset_boundary"
+			} else if p, ok := near(points, target); ok && p.At >= start && p.At < in.MeasuredAt && p.Used >= 0 && p.Used <= *w.UsedPercent {
+				covered := in.MeasuredAt - p.At
+				spent := *w.UsedPercent - p.Used
+				budget := 100 * float64(covered) / float64(*w.DurationMS)
+				delta, pace := compare(spent, budget)
+				h.Status = "measured"
+				h.Observation = &ops.UsagePaceComparison{
+					From: p.At, To: in.MeasuredAt, CoveredMS: covered, UsedPoints: round(spent), ExpectedPoints: round(budget),
+					BudgetDeltaPoints: round(spent - budget), PaceDeltaPercent: delta, Pace: pace,
+				}
+			}
+		}
+		lookbacks = append(lookbacks, h)
+	}
+	return lookbacks
+}
+
+// Use actual measurement endpoints. Do not interpolate through a gap.
+func near(points []Point, target int64) (Point, bool) {
+	best := Point{}
+	distance := spacing + 1
+	for _, p := range points {
+		d := max(p.At, target) - min(p.At, target)
+		if d < distance {
+			best, distance = p, d
+		}
+	}
+	return best, distance <= spacing
+}
+
+// Summary operates on the full authorized, deduplicated account projection
+// before pagination. A model limit and general quota never count as two plans.
+func Summary(rows []ops.UsageAccountRow, now int64) *ops.UsageBudgetSummary {
+	var counts ops.UsageBudgetSummary
+	for _, a := range rows {
+		if a.AuthMode != "subscription" {
+			continue
+		}
+		const (
+			waiting = iota
+			older
+			behind
+			target
+			ahead
+			exhausted
+		)
+		severity := waiting
+		for _, w := range a.Windows {
+			switch position(w, a.ObservedAt, now).Pace {
+			case "stale":
+				if w.ResetsAt == nil || *w.ResetsAt > now {
+					severity = max(severity, older)
+				}
+			case "too_slow":
+				severity = max(severity, behind)
+			case "on_target":
+				severity = max(severity, target)
+			case "too_fast":
+				severity = max(severity, ahead)
+			case "exhausted":
+				severity = exhausted
+			}
+		}
+		switch severity {
+		case exhausted:
+			counts.Exhausted++
+		case ahead:
+			counts.Ahead++
+		case target:
+			counts.OnTarget++
+		case behind:
+			counts.Behind++
+		case older:
+			counts.Older++
+		default:
+			counts.Waiting++
+		}
+	}
+	return &counts
+}
