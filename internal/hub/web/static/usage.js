@@ -283,7 +283,7 @@
       dataRead = null;
     }
     if (form?.classList?.contains('usage-auto-inline')) {
-      const field = form.querySelector('[data-control="quick-update"]');
+      const field = form.querySelector('[data-control="quick-update"], [data-control="keep-small"]');
       const saved = event.detail.successful && event.detail.xhr?.getResponseHeader('HX-Trigger') === 'usage-monitor-changed';
       if (field && !saved) field.checked = field.defaultChecked;
       if (field && saved) field.defaultChecked = field.checked;

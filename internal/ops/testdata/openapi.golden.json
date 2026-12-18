@@ -6924,6 +6924,9 @@
       },
       "UsageMonitorSetResult": {
         "properties": {
+          "clear_unresolved": {
+            "type": "boolean"
+          },
           "enabled": {
             "type": "boolean"
           }

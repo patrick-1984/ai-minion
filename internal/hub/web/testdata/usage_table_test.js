@@ -146,6 +146,19 @@ inline.checked = false;
 afterSetting(false, null);
 assert.equal(inline.checked, true, 'a lost response restores the last confirmed state');
 
+// The context clearing checkbox is restored the same way after a refusal.
+const keepSmall = node({checked: false, defaultChecked: true});
+const afterContext = (ok, header) => document.body.fire('htmx:afterRequest', {detail: {
+  elt: {classList: {contains: (name) => name === 'usage-auto-inline'},
+    querySelector: (selector) => selector.split(',').some((part) => part.includes('"keep-small"')) ? keepSmall : null},
+  successful: ok, xhr: {getResponseHeader: () => header},
+}});
+afterContext(false, null);
+assert.equal(keepSmall.checked, true, 'a rejected context change restores the saved preference');
+keepSmall.checked = false;
+afterContext(true, 'usage-monitor-changed');
+assert.equal(keepSmall.defaultChecked, false, 'a saved context change becomes the new default');
+
 const refreshForm = node({'data-usage-refresh-submit': true});
 const averagesID = 'usage-account-averages';
 const reviewID = 'usage-review';

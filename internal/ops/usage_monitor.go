@@ -131,6 +131,10 @@ func (a UsageMonitorSetArgs) Validate() error {
 
 type UsageMonitorSetResult struct {
 	Enabled bool `json:"enabled"`
+	// ClearUnresolved reports that switching context clearing off or
+	// stopping the monitor could not recall a clear that was already sent
+	// to the Worker. Its outcome is recorded when it is known.
+	ClearUnresolved bool `json:"clear_unresolved,omitempty"`
 }
 
 // UsageMonitor is a private view of one saved designation. Times are Unix

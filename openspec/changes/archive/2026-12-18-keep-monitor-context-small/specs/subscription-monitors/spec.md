@@ -15,8 +15,8 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 
 #### Scenario: Change the preference of the displayed selection
 
-- **WHEN** the owner switches Keep context small on or off with the current revision
-- **THEN** the Hub audits and saves only that preference, keeps the revision, update and private refresh settings, ends an attempt in flight when switched off and starts a new interval when switched on
+- **WHEN** the owner switches Keep context small on or off with the current revision, also while the Worker is offline
+- **THEN** the Hub audits and saves only that preference, keeps the revision, update and private refresh settings, ends an attempt that was not yet sent and starts a new interval when switched on. A clear already sent to the Worker cannot be recalled: switching off or stopping reports it as unresolved and its outcome is recorded when known
 
 [Source](../../../../../../internal/hub/store/usage_context_clear.go) · [TestUsageContextClearPreferenceDefaultAndOwnerChoice](../../../../../../internal/hub/store/usage_context_clear_test.go)
 
@@ -34,7 +34,7 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 #### Scenario: Claim a due clear without overlapping other work
 
 - **WHEN** the selection's clear falls due
-- **THEN** the scheduler claims one attempt only after the interval, only for a Claude selection with the same identity and binding, and never while a quota check, harness update, restart handoff or another clear of the Worker is open
+- **THEN** the scheduler claims one attempt only after the interval, only for a Claude selection with the same identity and binding, and never while a quota check, harness update, restart handoff or another clear of the Worker is open. An edit of another preference keeps the attempt and its verified result
 
 [Source](../../../../../../internal/hub/store/usage_context_clear.go) · [TestUsageContextClearExclusionAndRetirement](../../../../../../internal/hub/store/usage_context_clear_test.go)
 
@@ -47,7 +47,7 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 
 [Source](../../../../../../internal/hub/server/usage_context_clear.go) · [TestUsageContextClearSchedulesAndRecordsOutcome](../../../../../../internal/hub/server/usage_context_clear_test.go)
 
-<!-- transition {"id":"subscription-monitors.context-worker-update","from":"context.claimed","to":"monitor.marked","actor":"hub","event":"settle-context-clear","outcome":"not-sent","expect":{"calls":0,"status":"worker_update","retrySeconds":3600},"source":["code:internal/hub/server/usage_context_clear.go","scheduler:usage_context_clear","feature:usage.context_clear.v1","feature:usage.monitor.v1"],"test":"internal/hub/server/usage_context_clear_test.go::TestUsageContextClearSchedulesAndRecordsOutcome","via":["test"],"logs":[],"paths":["internal/hub/workers/usage_monitor.go","internal/hub/store/usage_context_clear.go"],"requires":["not-sent","recorded","uncertain"],"noLog":"No reservation is audited for a Worker that cannot receive the request."} -->
+<!-- transition {"id":"subscription-monitors.context-worker-update","from":"context.claimed","to":"monitor.marked","actor":"hub","event":"settle-context-clear","outcome":"not-sent","expect":{"calls":0,"status":"worker_update","retrySeconds":3600},"source":["code:internal/hub/server/usage_context_clear.go","scheduler:usage_context_clear","feature:usage.context_clear.v1","feature:usage.monitor.v1"],"test":"internal/hub/server/usage_context_clear_test.go::TestUsageContextClearSchedulesAndRecordsOutcome","via":["test"],"logs":[],"paths":["internal/hub/workers/usage_monitor.go","internal/hub/store/usage_context_clear.go"],"requires":["not-sent","recorded","uncertain","refused-before-input"],"noLog":"No reservation is audited for a Worker that cannot receive the request."} -->
 
 #### Scenario: Record the Worker outcome after an audited reservation
 
@@ -56,16 +56,25 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 
 [Source](../../../../../../internal/hub/server/usage_context_clear.go) · [TestUsageContextClearSchedulesAndRecordsOutcome](../../../../../../internal/hub/server/usage_context_clear_test.go)
 
-<!-- transition {"id":"subscription-monitors.context-recorded","from":"context.claimed","to":"monitor.marked","actor":"hub","event":"settle-context-clear","outcome":"recorded","expect":{"auditBeforeSend":true,"lastClearRecorded":true,"nextAfterClearSeconds":43200,"nextAfterBusySeconds":600},"source":["code:internal/hub/server/usage_context_clear.go","scheduler:usage_context_clear","feature:usage.context_clear.v1"],"test":"internal/hub/server/usage_context_clear_test.go::TestUsageContextClearSchedulesAndRecordsOutcome","via":["test"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/hub/store/usage_context_clear.go","internal/hub/workers/usage_monitor.go","internal/ops/usage_context_clear.go"],"requires":["not-sent","recorded","uncertain"]} -->
+<!-- transition {"id":"subscription-monitors.context-recorded","from":"context.claimed","to":"monitor.marked","actor":"hub","event":"settle-context-clear","outcome":"recorded","expect":{"auditBeforeSend":true,"lastClearRecorded":true,"nextAfterClearSeconds":43200,"nextAfterBusySeconds":600},"source":["code:internal/hub/server/usage_context_clear.go","scheduler:usage_context_clear","feature:usage.context_clear.v1"],"test":"internal/hub/server/usage_context_clear_test.go::TestUsageContextClearSchedulesAndRecordsOutcome","via":["test"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/hub/store/usage_context_clear.go","internal/hub/workers/usage_monitor.go","internal/ops/usage_context_clear.go"],"requires":["not-sent","recorded","uncertain","refused-before-input"]} -->
 
 #### Scenario: Hold an unconfirmed clear
 
-- **WHEN** the reply is lost, malformed or the lease expires after the request may have been written
+- **WHEN** the reply is lost, malformed, a withdrawal of access interrupts the running request or the lease expires after the request may have been written
 - **THEN** the selection is held as uncertain with nothing scheduled until the owner switches the preference off and on
 
 [Source](../../../../../../internal/hub/store/usage_context_clear.go) · [TestUsageContextClearHoldsAnUnansweredDispatch](../../../../../../internal/hub/store/usage_context_clear_test.go)
 
-<!-- transition {"id":"subscription-monitors.context-uncertain","from":"context.claimed","to":"context.held","actor":"hub","event":"settle-context-clear","outcome":"uncertain","expect":{"status":"uncertain","nextClear":0,"automaticRetry":false},"source":["code:internal/hub/store/usage_context_clear.go","scheduler:usage_context_clear"],"test":"internal/hub/store/usage_context_clear_test.go::TestUsageContextClearHoldsAnUnansweredDispatch","via":["test"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/hub/server/usage_context_clear.go"],"requires":["not-sent","recorded","uncertain"]} -->
+<!-- transition {"id":"subscription-monitors.context-uncertain","from":"context.claimed","to":"context.held","actor":"hub","event":"settle-context-clear","outcome":"uncertain","expect":{"status":"uncertain","nextClear":0,"automaticRetry":false},"source":["code:internal/hub/store/usage_context_clear.go","scheduler:usage_context_clear"],"test":"internal/hub/store/usage_context_clear_test.go::TestUsageContextClearHoldsAnUnansweredDispatch","via":["test"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/hub/server/usage_context_clear.go"],"requires":["not-sent","recorded","uncertain","refused-before-input"]} -->
+
+#### Scenario: Record a refusal that proves nothing was typed
+
+- **WHEN** the Worker answers the sent request with a refusal issued before the clear could run, such as a preview-only Worker or an unshared session
+- **THEN** the Hub records the typed no-input outcome and tries again later instead of holding the selection
+
+[Source](../../../../../../internal/hub/server/usage_context_clear.go) · [TestUsageContextClearSchedulesAndRecordsOutcome](../../../../../../internal/hub/server/usage_context_clear_test.go)
+
+<!-- transition {"id":"subscription-monitors.context-refused-before-input","from":"context.claimed","to":"monitor.marked","actor":"hub","event":"settle-context-clear","outcome":"refused-before-input","expect":{"status":"not_shared","held":false,"retrySeconds":3600},"source":["code:internal/hub/server/usage_context_clear.go","scheduler:usage_context_clear","feature:usage.context_clear.v1"],"test":"internal/hub/server/usage_context_clear_test.go::TestUsageContextClearSchedulesAndRecordsOutcome","via":["test"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/hub/store/usage_context_clear.go","internal/worker/agent/opserver.go"],"requires":["not-sent","recorded","uncertain","refused-before-input"]} -->
 
 #### Scenario: Resume after reviewing an unconfirmed clear
 
@@ -87,8 +96,8 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 
 #### Scenario: Upgrade existing selections without an immediate clear
 
-- **WHEN** a Hub with active and stopped selections is upgraded
-- **THEN** both keep their context small and only the active one is first due one interval after its next quota check
+- **WHEN** a Hub with active, overdue, stopped and Codex selections is upgraded
+- **THEN** all keep their context small. Only an active Claude selection is due, one interval after the later of the upgrade and its next quota check
 
 [Source](../../../../../../internal/hub/store/migrations/0072_usage_context_clear.sql) · [TestUsageContextClearMigrationSchedulesExistingSelections](../../../../../../internal/hub/store/usage_context_clear_test.go)
 

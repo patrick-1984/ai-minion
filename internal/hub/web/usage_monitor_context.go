@@ -30,6 +30,9 @@ func (p usagePage) ContextClearLine() string {
 
 func (m usageMonitorView) ContextLabel() string {
 	if !m.KeepSmall {
+		if m.ClearStatus == "checking" {
+			return "Off. A clear sent before you switched it off is still being confirmed."
+		}
 		return "Off. The conversation keeps its context until you clear it."
 	}
 	if !m.Selected() {

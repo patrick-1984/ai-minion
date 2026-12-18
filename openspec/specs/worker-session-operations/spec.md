@@ -795,12 +795,12 @@ An authorized update SHALL preserve previously running native images, companion 
 
 ### Requirement: Clear only a verified idle managed conversation
 
-A Linux Worker SHALL accept a scheduled clear only from the owner's authenticated scheduler link and type only the fixed Claude Code `/clear`. It MUST first prove the nominated pane and process, ordinary input permission, 10 idle minutes in current lifecycle evidence, no pending work, no attached client and an empty editor. It MUST confirm the new conversation of the same process or report a closed reason.
+A Linux Worker SHALL accept a scheduled clear only from the owner's authenticated scheduler link and type only the fixed Claude Code `/clear`. It MUST first prove the nominated pane, process and login, input permission, 10 idle minutes and no pending work in one lifecycle snapshot, no attached client and an empty editor, again after its receipt. It MUST confirm a start reported as the clear in the same process or report a closed reason.
 
 #### Scenario: Clear an idle conversation once
 
 - **WHEN** a due clear reaches the managed Claude session, which has been idle for the minimum time with an empty editor
-- **THEN** the Worker types `/clear` once in the same tmux command queue as the final editor check, confirms the new conversation of the same process, keeps a local record and answers a repeated attempt from that record
+- **THEN** the Worker types `/clear` once in the same tmux command queue as the final check of the editor and the session name, confirms the conversation start that the harness reports as its clear in the same process, keeps a local record and answers a repeated attempt from that record
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)
 
@@ -808,8 +808,8 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 
 #### Scenario: Refuse a busy, private or different session without typing
 
-- **WHEN** the editor has a draft, a turn is running, a wakeup is pending, a client is attached, the session is unshared or preview-only, or the request names another session or binding
-- **THEN** the Worker types nothing and answers busy, not shared or changed
+- **WHEN** the editor has a draft, a turn is running or begins while the receipt is written, a wakeup is pending, a client is attached, the session is unshared, preview-only or renamed to an unshared name before the keys, the profile is signed out or reports another login, or the request names another session or binding
+- **THEN** the Worker types nothing and answers busy, not shared, signed out or changed
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)
 
@@ -826,7 +826,7 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 
 #### Scenario: Report an unconfirmed clear as uncertain
 
-- **WHEN** the command was typed but no new conversation of the same process generation starts in time
+- **WHEN** the command was typed but no conversation start that the harness reports as its clear follows in the same process generation in time, for example only a launch or resume
 - **THEN** the Worker answers uncertain and a repeated attempt types nothing
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)

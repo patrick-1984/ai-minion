@@ -144,6 +144,9 @@ func TestLinuxUsageContextClearScheduler(t *testing.T) {
 				event.Registry, event.SchedulesKnown = map[string]string{}, true
 			case "turn_start":
 				event.Entity = ops.UsageID("fixture-running-turn")
+			case "session_clear":
+				// What the SessionStart hook reports with source "clear".
+				event.Kind, event.Entity = "session_start", workerstore.HarnessClearStart
 			}
 			if err := ws.RecordHarnessEvent(ctx, grant, event); err != nil {
 				return err
@@ -250,7 +253,7 @@ func TestLinuxUsageContextClearScheduler(t *testing.T) {
 		for time.Now().Before(deadline) {
 			raw, err := os.ReadFile(fixtures[managed].input)
 			if err == nil && string(raw) == "/clear\n" {
-				confirmed <- report(managed, "second conversation", "session_start", "heartbeat")
+				confirmed <- report(managed, "second conversation", "session_clear", "heartbeat")
 				return
 			}
 			time.Sleep(25 * time.Millisecond)

@@ -28,7 +28,7 @@ const (
 
 type usageContextClearHost interface {
 	usageMonitorHost
-	ClearUsageMonitor(context.Context, term.PaneRef, string, ops.Cursor, string) error
+	ClearUsageMonitor(context.Context, term.PaneRef, string, string, ops.Cursor, string) error
 }
 
 func (e *Executor) registerUsageContextClear() {
@@ -167,8 +167,9 @@ func contextClearReason(reason string) string {
 }
 
 // verify repeats every guard of the monitored pane: the owner's authority,
-// the attested process, its login evidence and the idle lifecycle state of
-// its current conversation. It types nothing.
+// the attested process, the selected subscription login and the idle
+// lifecycle state of its current conversation. Identity, idle time and
+// pending work all come from one lifecycle snapshot. It types nothing.
 func (r *usageContextClearRun) verify(ctx context.Context, original *monitorSession) (monitorSession, store.HarnessState, string) {
 	e := r.executor
 	if status := r.check(ctx); status != "" {
@@ -178,13 +179,23 @@ func (r *usageContextClearRun) verify(ctx context.Context, original *monitorSess
 	if reason != "" {
 		return monitorSession{}, store.HarnessState{}, reason
 	}
-	if original != nil && (!found.pane.Same(original.pane) || found.process != original.process) {
+	if original != nil && (!found.pane.Same(original.pane) || found.process != original.process || found.session.Name != original.session.Name) {
 		return monitorSession{}, store.HarnessState{}, "busy"
+	}
+	// The same exact-account proof as the guarded quota path: a sign-out
+	// or another login keeps the process binding but not the selection.
+	switch status := nativeMonitorStatus(ctx, r.args.Monitor, found.process); status {
+	case "ready":
+	case "signed_out", "changed", "unsupported":
+		return monitorSession{}, store.HarnessState{}, status
+	default:
+		return monitorSession{}, store.HarnessState{}, "unavailable"
 	}
 	if reason := e.monitorAuthReason(ctx, found); reason != "" {
 		return monitorSession{}, store.HarnessState{}, reason
 	}
-	evidence, ok, err := r.state.MonitorHarnessState(ctx, found.session.Name, found.pane.ID, "claude", found.session.Created.Unix(), time.Now())
+	now := time.Now()
+	evidence, ok, err := r.state.MonitorHarnessState(ctx, found.session.Name, found.pane.ID, "claude", found.session.Created.Unix(), now)
 	if err != nil {
 		return monitorSession{}, store.HarnessState{}, "unavailable"
 	}
@@ -194,13 +205,29 @@ func (r *usageContextClearRun) verify(ctx context.Context, original *monitorSess
 	if !evidence.SessionStarted.IsZero() && !evidence.TurnSeen && evidence.State == ops.PaneStateStable {
 		return found, evidence, "fresh"
 	}
-	if reason := e.monitorIdle(ctx, found); reason != "" {
+	if reason := e.monitorIdleState(found, evidence, ok, now); reason != "" {
 		return monitorSession{}, store.HarnessState{}, reason
 	}
-	if time.Since(evidence.LastEvent) < usageContextClearIdle {
+	if now.Sub(evidence.LastEvent) < usageContextClearIdle {
 		return monitorSession{}, store.HarnessState{}, "recent"
 	}
 	return found, evidence, ""
+}
+
+// monitorIdleState applies the idle checks to one lifecycle snapshot, so a
+// caller can use the same snapshot for its other decisions.
+func (e *Executor) monitorIdleState(current monitorSession, s store.HarnessState, found bool, now time.Time) string {
+	if reason := e.monitorIdleHost(current); reason != "" {
+		return reason
+	}
+	return monitorIdleEvidence(current, s, found, now)
+}
+
+// sameEvidence reports whether nothing happened in the conversation between
+// two snapshots.
+func sameEvidence(a, b store.HarnessState) bool {
+	return a.NativeID == b.NativeID && a.LastEvent.Equal(b.LastEvent) && a.State == b.State &&
+		a.Reason == b.Reason && a.PendingSchedules == b.PendingSchedules && a.SessionStarted.Equal(b.SessionStarted)
 }
 
 func (r *usageContextClearRun) clear(ctx context.Context) string {
@@ -227,32 +254,34 @@ func (r *usageContextClearRun) clear(ctx context.Context) string {
 	if !r.host.ConfirmUsageMonitorIdle(ctx, current.pane, current.session.HostID, empty.cursor, empty.row) {
 		return "busy"
 	}
-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < usageContextClearConfirm+2*time.Second {
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < usageContextClearConfirm+5*time.Second {
 		return "busy"
 	}
+	if !r.record(ctx, store.UsageMaintenanceReceipt{Revision: r.args.Revision, Attempt: r.args.AttemptID, Phase: "clearing",
+		OldBinding: r.args.Monitor.Binding, Pane: maintenancePane(current), Conversation: evidence.NativeID, StartedAt: time.Now().UnixNano()}) {
+		return "unavailable"
+	}
+	// Revalidate everything after the receipt write, immediately before
+	// the keys: a turn, wakeup, dialog or draft that began meanwhile refuses.
 	checked, again, reason := r.verify(ctx, &current)
 	if reason != "" {
-		return contextClearReason(reason)
+		return r.finish(ctx, contextClearReason(reason))
 	}
-	if again.NativeID != evidence.NativeID {
-		return "busy"
+	if !sameEvidence(evidence, again) {
+		return r.finish(ctx, "busy")
 	}
 	composer, reason := e.monitorComposer(ctx, checked, "")
 	if reason != "" {
-		return contextClearReason(reason)
+		return r.finish(ctx, contextClearReason(reason))
 	}
 	if composer.digest != empty.digest || composer.cursor != empty.cursor || composer.row != empty.row {
-		return "busy"
-	}
-	sent := time.Now()
-	if !r.record(ctx, store.UsageMaintenanceReceipt{Revision: r.args.Revision, Attempt: r.args.AttemptID, Phase: "clearing",
-		OldBinding: r.args.Monitor.Binding, Pane: maintenancePane(checked), Conversation: evidence.NativeID, StartedAt: sent.UnixNano()}) {
-		return "unavailable"
+		return r.finish(ctx, "busy")
 	}
 	if status := r.check(ctx); status != "" {
 		return r.finish(ctx, status)
 	}
-	if err := r.host.ClearUsageMonitor(ctx, checked.pane, checked.session.HostID, composer.cursor, composer.row); err != nil {
+	sent := time.Now()
+	if err := r.host.ClearUsageMonitor(ctx, checked.pane, checked.session.HostID, checked.session.Name, composer.cursor, composer.row); err != nil {
 		if errors.Is(err, term.ErrPaneChanged) || errors.Is(err, term.ErrNotFound) {
 			return r.finish(ctx, "busy")
 		}
@@ -261,9 +290,11 @@ func (r *usageContextClearRun) clear(ctx context.Context) string {
 	return r.finish(ctx, r.confirm(ctx, checked, evidence.NativeID, sent))
 }
 
-// confirm accepts only the lifecycle start of a different conversation in
-// the same attested process after the command was sent. A missing or late
-// start leaves the outcome uncertain and is never retried automatically.
+// confirm accepts only the start of a different conversation that the
+// harness reported as the result of its clear command, in the same attested
+// process, after the keys were sent. A launch or resume, another process
+// generation or a missing start leaves the outcome uncertain. It is never
+// retried automatically.
 func (r *usageContextClearRun) confirm(ctx context.Context, original monitorSession, before string, sent time.Time) string {
 	observe, stop := context.WithTimeout(context.WithoutCancel(ctx), usageContextClearConfirm)
 	defer stop()
@@ -273,7 +304,7 @@ func (r *usageContextClearRun) confirm(ctx context.Context, original monitorSess
 		current, reason := locateMonitorProcess(observe, r.host, r.args.Target.WorkerID, r.args.Monitor, true)
 		if reason == "" && current.pane.Same(original.pane) && current.process == original.process {
 			state, found, err := r.state.MonitorHarnessState(observe, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), time.Now())
-			if err == nil && found && state.NativeID != "" && state.NativeID != before &&
+			if err == nil && found && state.NativeID != "" && state.NativeID != before && state.StartedByClear &&
 				state.ProcessPID == original.process.pid && state.ProcessBirth == original.process.birth &&
 				!state.SessionStarted.Before(sent) {
 				return "cleared"

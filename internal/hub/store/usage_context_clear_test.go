@@ -196,39 +196,175 @@ func TestUsageContextClearMigrationSchedulesExistingSelections(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	active, stopped := NewID(), NewID()
 	workerID := monitorWorker(t, source, "context-legacy", 1)
-	next := time.Now().UnixMilli()
-	for _, row := range []struct {
-		id   string
-		next int64
-	}{{active, next}, {stopped, 0}} {
+	now := time.Now()
+	future := now.Add(3 * time.Hour).UnixMilli()
+	rows := []struct {
+		id, harness, provider string
+		next                  int64
+	}{
+		{"overdue", "claude", "Anthropic", now.Add(-24 * time.Hour).UnixMilli()},
+		{"future", "claude", "Anthropic", future},
+		{"stopped", "claude", "Anthropic", 0},
+		{"stopped-overdue-codex", "codex", "OpenAI", 0},
+		{"codex", "codex", "OpenAI", now.Add(-24 * time.Hour).UnixMilli()},
+	}
+	for _, row := range rows {
 		if _, err := source.db.ExecContext(ctx, `INSERT INTO usage_monitors
 			(session_id,owner_id,worker_id,name,account_id,provider,harness,auth_mode,binding,revision,status,next_check)
-			VALUES (?,?,?,?,?,'Anthropic','claude','subscription',?,?,'pending',?)`,
-			row.id, "context-legacy", workerID, "legacy", ops.UsageID("account"), ops.UsageID("binding", row.id), NewID(), row.next); err != nil {
+			VALUES (?,?,?,?,?,?,?,'subscription',?,?,'pending',?)`,
+			ops.UsageID(row.id), "context-legacy", workerID, row.id, ops.UsageID("account"), row.provider, row.harness,
+			ops.UsageID("binding", row.id), NewID(), row.next); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := source.Close(); err != nil {
 		t.Fatal(err)
 	}
+	before := time.Now()
 	upgraded, err := Open(dir)
 	if err != nil {
 		t.Fatal(err)
 	}
+	after := time.Now()
 	defer func() { _ = upgraded.Close() }()
-	rows, err := upgraded.UsageMonitors(ctx, "context-legacy", workerID)
-	if err != nil || len(rows) != 2 {
-		t.Fatalf("upgraded selections: %d %v", len(rows), err)
+	got, err := upgraded.UsageMonitors(ctx, "context-legacy", workerID)
+	if err != nil || len(got) != len(rows) {
+		t.Fatalf("upgraded selections: %d %v", len(got), err)
 	}
-	for _, m := range rows {
-		want := int64(0)
-		if m.SessionID == active {
-			want = next + ops.UsageContextClearInterval.Milliseconds()
+	interval := ops.UsageContextClearInterval.Milliseconds()
+	for _, m := range got {
+		if !m.KeepSmall || m.ClearStatus != "" {
+			t.Fatalf("upgraded selection %+v", m)
 		}
-		if !m.KeepSmall || m.NextClear != want || m.ClearStatus != "" {
-			t.Fatalf("upgraded selection %+v, want next clear %d", m, want)
+		switch m.Name {
+		case "overdue":
+			// Overdue quota checks never make the first clear overdue.
+			if m.NextClear < before.UnixMilli()+interval || m.NextClear > after.UnixMilli()+interval {
+				t.Fatalf("overdue selection: first clear %d, want one interval after the upgrade", m.NextClear)
+			}
+		case "future":
+			if m.NextClear != future+interval {
+				t.Fatalf("future selection: first clear %d", m.NextClear)
+			}
+		default:
+			if m.NextClear != 0 {
+				t.Fatalf("%s selection was scheduled: %d", m.Name, m.NextClear)
+			}
 		}
+	}
+	noContextClear(t, upgraded, after.Add(ops.UsageContextClearInterval-time.Minute), "right after the upgrade")
+}
+
+// A Codex selection shows the preference, but the Worker cannot clear it,
+// so it never has a due time.
+func TestUsageContextClearCodexHasNoDueTime(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now()
+	owner := "context-codex-owner"
+	workerID := monitorWorker(t, s, owner, 3)
+	session := ops.UsageSession{ID: ops.UsageID("codex-session"), Name: "codex", Provider: "OpenAI", Harness: "codex",
+		AuthMode: "subscription", AccountID: ops.UsageID("subscription", "OpenAI", "codex"), MonitorBinding: ops.UsageID("codex-binding"),
+		ObservedAt: now.UnixMilli(), Source: "session-host"}
+	if err := s.SaveUsage(ctx, workerID, owner, ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: now.UnixMilli(),
+		Sessions: []ops.UsageSession{session}}, now); err != nil {
+		t.Fatal(err)
+	}
+	f := monitorFixture{workerID: workerID, owner: owner, session: session}
+	markMonitor(t, s, f, now)
+	m := getMonitor(t, s, f)
+	if !m.KeepSmall || m.NextClear != 0 {
+		t.Fatalf("a Codex selection advertises a clear: %+v", m)
+	}
+	for _, on := range []bool{false, true} {
+		if err := s.SetUsageMonitor(ctx, owner, keepSmallArgs(f, m.Revision, on), now); err != nil {
+			t.Fatal(err)
+		}
+		if m = getMonitor(t, s, f); m.NextClear != 0 {
+			t.Fatalf("a Codex preference change scheduled a clear: %+v", m)
+		}
+	}
+	noContextClear(t, s, now.Add(48*time.Hour), "Codex selection")
+}
+
+func TestUsageContextClearWithdrawalKeepsASentAttemptUnresolved(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now()
+	due := now.Add(ops.UsageContextClearInterval + time.Second)
+	for _, mode := range []string{"off", "stop", "off-before-send"} {
+		t.Run(mode, func(t *testing.T) {
+			f := seedMonitor(t, s, "context-withdraw-"+mode, byte(10+len(mode)), now)
+			markMonitor(t, s, f, now)
+			job := claimContextClear(t, s, due)
+			if mode != "off-before-send" {
+				if ok, err := s.DispatchContextClear(ctx, job, due); err != nil || !ok {
+					t.Fatalf("dispatch: %t %v", ok, err)
+				}
+			}
+			m := getMonitor(t, s, f)
+			args := keepSmallArgs(f, m.Revision, false)
+			if mode == "stop" {
+				args = ops.UsageMonitorSetArgs{WorkerID: f.workerID, SessionID: m.SessionID, Revision: m.Revision}
+			}
+			unresolved, err := s.SetUsageMonitorReport(ctx, f.owner, args, due)
+			if err != nil {
+				t.Fatal(err)
+			}
+			// A sent clear cannot be recalled: the withdrawal is not complete.
+			if unresolved != (mode != "off-before-send") {
+				t.Fatalf("unresolved = %t", unresolved)
+			}
+			if ok, err := s.ContextClearCurrent(ctx, job, due); err != nil || ok {
+				t.Fatal("the withdrawn attempt is still current")
+			}
+			if mode == "stop" {
+				return
+			}
+			if err := s.FinishUsageContextClear(ctx, job, "cleared", due); err != nil && mode != "off-before-send" {
+				t.Fatal(err)
+			}
+			m = getMonitor(t, s, f)
+			if mode == "off-before-send" {
+				if m.ClearStatus != "off" || m.LastClear != 0 {
+					t.Fatalf("an unsent attempt recorded an outcome after withdrawal: %+v", m)
+				}
+				return
+			}
+			// The outcome of the sent clear is recorded, nothing more is scheduled.
+			if m.KeepSmall || m.ClearStatus != "cleared" || m.LastClear == 0 || m.NextClear != 0 {
+				t.Fatalf("the sent clear's outcome was lost: %+v", m)
+			}
+			noContextClear(t, s, due.Add(48*time.Hour), "preference off")
+		})
+	}
+}
+
+func TestUsageContextClearSurvivesAnotherPreferenceEdit(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	now := time.Now()
+	f, updates := maintenanceFixture(t, s, now)
+	due := now.Add(ops.UsageContextClearInterval + time.Second)
+	job := claimContextClear(t, s, due)
+	if ok, err := s.DispatchContextClear(ctx, job, due); err != nil || !ok {
+		t.Fatalf("dispatch: %t %v", ok, err)
+	}
+	// Switching harness updates on rotates the revision of the selection.
+	if err := s.SetUsageMonitor(ctx, f.owner, updates, due); err != nil {
+		t.Fatal(err)
+	}
+	if m := getMonitor(t, s, f); m.Revision == job.Revision || !m.AutoUpdate {
+		t.Fatal("the update preference did not change")
+	}
+	if ok, err := s.ContextClearCurrent(ctx, job, due); err != nil || !ok {
+		t.Fatal("an unrelated preference edit cancelled the clear")
+	}
+	if err := s.FinishUsageContextClear(ctx, job, "cleared", due); err != nil {
+		t.Fatal(err)
+	}
+	if m := getMonitor(t, s, f); m.ClearStatus != "cleared" || m.LastClear == 0 || m.NextClear == 0 {
+		t.Fatalf("a verified clear was dropped after another preference edit: %+v", m)
 	}
 }

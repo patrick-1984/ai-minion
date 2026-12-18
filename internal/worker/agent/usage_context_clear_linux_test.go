@@ -23,15 +23,34 @@ import (
 
 type usageContextClearTestHost struct {
 	*tmux.Host
-	afterClear func()
+	beforeClear func()
+	afterClear  func()
 }
 
-func (h *usageContextClearTestHost) ClearUsageMonitor(ctx context.Context, p term.PaneRef, sid string, cursor ops.Cursor, row string) error {
-	err := h.Host.ClearUsageMonitor(ctx, p, sid, cursor, row)
+func (h *usageContextClearTestHost) ClearUsageMonitor(ctx context.Context, p term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+	if h.beforeClear != nil {
+		h.beforeClear()
+	}
+	err := h.Host.ClearUsageMonitor(ctx, p, sid, name, cursor, row)
 	if err == nil && h.afterClear != nil {
 		h.afterClear()
 	}
 	return err
+}
+
+// usageContextClearTestState runs a hook right after the Worker records
+// its receipt, which is the last write before the final checks and keys.
+type usageContextClearTestState struct {
+	*store.Store
+	afterReceipt func()
+}
+
+func (s *usageContextClearTestState) AdvanceUsageMaintenance(ctx context.Context, grant, session string, before, after store.UsageMaintenanceReceipt) (bool, error) {
+	ok, err := s.Store.AdvanceUsageMaintenance(ctx, grant, session, before, after)
+	if ok && err == nil && after.Phase == "clearing" && s.afterReceipt != nil {
+		s.afterReceipt()
+	}
+	return ok, err
 }
 
 func contextClearTestCall(t *testing.T, ex *Executor, owner string, a ops.UsageContextClearArgs) ops.UsageContextClearResult {
@@ -138,6 +157,11 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 		{"other_binding", "changed", false},
 		{"unconfirmed", "uncertain", true},
 		{"wrong_process_start", "uncertain", true},
+		{"generic_start", "uncertain", true},
+		{"renamed_unshared", "busy", false},
+		{"turn_after_receipt", "busy", false},
+		{"signed_out", "signed_out", false},
+		{"other_account", "changed", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var host *usageContextClearTestHost
@@ -161,6 +185,10 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 				if tc.name == "draft" && name == "context" {
 					maintenanceTestWrite(t, filepath.Join(home, "draft.fixture"), []byte("unsent fixture draft"), 0o600)
 				}
+				if name == "context" {
+					// The Worker's own account probe runs this launcher.
+					t.Setenv("PATH", filepath.Dir(launcher)+string(os.PathListSeparator)+os.Getenv("PATH"))
+				}
 				maintenanceTestWrite(t, installed, fixture, 0o700)
 				if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
 					t.Fatal(err)
@@ -175,6 +203,13 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 			}
 			home, pane := start("context")
 			m, current := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "context")
+			switch tc.name {
+			case "signed_out":
+				maintenanceTestWrite(t, filepath.Join(home, "signed-out.fixture"), nil, 0o600)
+			case "other_account":
+				// The same process and profile now report another login.
+				maintenanceTestWrite(t, filepath.Join(home, "claude-account.fixture"), []byte("another-fixture-claude"), 0o600)
+			}
 			a := ops.UsageContextClearArgs(m)
 			var otherHome string
 			if strings.HasPrefix(tc.name, "other_") {
@@ -193,6 +228,8 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 						event.PendingSchedules = tc.name == "pending_schedule"
 					case "turn_start":
 						event.Entity = ops.UsageID("fixture-turn")
+					case "session_clear":
+						event.Kind, event.Entity = "session_start", store.HarnessClearStart
 					}
 					if err := state.RecordHarnessEvent(t.Context(), grant, event); err != nil {
 						t.Fatal(err)
@@ -236,19 +273,40 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 			case "other_binding":
 				_, other := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "other")
 				a.Monitor.Binding = other.process.binding(other.session, other.pane, "claude")
+			case "renamed_unshared":
+				// Only the selected name is shared. A rename after the
+				// last check makes the session private before the keys.
+				if err := state.SaveShare(store.ShareSelection{Mode: store.ShareSelect, Sessions: []string{"context"}}); err != nil {
+					t.Fatal(err)
+				}
+				host.beforeClear = func() {
+					if _, err := srv.Tmux("rename-session", "-t", "=context", "renamed"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			case "turn_after_receipt":
+				// A wakeup starts a turn while the receipt is written.
+				wrapped := &usageContextClearTestState{Store: state, afterReceipt: func() { record(current, thread, "turn_start") }}
+				ex.Handle(ops.OpUsageContextClear, func(ctx context.Context, rq Request) (any, error) {
+					return ex.usageContextClear(ctx, rq, host, wrapped)
+				})
 			}
 			host.afterClear = func() {
 				switch tc.name {
 				case "unconfirmed":
+				case "generic_start":
+					// A start that the harness did not report as its clear.
+					record(current, "a resumed synthetic conversation", "session_start", "heartbeat")
 				case "wrong_process_start":
 					// A new conversation reported by another process
 					// generation cannot confirm this clear.
 					event := store.HarnessEvent{Harness: "claude", Session: current.session.Name, Pane: current.pane.ID,
 						Created: current.session.Created.Unix(), ProcessPID: os.Getpid(), ProcessBirth: "another-generation",
-						NativeID: ops.UsageID("claude-state-session", grant, "a different synthetic conversation"), At: time.Now(), Kind: "session_start"}
+						NativeID: ops.UsageID("claude-state-session", grant, "a different synthetic conversation"), At: time.Now(), Kind: "session_start",
+						Entity: store.HarnessClearStart}
 					_ = state.RecordHarnessEvent(t.Context(), grant, event)
 				default:
-					record(current, "a new synthetic conversation", "session_start", "heartbeat")
+					record(current, "a new synthetic conversation", "session_clear", "heartbeat")
 				}
 			}
 
@@ -298,6 +356,11 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 					t.Fatalf("replayed attempt = %q", again.Status)
 				}
 				assertMaintenanceFixtureFile(t, filepath.Join(home, "clear.fixture"), true, "/clear\n")
+			} else if late := tc.name == "renamed_unshared" || tc.name == "turn_after_receipt"; late {
+				// Refused after the receipt: the record names the refusal.
+				if receipt.Attempt != a.AttemptID || receipt.Phase != tc.wanted {
+					t.Fatalf("late refusal record = %+v", receipt)
+				}
 			} else if receipt != (store.UsageMaintenanceReceipt{}) {
 				t.Fatalf("a refused clear left a record: %+v", receipt)
 			}

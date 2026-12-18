@@ -90,15 +90,30 @@ func TestUsageMonitorContextExplainsWhyNot(t *testing.T) {
 			"Paused: the last clear could not be confirmed"},
 		{"off", capable, func(m *ops.UsageMonitor) { m.KeepSmall, m.ClearStatus, m.NextClear = false, "off", 0 },
 			"Off. The conversation keeps its context until you clear it."},
+		{"off with a sent clear", capable, func(m *ops.UsageMonitor) { m.KeepSmall, m.ClearStatus, m.NextClear = false, "checking", 0 },
+			"Off. A clear sent before you switched it off is still being confirmed."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, _ := contextMonitorFixture(tc.features, tc.change)
 			connect(t, f)
 			body := mainOf(t, onbGet(t, onbUser(t), "/usage?view=monitors").Body.String())
 			mustHave(t, body, tc.want, "Keep context small")
-			if tc.name == "off" {
+			if strings.HasPrefix(tc.name, "off") {
 				mustNotHave(t, body, `data-control="keep-small" checked`)
 			}
 		})
 	}
+}
+
+func TestUsageMonitorContextOffReportsAnUnrecalledClear(t *testing.T) {
+	capable := []string{proto.FeatureUsageContextClearV1, proto.FeatureUsageMonitorV1} // sorted, as announced
+	f, monitor := contextMonitorFixture(capable, nil)
+	f.on(ops.OpUsageMonitorSet, func(map[string]any) (any, error) {
+		return ops.UsageMonitorSetResult{Enabled: true, ClearUnresolved: true}, nil
+	})
+	connect(t, f)
+	form := url.Values{"for_user": {onbUserID}, "view": {"monitors"}, "monitor_worker": {onbWorkerID}, "monitor_session": {monitor.SessionID},
+		"monitor_revision": {onbInviteID}, "monitor_action": {"context"}}
+	res := onbPost(t, onbUser(t), "/usage/monitor", form)
+	mustHave(t, res.Body.String(), "Keep context small turned off", "already sent to the Worker and cannot be recalled")
 }

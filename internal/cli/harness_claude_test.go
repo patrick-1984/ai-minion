@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 func TestClaudeStopProjectsNativeRegistry(t *testing.T) {
@@ -86,6 +88,19 @@ func TestClaudeNativeWaitEvents(t *testing.T) {
 		e, ok := parseClaudeHarnessEvent("Notification", raw, "grant", time.Now())
 		if ok != (kind != "") || e.Kind != kind {
 			t.Fatalf("%s: %+v (%t)", notification, e, ok)
+		}
+	}
+}
+
+func TestClaudeSessionStartMarksOnlyAClear(t *testing.T) {
+	for _, tc := range []struct {
+		source string
+		clear  bool
+	}{{"clear", true}, {"startup", false}, {"resume", false}, {"", false}} {
+		raw := []byte(`{"session_id":"fake","hook_event_name":"SessionStart","source":"` + tc.source + `"}`)
+		e, ok := parseClaudeHarnessEvent("SessionStart", raw, "fake-grant", time.Now())
+		if !ok || e.Kind != "session_start" || (e.Entity == store.HarnessClearStart) != tc.clear || !tc.clear && e.Entity != "" {
+			t.Fatalf("source %q projected as %+v", tc.source, e)
 		}
 	}
 }

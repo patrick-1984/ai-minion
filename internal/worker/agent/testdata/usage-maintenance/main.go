@@ -51,6 +51,10 @@ func main() {
 	case len(args) == 1 && args[0] == "--version":
 		fmt.Println("codex-cli", v)
 	case len(args) == 2 && args[0] == "auth" && args[1] == "status":
+		if _, err := os.Stat(filepath.Join(home, "signed-out.fixture")); err == nil {
+			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
+			os.Exit(1)
+		}
 		id := "fixture-claude"
 		if account, err := os.ReadFile(filepath.Join(home, "claude-account.fixture")); err == nil {
 			id = strings.TrimSpace(string(account))

@@ -172,12 +172,12 @@ If a stopped selection never had a verified account, compare the live harness an
 
 The Worker clears only when it can prove every condition at that moment, and otherwise does nothing and reports why:
 
-- the session is the managed one, with the same tmux pane, foreground Claude Code process and profile that you selected;
+- the session is the managed one, with the same tmux pane, session name, foreground Claude Code process and profile that you selected, and the profile is still signed in to the selected subscription;
 - the session allows ordinary input: an unshared, private or preview-only session is never typed into, and Details shows that its context cannot be cleared automatically;
 - no client is attached, the editor is empty (no draft) and no question, permission dialog, turn, subagent, background task or scheduled wakeup is pending;
 - the Claude Code status line and hooks reported the conversation within the last hour, and nothing happened in it for at least 10 minutes.
 
-A conversation that has had no turn since it started is left alone. After typing `/clear` the Worker waits for Claude Code to report the start of a new conversation in the same process. Only then does Details show **Context cleared** with the time. If the new conversation is not reported, the result is **Paused: the last clear could not be confirmed** and nothing more is typed. Check the session, then switch **Keep context small** off and on again to resume. A busy or recently active session is tried again about every 10 minutes.
+The Worker checks all of this again right before it types. A conversation that has had no turn since it started is left alone. After typing `/clear` the Worker waits for Claude Code to report that its clear started a new conversation in the same process. A launch or resume does not count. Only then does Details show **Context cleared** with the time. If the new conversation is not reported, the result is **Paused: the last clear could not be confirmed** and nothing more is typed. Check the session, then switch **Keep context small** off and on again to resume. A busy or recently active session is tried again about every 10 minutes. The setting can be switched off while the Worker is offline. A clear already sent to the Worker cannot be recalled: switching off or **Stop managing** at that moment says so. Details, or after Stop managing the audit log, shows its outcome when the Worker answers.
 
 Clearing needs a Linux Worker with tmux 3.1 or later that announces the capability. For an older Worker, Windows, Android or a Codex session, Details says that the context cannot be cleared automatically and the Hub sends nothing. Each attempt and its outcome are recorded in the Hub audit log as `usage_monitor.context_clear`, without any session content.
 

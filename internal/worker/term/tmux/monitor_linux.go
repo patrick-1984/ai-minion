@@ -145,9 +145,11 @@ func (h *Host) RestartUsageMonitor(ctx context.Context, pane term.PaneRef, sid s
 // ClearUsageMonitor accepts only Claude's fixed local clear command. Like
 // [Host.RestartUsageMonitor], the check of its empty composer on a detached,
 // single-pane window runs in the same tmux command queue as the keys, with no
-// intervening Worker write or pane lookup. A refusal sends nothing.
-func (h *Host) ClearUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string) error {
-	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) ||
+// intervening Worker write or pane lookup. The session must still have the
+// name whose sharing the Worker checked: a rename can change that decision.
+// A refusal sends nothing.
+func (h *Host) ClearUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || row == "" || hasControl(row) ||
 		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
 		return term.ErrPaneChanged
 	}
@@ -168,7 +170,8 @@ func (h *Host) ClearUsageMonitor(ctx context.Context, pane term.PaneRef, sid str
 		return err
 	}
 	composer := monitorPredicate(pane, sid, cursor, row)
-	predicate := "#{==:" + composer + "#{==:#{window_panes},1}#{==:#{session_windows},1},111}"
+	named := "#{==:#{session_name}," + formatEscape(name) + "}"
+	predicate := "#{==:" + composer + named + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
 	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
 		"send-keys -t "+quoted+" -l /clear ; send-keys -t "+quoted+" Enter ; display-message -p "+okToken,
 		"display-message -p "+refusedToken)
