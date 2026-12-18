@@ -22667,9 +22667,10 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Turn the scheduled vendor updates of Claude Code and Codex on one Worker on (the default) or off. The Worker's local switch still wins.",
+        "summary": "Turn the scheduled vendor updates of Claude Code and Codex on one Worker on (the default) or off. The Worker's owner or an administrator. The Worker's local switch still wins.",
         "x-minion-actions": [
-          "manage"
+          "manage",
+          "operate"
         ],
         "x-minion-guards": [
           {

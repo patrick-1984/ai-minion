@@ -639,6 +639,7 @@ internal/config/settings_client.go	contract	client-endpoint-safety
 internal/config/settings_client_test.go	test	client-endpoint-safety
 internal/config/settings_core.go	contract	observability
 internal/config/settings_core_test.go	test	observability
+internal/config/settings_harness_updates.go	contract	harness-updates
 internal/config/settings_hub_auth.go	contract	hub-login
 internal/config/settings_hub_auth_test.go	test	hub-login
 internal/config/settings_hub_autoremove.go	contract	hub-worker-supervision
@@ -1005,6 +1006,7 @@ internal/hub/server/demo_hub_test.go	test	hub-runtime
 internal/hub/server/devctl_guard.go	runtime	hub-worker-routing
 internal/hub/server/devctl_guard_test.go	test	hub-worker-routing
 internal/hub/server/doc.go	reference	hub-runtime
+internal/hub/server/harness_updates.go	runtime	harness-updates
 internal/hub/server/health.go	runtime	hub-runtime
 internal/hub/server/http2_timeout_test.go	test	hub-runtime
 internal/hub/server/inspector_context_native_test.go	test	hub-interface-inspector
@@ -1283,8 +1285,9 @@ internal/hub/store/migrations/0068_usage_maintenance.sql	migration	subscription-
 internal/hub/store/migrations/0069_usage_private_prompt.sql	migration	subscription-monitors
 internal/hub/store/migrations/0070_usage_monitor_handoff.sql	migration	subscription-monitors
 internal/hub/store/migrations/0071_usage_native_checks.sql	migration	hub-usage
-internal/hub/store/migrations/0073_rdp_desktop_workers.sql	migration	rdp-desktops
 internal/hub/store/migrations/0072_usage_context_clear.sql	migration	subscription-monitors
+internal/hub/store/migrations/0073_rdp_desktop_workers.sql	migration	rdp-desktops
+internal/hub/store/migrations/0074_worker_harness_updates.sql	migration	harness-updates
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
 internal/hub/store/oidc_refresh.go	runtime	hub-federation
@@ -1393,6 +1396,8 @@ internal/hub/store/worker_control_clean.go	runtime	hub-session-access
 internal/hub/store/worker_control_test.go	test	hub-access
 internal/hub/store/worker_diag.go	runtime	hub-diagnostics
 internal/hub/store/worker_diag_test.go	test	hub-diagnostics
+internal/hub/store/worker_harness_updates.go	runtime	harness-updates
+internal/hub/store/worker_harness_updates_test.go	test	harness-updates
 internal/hub/store/worker_hidden_sessions.go	runtime	hub-access
 internal/hub/store/worker_hidden_sessions_test.go	test	hub-access
 internal/hub/store/worker_last_seen.go	runtime	hub-worker-supervision
@@ -1738,6 +1743,7 @@ internal/hub/workers/fence_test.go	test	hub-worker-connection
 internal/hub/workers/final_admission_test.go	test	hub-session-access
 internal/hub/workers/grant_use.go	runtime	hub-session-access
 internal/hub/workers/grant_use_test.go	test	hub-session-access
+internal/hub/workers/harness_updates.go	runtime	harness-updates
 internal/hub/workers/held_reply_test.go	test	hub-worker-routing
 internal/hub/workers/helpers_test.go	fixture	hub-worker-connection
 internal/hub/workers/hidden.go	runtime	hub-session-events
@@ -1993,6 +1999,7 @@ internal/ops/files_test.go	test	hub-file-transfer
 internal/ops/golden_test.go	fixture	hub-operation-dispatch
 internal/ops/harness_name.go	contract	worker-agent-detection
 internal/ops/harness_name_test.go	test	worker-agent-detection
+internal/ops/harness_updates.go	contract	harness-updates
 internal/ops/hub_access.go	contract	hub-access
 internal/ops/hub_account_prefs.go	contract	hub-accounts
 internal/ops/hub_accounts.go	contract	hub-accounts
@@ -2415,6 +2422,10 @@ internal/worker/agent/files_module.go	runtime	worker-file-transfer
 internal/worker/agent/files_receipts.go	runtime	worker-file-transfer
 internal/worker/agent/files_stat_other.go	runtime	worker-file-transfer
 internal/worker/agent/files_stat_unix.go	runtime	worker-file-transfer
+internal/worker/agent/harness_updates.go	runtime	harness-updates
+internal/worker/agent/harness_updates_linux.go	runtime	harness-updates
+internal/worker/agent/harness_updates_linux_test.go	test	harness-updates
+internal/worker/agent/harness_updates_other.go	runtime	harness-updates
 internal/worker/agent/host_managed.go	runtime	worker-session-host
 internal/worker/agent/host_other.go	runtime	worker-session-host
 internal/worker/agent/host_windows.go	runtime	worker-session-host
@@ -2458,6 +2469,7 @@ internal/worker/agent/mod_core.go	runtime	worker-runtime
 internal/worker/agent/mod_devctl.go	runtime	worker-device-control
 internal/worker/agent/mod_exporter.go	runtime	worker-usage
 internal/worker/agent/mod_exporter_test.go	test	worker-usage
+internal/worker/agent/mod_harness_updates.go	runtime	harness-updates
 internal/worker/agent/mod_hubpipe.go	runtime	worker-pipe-delivery
 internal/worker/agent/mod_hubpipe_test.go	test	worker-pipe-delivery
 internal/worker/agent/mod_keep.go	runtime	worker-session-retention
@@ -2592,6 +2604,7 @@ internal/worker/agent/usage_credential_boundary_test.go	test	worker-usage
 internal/worker/agent/usage_enrollment_verification_test.go	test	worker-usage
 internal/worker/agent/usage_maintenance.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_codex_restart_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_download_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_download_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_install_linux.go	runtime	worker-session-operations
@@ -3008,6 +3021,8 @@ internal/worker/store/harness_state.go	runtime	worker-agent-detection
 internal/worker/store/harness_state_test.go	test	worker-agent-detection
 internal/worker/store/harness_title.go	runtime	worker-agent-detection
 internal/worker/store/harness_title_test.go	test	worker-agent-detection
+internal/worker/store/harness_updates.go	runtime	harness-updates
+internal/worker/store/harness_updates_test.go	test	harness-updates
 internal/worker/store/hubcheck_test.go	test	worker-runtime
 internal/worker/store/keep.go	runtime	worker-session-retention
 internal/worker/store/keep_test.go	test	worker-session-retention
@@ -3033,6 +3048,7 @@ internal/worker/store/migrations/0018_usage_intent_registration.sql	migration	wo
 internal/worker/store/migrations/0019_usage_intent_registration_end.sql	migration	worker-usage
 internal/worker/store/migrations/0020_usage_baseline.sql	migration	worker-usage
 internal/worker/store/migrations/0021_usage_maintenance.sql	migration	worker-session-operations
+internal/worker/store/migrations/0022_harness_updates.sql	migration	harness-updates
 internal/worker/store/pair_resume.go	runtime	worker-enrollment
 internal/worker/store/pipe.go	runtime	worker-pipe-delivery
 internal/worker/store/pipe_test.go	test	worker-pipe-delivery

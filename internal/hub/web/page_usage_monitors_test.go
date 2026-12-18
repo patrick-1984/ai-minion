@@ -517,7 +517,7 @@ func TestMonitorShowsCodexRestartBoundaryBeforeOptIn(t *testing.T) {
 		reply(ops.OpUsageList, ops.UsageListResult{AsOf: now, Monitors: []ops.UsageMonitor{m}, Sessions: []ops.UsageSessionRow{r}})
 	connect(t, f)
 	body := onbGet(t, onbUser(t), "/usage?view=monitors").Body.String()
-	mustHave(t, body, `data-control="quick-update"`, "Only dedicated readers restart automatically.", "minion worker codex-monitor")
+	mustHave(t, body, `data-control="quick-update"`, "resumes the same conversation; otherwise it keeps running until you restart it", "minion worker codex-monitor")
 	mustNotHave(t, body, `name="monitor_private_prompt"`)
 	m.AutoUpdate, m.UpdateStatus = true, "installed"
 	if label := (usageMonitorView{UsageMonitor: m}).MaintenanceLabel(); !strings.Contains(label, "until you restart it") {

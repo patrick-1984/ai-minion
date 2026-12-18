@@ -158,8 +158,8 @@ func init() {
 		Args: reflect.TypeFor[HarnessUpdatesArgs](), Result: reflect.TypeFor[HarnessUpdatesResult]()})
 	Register(Op{
 		Name:    OpWorkerHarnessUpdatesSet,
-		Summary: "Turn the scheduled vendor updates of Claude Code and Codex on one Worker on (the default) or off. The Worker's local switch still wins.",
-		Scope:   ScopeHub, Actions: MustActionSet(ActionManage), Write: true,
+		Summary: "Turn the scheduled vendor updates of Claude Code and Codex on one Worker on (the default) or off. The Worker's owner or an administrator. The Worker's local switch still wins.",
+		Scope:   ScopeHub, Actions: MustActionSet(ActionOperate, ActionManage), Write: true,
 		Guards: []Guard{guardWorkerKnown},
 		Args:   reflect.TypeFor[WorkerHarnessUpdatesSetArgs](), Result: reflect.TypeFor[WriteResult](),
 	})

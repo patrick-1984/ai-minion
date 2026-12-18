@@ -206,6 +206,7 @@ cli:worker_approve	runnable=true hidden=false aliases=[]
 cli:worker_debug	runnable=true hidden=false aliases=[]
 cli:worker_diag_status	runnable=true hidden=false aliases=[]
 cli:worker_enrollment_reissue	runnable=true hidden=false aliases=[]
+cli:worker_harness_updates_set	runnable=true hidden=false aliases=[]
 cli:worker_hidden_sessions_set	runnable=true hidden=false aliases=[]
 cli:worker_logs	runnable=true hidden=false aliases=[]
 cli:worker_pause_state	runnable=true hidden=false aliases=[]
@@ -245,6 +246,7 @@ feature:diag.report.v1	internal/proto/diag.go FeatureDiagReportV1
 feature:enroll.code	internal/proto/features.go FeatureEnrollCode
 feature:files.v1	internal/proto/features.go FeatureFilesV1
 feature:files.worker_scope.v1	internal/proto/features.go FeatureFilesWorkerScopeV1
+feature:harness.updates.v1	internal/proto/features.go FeatureHarnessUpdatesV1
 feature:hub.policy.v1	internal/proto/features.go FeatureHubPolicyV1
 feature:master.session.v1	internal/proto/features.go FeatureMasterSessionV1
 feature:pipe.causal	internal/proto/features.go FeaturePipeCausal
@@ -463,6 +465,7 @@ migration:hub/0070_usage_monitor_handoff	internal/hub/store/migrations/0070_usag
 migration:hub/0071_usage_native_checks	internal/hub/store/migrations/0071_usage_native_checks.sql
 migration:hub/0072_usage_context_clear	internal/hub/store/migrations/0072_usage_context_clear.sql
 migration:hub/0073_rdp_desktop_workers	internal/hub/store/migrations/0073_rdp_desktop_workers.sql
+migration:hub/0074_worker_harness_updates	internal/hub/store/migrations/0074_worker_harness_updates.sql
 migration:worker/0001_session_counter	internal/worker/store/migrations/0001_session_counter.sql
 migration:worker/0002_share_selection	internal/worker/store/migrations/0002_share_selection.sql
 migration:worker/0003_results_audit	internal/worker/store/migrations/0003_results_audit.sql
@@ -484,6 +487,7 @@ migration:worker/0018_usage_intent_registration	internal/worker/store/migrations
 migration:worker/0019_usage_intent_registration_end	internal/worker/store/migrations/0019_usage_intent_registration_end.sql
 migration:worker/0020_usage_baseline	internal/worker/store/migrations/0020_usage_baseline.sql
 migration:worker/0021_usage_maintenance	internal/worker/store/migrations/0021_usage_maintenance.sql
+migration:worker/0022_harness_updates	internal/worker/store/migrations/0022_harness_updates.sql
 op:access_explain	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AccessExplainArgs -> ops.AccessExplainResult
 op:access_matrix	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AccessMatrixArgs -> ops.AccessMatrixResult
 op:account_prefs	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.AccountPrefsArgs -> ops.AccountPrefsResult
@@ -593,6 +597,7 @@ op:worker_approve	hub POST actions=manage|operate write=true mutates=false sessi
 op:worker_debug	worker POST actions=manage|operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerDebugArgs -> ops.WorkerDebugState
 op:worker_diag_status	hub POST,GET actions=manage|operate write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerDiagStatusArgs -> ops.WorkerDiagStatusResult
 op:worker_enrollment_reissue	hub POST actions=operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerEnrollmentReissueArgs -> ops.InvitationCodeCreateResult
+op:worker_harness_updates_set	hub POST actions=manage|operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerHarnessUpdatesSetArgs -> ops.WriteResult
 op:worker_hidden_sessions_set	hub POST actions=operate write=true mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=false desktopMCP=false ops.WorkerHiddenSessionsSetArgs -> ops.WriteResult
 op:worker_logs	worker POST actions=manage|operate write=false mutates=true sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerLogsArgs -> ops.WorkerLogsResult
 op:worker_pause_state	worker POST,GET actions=manage|operate write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerPauseStateArgs -> ops.WorkPauseState
@@ -611,6 +616,7 @@ op:worker_update_status	worker POST,GET actions=manage write=false mutates=false
 op:worker_usage	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerUsageArgs -> ops.UsageReport
 op:workers_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.WorkersListArgs -> ops.WorkersListResult
 prestart:enroll_invite	order=1
+scheduler:harness_updates	worker actions=operate mutates=true ops.HarnessUpdatesArgs -> ops.HarnessUpdatesResult
 scheduler:usage_context_clear	worker actions=operate mutates=true ops.UsageContextClearArgs -> ops.UsageContextClearResult
 scheduler:usage_maintenance	worker actions=operate mutates=true ops.UsageMaintenanceArgs -> ops.UsageMaintenanceResult
 setting:access_conversion	hub secret=false supervisor=false flag=false
@@ -628,6 +634,7 @@ setting:file_transfer_allow_home	worker secret=false supervisor=false flag=true
 setting:file_transfer_policy	hub secret=false supervisor=false flag=false
 setting:file_transfer_protected	worker secret=false supervisor=false flag=true
 setting:file_transfer_retention_days	hub secret=false supervisor=false flag=false
+setting:harness_updates	worker secret=false supervisor=false flag=true
 setting:hidden_sessions	hub secret=false supervisor=false flag=false
 setting:hub_ca_file	worker secret=false supervisor=false flag=true
 setting:hub_fingerprint	worker secret=false supervisor=false flag=true
@@ -833,20 +840,21 @@ web:POST /workers/{worker}/remove	handler public=false roles=[]
 web:POST /workers/{worker}/rename	handler public=false roles=[]
 web:POST /workers/{worker}/update	handler public=false roles=[]
 web:PUT /s/{worker}/{session}/files/upload/{transfer}	handler public=false roles=[]
-worker:connector	order=10
+worker:connector	order=11
 worker:core	order=2
 worker:devctl	order=7
 worker:exporter	order=4
 worker:files	order=5
-worker:hubpipe	order=13
+worker:harness_updates	order=9
+worker:hubpipe	order=14
 worker:keep	order=8
 worker:lifecycle	order=1
-worker:localapi	order=11
+worker:localapi	order=12
 worker:log_sinks	order=3
-worker:master	order=9
-worker:opserver	order=12
+worker:master	order=10
+worker:opserver	order=13
 worker:pipe	order=6
-worker:presence	order=14
+worker:presence	order=15
 workflow:android-apk.yml	.github/workflows/android-apk.yml
 workflow:android-native.yml	.github/workflows/android-native.yml
 workflow:android-release.yml	.github/workflows/android-release.yml

@@ -88,6 +88,8 @@ func main() {
 		accountServer(home, v, dedicated, scratch, true)
 	case len(args) == 1 && args[0] == "update":
 		vendorUpdate(home)
+	case filepath.Base(os.Args[0]) == "codex" && fileExists(filepath.Join(home, "codex-tui.fixture")):
+		codexConsole(home, profile, v)
 	case filepath.Base(os.Args[0]) == "codex":
 		fmt.Println("Codex fixture", v)
 		_, _ = io.Copy(io.Discard, os.Stdin)
@@ -359,4 +361,79 @@ func vendorUpdate(home string) {
 		replace(filepath.Join(root, "auto-update-version"), []byte(filepath.Base(dir)+"\n"), 0o600)
 	}
 	record(home, "update", version)
+}
+
+func fileExists(path string) bool { _, err := os.Stat(path); return err == nil }
+
+// codexConsole stands in for the interactive Codex editor: an empty prompt
+// row with a dimmed placeholder and the cursor right after the prompt. It
+// records its start, keeps the conversation's rollout file open and leaves
+// on /quit.
+func codexConsole(home, profile, version string) {
+	cmd := exec.Command("/usr/bin/stty", "raw", "-echo")
+	cmd.Stdin = os.Stdin
+	if cmd.Run() != nil {
+		os.Exit(6)
+	}
+	restore := func() {
+		cmd := exec.Command("/usr/bin/stty", "sane")
+		cmd.Stdin = os.Stdin
+		_ = cmd.Run()
+	}
+	record(home, "codex-start", strings.Join(os.Args[1:], " ")+" @"+version)
+	id := conversation
+	if len(os.Args) > 2 && os.Args[1] == "resume" {
+		id = os.Args[2]
+	}
+	if profile == "" {
+		profile = filepath.Join(home, ".codex")
+	}
+	rollout := filepath.Join(profile, "sessions", "2026", "12", "18", "rollout-2026-12-18T00-00-00-"+id+".jsonl")
+	if os.MkdirAll(filepath.Dir(rollout), 0o700) != nil {
+		os.Exit(6)
+	}
+	keep, err := os.OpenFile(rollout, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		os.Exit(6)
+	}
+	defer func() { _ = keep.Close() }()
+	var draft []byte
+	paint := func() {
+		text := "\x1b[2mAsk Codex to do anything\x1b[0m"
+		if len(draft) > 0 {
+			text = string(draft)
+		}
+		fmt.Printf("\x1b[2J\x1b[HCodex fixture %s\r\n\r\n› %s\r\n\r\n  ⏎ send   ⌃J newline   ⌃C quit", version, text)
+		fmt.Printf("\x1b[3;%dH", 3+len(draft))
+	}
+	paint()
+	reader := bufio.NewReader(os.Stdin)
+	for {
+		b, err := reader.ReadByte()
+		if err != nil {
+			restore()
+			return
+		}
+		if b == 0x7f {
+			if len(draft) > 0 {
+				draft = draft[:len(draft)-1]
+			}
+			paint()
+			continue
+		}
+		if b != '\r' {
+			draft = append(draft, b)
+			paint()
+			continue
+		}
+		if string(draft) == "/quit" {
+			record(home, "quit", version)
+			fmt.Print("\x1b[2J\x1b[H")
+			restore()
+			return
+		}
+		record(home, "prompt", string(draft))
+		draft = nil
+		paint()
+	}
 }

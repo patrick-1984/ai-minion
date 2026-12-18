@@ -205,3 +205,76 @@ func (h *Host) UsageMonitorDetached(ctx context.Context, pane term.PaneRef, sid 
 	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, predicate)
 	return err == nil && strings.TrimSpace(string(out)) == "1"
 }
+
+// QuitUsageMonitor accepts only Codex's fixed exit command. Like
+// [Host.ClearUsageMonitor], the check of its empty composer on a detached,
+// single-pane window of the same session name runs in the same tmux command
+// queue as the keys. A refusal sends nothing.
+func (h *Host) QuitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || row == "" || hasControl(row) ||
+		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
+		return term.ErrPaneChanged
+	}
+	composer := monitorPredicate(pane, sid, cursor, row)
+	named := "#{==:#{session_name}," + formatEscape(name) + "}"
+	predicate := "#{==:" + composer + named + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
+	return h.sendGuardedLine(ctx, pane, predicate, "/quit", "harness exit command")
+}
+
+// ResumeUsageMonitorShell types one command line into the interactive shell
+// that a monitored harness left: the pane's own process, in the foreground,
+// on a detached single-pane window of the same session name. The line must
+// be plain printable text without quotes; the caller builds it from a
+// verified launcher and options. A refusal sends nothing.
+func (h *Host) ResumeUsageMonitorShell(ctx context.Context, shell term.PaneRef, sid, name, line string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || line == "" || hasControl(line) ||
+		strings.ContainsAny(line, `'"`+"`$\\;&|<>(){}*?[]~#!\n") ||
+		checkPaneID(shell.ID) != nil || shell.Command == "" || hasControl(shell.Command) || shell.PID <= 0 {
+		return term.ErrPaneChanged
+	}
+	conditions := []string{
+		keepPredicate(shell), "#{==:#{session_id}," + formatEscape(sid) + "}",
+		"#{==:#{session_name}," + formatEscape(name) + "}",
+		"#{==:#{session_attached},0}", "#{==:#{window_linked},0}", "#{==:#{window_panes},1}", "#{==:#{session_windows},1}",
+		"#{==:#{window_active},1}", "#{==:#{pane_active},1}", "#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
+	}
+	predicate := "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
+	return h.sendGuardedLine(ctx, shell, predicate, line, "harness start command")
+}
+
+// sendGuardedLine sends a literal line and Enter only when predicate holds
+// in the same tmux command queue.
+func (h *Host) sendGuardedLine(ctx context.Context, pane term.PaneRef, predicate, line, what string) error {
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return err
+	}
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	text, err := quoteCommandArg(line)
+	if err != nil {
+		return term.ErrPaneChanged
+	}
+	okToken, err := newToken("ok")
+	if err != nil {
+		return err
+	}
+	refusedToken, err := newToken("refused")
+	if err != nil {
+		return err
+	}
+	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
+		"send-keys -t "+quoted+" -l "+text+" ; send-keys -t "+quoted+" Enter ; display-message -p "+okToken,
+		"display-message -p "+refusedToken)
+	if lines := strings.Fields(string(out)); len(lines) > 0 {
+		switch lines[len(lines)-1] {
+		case okToken:
+			return nil
+		case refusedToken:
+			return term.ErrPaneChanged
+		}
+	}
+	return errors.New("tmux did not confirm the " + what)
+}

@@ -89,13 +89,13 @@ type harnessPage struct {
 	Scope, MineURL, AllURL, RefreshURL, ScanURL, ChooseURL, ClearURL, UsageURL string
 	UpdatesURL                                                                 string
 	// Span is the number of columns of the matrix (Worker, harnesses, last checked).
-	Span int
-	ForUser                                                                    string
-	CanFilter, ShowOwner, OnlyMissing, Private, HasWorkers                     bool
-	Vendors                                                                    []harnessVendor
-	Columns                                                                    []string
-	Rows                                                                       []harnessRow
-	Total                                                                      int
+	Span                                                   int
+	ForUser                                                string
+	CanFilter, ShowOwner, OnlyMissing, Private, HasWorkers bool
+	Vendors                                                []harnessVendor
+	Columns                                                []string
+	Rows                                                   []harnessRow
+	Total                                                  int
 	// LastChecked is the newest scan of the listed Workers.
 	LastChecked template.HTML
 }

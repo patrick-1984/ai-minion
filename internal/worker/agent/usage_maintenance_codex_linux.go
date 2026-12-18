@@ -494,6 +494,13 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 		}
 		return m.runDedicatedCodex(ctx, lease, current)
 	}
+	// A restart that may have been typed is never repeated blindly.
+	if m.sameSelection() && m.receipt.Phase == "restarting" {
+		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
+	}
+	if m.sameSelection() && m.receipt.Phase == "resumed" && m.receipt.Attempt == m.args.AttemptID && m.receipt.NewBinding != "" {
+		return ops.UsageMaintenanceResult{Status: "resumed", Binding: m.receipt.NewBinding, RunningVersion: m.receipt.Available, AvailableVersion: m.receipt.Available}
+	}
 	current, status := m.locate(ctx, true)
 	if status != "" {
 		return maintenanceResult(status, maintenanceLaunchConfig)

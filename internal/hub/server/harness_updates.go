@@ -25,10 +25,10 @@ const harnessUpdateSync = 10 * time.Minute
 // The Workers run the updates on their own schedule; the Hub sends no
 // command and no version.
 type harnessUpdatesScheduler struct {
-	db     *store.Store
-	list   func() []workers.Online
-	call   func(context.Context, workers.Online, ops.HarnessUpdatesArgs) (ops.HarnessUpdatesResult, error)
-	log    *slog.Logger
+	db   *store.Store
+	list func() []workers.Online
+	call func(context.Context, workers.Online, ops.HarnessUpdatesArgs) (ops.HarnessUpdatesResult, error)
+	log  *slog.Logger
 
 	mu      sync.Mutex
 	pending map[string]bool
