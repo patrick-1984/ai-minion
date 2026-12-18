@@ -383,7 +383,18 @@ func codexConsole(home, profile, version string) {
 	record(home, "codex-start", strings.Join(os.Args[1:], " ")+" @"+version)
 	id := conversation
 	if len(os.Args) > 2 && os.Args[1] == "resume" {
-		id = os.Args[2]
+		for _, arg := range os.Args[2:] {
+			if len(arg) == 36 && strings.Count(arg, "-") == 4 {
+				id = arg
+			}
+		}
+	}
+	// A process whose arguments differ from what its pane's start command
+	// says: it replaces itself with a resume of another conversation.
+	if other, err := os.ReadFile(filepath.Join(home, "codex-swap.fixture")); err == nil && os.Getenv("FIXTURE_SWAPPED") == "" {
+		self, _ := os.Readlink("/proc/self/exe")
+		_ = syscall.Exec(self, []string{os.Args[0], "resume", strings.TrimSpace(string(other))}, append(os.Environ(), "FIXTURE_SWAPPED=1"))
+		os.Exit(6)
 	}
 	if profile == "" {
 		profile = filepath.Join(home, ".codex")
@@ -427,6 +438,12 @@ func codexConsole(home, profile, version string) {
 		}
 		if b != '\r' {
 			draft = append(draft, b)
+			paint()
+			continue
+		}
+		if string(draft) == "/quit" && fileExists(filepath.Join(home, "codex-ignore-quit.fixture")) {
+			record(home, "quit", version)
+			draft = nil
 			paint()
 			continue
 		}

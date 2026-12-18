@@ -1027,7 +1027,7 @@ The maintenance of a managed Codex monitor SHALL install a newer release with th
 
 ### Requirement: Restart an idle managed Codex on the installed version
 
-A managed Codex on an older release SHALL be restarted only when provably idle in an unattended, shared, single-pane session started from an interactive shell, with an empty editor and lifecycle evidence of the same conversation, holding the store write lock across the last checks and keys. It leaves with /quit and the verified launcher resumes the same conversation with accepted options only. Without a known conversation nothing is typed; an unconfirmed restart is uncertain.
+A managed Codex on an older release SHALL be restarted only when provably idle in an unattended, shared, single-pane session with an empty editor and lifecycle evidence of the same conversation, under the store write lock. It leaves with /quit; an interactive shell resumes the conversation with the verified launcher, or tmux reruns the pane start command that resumes exactly this conversation once. Other launches update at their next start.
 
 #### Scenario: Resume the same conversation on the new version
 
@@ -1046,6 +1046,15 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartsIdleManagedSession](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
 
 <!-- transition {"id":"subscription-monitors.codex-restart-refused","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"restart-codex","outcome":"kept","requires":["resumed","kept"],"stay":"The owner's next start or a later idle check uses the new version.","expect":{"quitTyped":0,"status":"installed"},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRestartsIdleManagedSession","via":["test"],"logs":[],"noLog":"The fixture records every typed line; the test reads it."} -->
+
+#### Scenario: Rerun a pane start command that resumes the same conversation
+
+- **WHEN** a managed, idle Codex was started by its pane's own shell -c start command that resumes exactly this conversation once, and leaves after /quit
+- **THEN** tmux reruns the start command in the same pane; the Worker confirms the new process on the new release with the same conversation and reports resumed. Two resumes in the start command or another conversation in the process report installed with a manual-restart reason; a quit that does not end Codex respawns nothing and is uncertain
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRespawnsWrappedPane](../../../internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-respawn","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"respawn-codex","outcome":"resumed","expect":{"samePane":true,"sameConversation":true,"respawnWithoutExit":false},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/term/tmux/monitor_linux.go","internal/ops/usage_maintenance.go","internal/hub/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go::TestUsageMaintenanceCodexRespawnsWrappedPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
 
 #### Scenario: Accept only launch options that can be typed unchanged
 

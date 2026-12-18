@@ -346,3 +346,84 @@ func (h *Host) sendGuardedLine(ctx context.Context, pane term.PaneRef, predicate
 	}
 	return errors.New("tmux did not confirm the " + what)
 }
+
+// UsageMonitorStart returns the pane's start command, the one that tmux runs
+// again on respawn-pane without a command, and its start directory when
+// this tmux reports one. It performs no terminal input.
+func (h *Host) UsageMonitorStart(ctx context.Context, pane term.PaneRef) (string, string, bool) {
+	if !h.UsageMonitorInputSupported() || checkPaneID(pane.ID) != nil {
+		return "", "", false
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return "", "", false
+	}
+	read := func(format string) (string, bool) {
+		out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, format)
+		if err != nil {
+			return "", false
+		}
+		return strings.TrimSuffix(string(out), "\n"), true
+	}
+	command, ok := read("#{pane_start_command}")
+	if !ok || command == "" {
+		return "", "", false
+	}
+	dir, _ := read("#{pane_start_path}")
+	if dir != "" && (!strings.HasPrefix(dir, "/") || hasControl(dir)) {
+		dir = ""
+	}
+	return command, dir, true
+}
+
+// RespawnUsageMonitor runs the pane's own start command again (respawn-pane
+// -k without a command) in dir, only when the same pane process, the same
+// start command and an unattended single-pane session of the same name are
+// checked in the same tmux command queue. It types nothing. A refusal
+// changes nothing.
+func (h *Host) RespawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name, command, dir string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || command == "" ||
+		dir == "" || !strings.HasPrefix(dir, "/") || checkPaneID(pane.ID) != nil || pane.PID <= 0 {
+		return term.ErrPaneChanged
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return err
+	}
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	quotedDir, err := quoteCommandArg(dir)
+	if err != nil {
+		return term.ErrPaneChanged
+	}
+	conditions := []string{
+		fmt.Sprintf("#{==:#{pane_pid},%d}", pane.PID),
+		"#{==:#{pane_start_command}," + formatEscape(command) + "}",
+		"#{==:#{session_id}," + formatEscape(sid) + "}", "#{==:#{session_name}," + formatEscape(name) + "}",
+		h.unattendedCondition(ctx, tgt), "#{==:#{window_linked},0}", "#{==:#{window_panes},1}", "#{==:#{session_windows},1}",
+		"#{==:#{window_active},1}", "#{==:#{pane_active},1}", "#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
+	}
+	predicate := "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
+	okToken, err := newToken("ok")
+	if err != nil {
+		return err
+	}
+	refusedToken, err := newToken("refused")
+	if err != nil {
+		return err
+	}
+	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
+		"respawn-pane -k -t "+quoted+" -c "+quotedDir+" ; display-message -p "+okToken,
+		"display-message -p "+refusedToken)
+	if lines := strings.Fields(string(out)); len(lines) > 0 {
+		switch lines[len(lines)-1] {
+		case okToken:
+			return nil
+		case refusedToken:
+			return term.ErrPaneChanged
+		}
+	}
+	return errors.New("tmux did not confirm the pane restart")
+}
