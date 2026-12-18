@@ -925,7 +925,8 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 			applySavedMonitors(w, r, c)
 			return
 		}
-		if message := setUsageMonitor(r, c); message != "" {
+		message, clearUnresolved := setUsageMonitor(r, c)
+		if message != "" {
 			writeResultError(w, message)
 			return
 		}
@@ -939,16 +940,29 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 				if r.PostFormValue("monitor_private_prompt") == "yes" {
 					message = "Haiku fallback allowed for this monitor. Your interactive model and console sharing are unchanged."
 				}
+			case "context":
+				message = "Keep context small turned off. The conversation keeps its context."
+				if r.PostFormValue("monitor_keep_small") == "yes" {
+					message = "Keep context small turned on. The Worker clears the idle conversation about every 12 hours."
+				}
 			case "maintenance":
 				message = "Automatic harness update and restart turned off."
 				if r.PostFormValue("monitor_auto_update") == "yes" {
 					message = "Update preference saved. The Worker will check whether it can update and restart this harness."
 				}
 			}
+			if clearUnresolved {
+				message += " " + clearUnresolvedNotice
+			}
 			w.Header().Set("HX-Trigger", "usage-monitor-changed")
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			_, _ = fmt.Fprint(w, `<p class="notice notice-positive">`+template.HTMLEscapeString(message)+`</p>`)
 			return
+		}
+		if clearUnresolved {
+			// A plain form (Stop managing, the no-script checkbox) is
+			// redirected: the next page shows the notice.
+			AddFlash(w, r, FlashWarning, clearUnresolvedNotice)
 		}
 	case "refresh":
 		usageRefresh(w, r, c)

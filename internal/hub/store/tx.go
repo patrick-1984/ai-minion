@@ -51,7 +51,14 @@ func Tx(ctx context.Context, db *sql.DB, fn func(tx *sql.Tx) error) (err error) 
 // function [Tx]. After a commit it forwards the audit rows that SQL triggers
 // wrote in it to the audit observer ([Store.forwardSQLAudit]).
 func (s *Store) Tx(ctx context.Context, fn func(tx *sql.Tx) error) error {
-	if err := Tx(ctx, s.db, fn); err != nil {
+	// A desktop grant that a change in this transaction ended is on the
+	// withdrawal list before the change commits.
+	if err := Tx(ctx, s.db, func(tx *sql.Tx) error {
+		if err := fn(tx); err != nil {
+			return err
+		}
+		return s.journalRDPGrantEnds(ctx, tx)
+	}); err != nil {
 		return err
 	}
 	s.forwardSQLAudit()

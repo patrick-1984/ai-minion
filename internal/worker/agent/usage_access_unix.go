@@ -54,6 +54,10 @@ func procCommandArgs(dir *os.File) []string {
 	return strings.Split(strings.TrimRight(string(raw), "\x00"), "\x00")
 }
 
+// platformProcessAccess reports whether this platform can read the access
+// evidence of a session's own process (its environment and settings).
+func platformProcessAccess() bool { return true }
+
 // Open environment and argv relative to the UID-checked directory so the
 // access evidence cannot mix two processes when a PID is reused.
 func readProcAccess(pid int, claude bool) ([]byte, usageProcessSettings, bool) {

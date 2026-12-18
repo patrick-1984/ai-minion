@@ -497,6 +497,10 @@ func workerData(get func() LiveSource) func(*http.Request) (any, error) {
 		id := r.PathValue("worker")
 		operate := workerOperate(r, id)
 		v := newWorkerView(d, all, id, operate)
+		if v.Gone && slices.ContainsFunc(d.Desktops, func(x DesktopRow) bool { return x.ID == id }) {
+			// A desktop Worker has its own view on RDP Desktops.
+			return nil, &StatusError{Code: http.StatusSeeOther, Location: DesktopWorkerPath(id)}
+		}
 		if v.Gone {
 			return nil, ErrNotFound() // the same answer for an unknown id, another owner's Worker and another scope
 		}

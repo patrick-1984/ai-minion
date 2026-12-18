@@ -264,6 +264,7 @@ feature:session.instance_id.list.v1	internal/proto/features.go FeatureSessionIns
 feature:session.keep.v1	internal/proto/features.go FeatureSessionKeepV1
 feature:text.verbatim	internal/proto/features.go FeatureTextVerbatim
 feature:usage.claude_quota.v1	internal/proto/features.go FeatureClaudeQuotaV1
+feature:usage.context_clear.v1	internal/proto/features.go FeatureUsageContextClearV1
 feature:usage.maintenance.v1	internal/proto/features.go FeatureUsageMaintenanceV1
 feature:usage.monitor.model.v1	internal/proto/features.go FeatureUsageMonitorModelV1
 feature:usage.monitor.private.v1	internal/proto/features.go FeatureUsagePrivateMonitorV1
@@ -460,6 +461,8 @@ migration:hub/0068_usage_maintenance	internal/hub/store/migrations/0068_usage_ma
 migration:hub/0069_usage_private_prompt	internal/hub/store/migrations/0069_usage_private_prompt.sql
 migration:hub/0070_usage_monitor_handoff	internal/hub/store/migrations/0070_usage_monitor_handoff.sql
 migration:hub/0071_usage_native_checks	internal/hub/store/migrations/0071_usage_native_checks.sql
+migration:hub/0072_usage_context_clear	internal/hub/store/migrations/0072_usage_context_clear.sql
+migration:hub/0073_rdp_desktop_workers	internal/hub/store/migrations/0073_rdp_desktop_workers.sql
 migration:worker/0001_session_counter	internal/worker/store/migrations/0001_session_counter.sql
 migration:worker/0002_share_selection	internal/worker/store/migrations/0002_share_selection.sql
 migration:worker/0003_results_audit	internal/worker/store/migrations/0003_results_audit.sql
@@ -608,6 +611,7 @@ op:worker_update_status	worker POST,GET actions=manage write=false mutates=false
 op:worker_usage	worker POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=false ops.WorkerUsageArgs -> ops.UsageReport
 op:workers_list	hub POST,GET actions=read write=false mutates=false sessionOnly=false stream=false unreleased=false defaultMCP=true desktopMCP=true ops.WorkersListArgs -> ops.WorkersListResult
 prestart:enroll_invite	order=1
+scheduler:usage_context_clear	worker actions=operate mutates=true ops.UsageContextClearArgs -> ops.UsageContextClearResult
 scheduler:usage_maintenance	worker actions=operate mutates=true ops.UsageMaintenanceArgs -> ops.UsageMaintenanceResult
 setting:access_conversion	hub secret=false supervisor=false flag=false
 setting:admin_password	hub secret=true supervisor=false flag=false

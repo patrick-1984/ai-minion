@@ -291,7 +291,10 @@ func recordBoundClaudeUsage(ctx context.Context, m claudeUsageIntegration, mode,
 	now := time.Now()
 	r, err := agent.ParseNativeUsage(raw, opts, at)
 	if err == nil {
-		_ = st.SaveNativeUsageWithClaudeScope(ctx, enrollment, r, now, quotaScope)
+		// An account discovered from the profile's login is not the operator's
+		// selection: it can be stale after a login change.
+		explicit := m.Profile != "" || m.Account != "" && !m.Auto
+		_ = st.SaveNativeUsageWith(ctx, enrollment, r, now, store.NativeUsageSave{ClaudeScope: quotaScope, Explicit: explicit})
 	}
 	if titled != nil {
 		recordClaudeTitle(ctx, st, grant, claudeProfile{dir: profile, manifest: &m}, *titled, raw)

@@ -714,8 +714,11 @@ func TestUsageHTTPResetForecast(t *testing.T) {
 			t.Fatalf("fixed horizon changed: %+v", f)
 		}
 	}
-	if missing := read(other, otherWorker).ResetForecast; missing == nil || missing.Status != "insufficient_history" ||
-		missing.UsedPercent != nil || missing.DemandPercent != nil || missing.Risk != "" {
+	// Without its own pair of readings the other owner gets only the average
+	// of its own balance since the cycle started, never the first owner's rate.
+	if missing := read(other, otherWorker).ResetForecast; missing == nil || missing.Status != "estimated" ||
+		missing.Basis != "cycle_average" || !missing.Partial || missing.To-missing.From != missing.CoveredMS ||
+		missing.DemandPercent == nil || *missing.DemandPercent == 35 || missing.UsedPoints == nil || *missing.UsedPoints == 12 {
 		t.Fatalf("absent history borrowed a forecast: %+v", missing)
 	}
 	for _, view := range []string{"overview", "accounts"} {
@@ -727,7 +730,8 @@ func TestUsageHTTPResetForecast(t *testing.T) {
 			t.Errorf("%s omitted the same per-allowance reset result in the row or its details", view)
 		}
 		limited := d.page(url+otherWorker, other)
-		if !strings.Contains(limited, `class="usage-reset-forecast" data-status="insufficient_history"`) || strings.Contains(limited, "35% used") {
+		if !strings.Contains(limited, `class="usage-reset-forecast" data-status="estimated" data-evidence="measured" data-basis="cycle_average"`) ||
+			!strings.Contains(limited, "32.29% used") || !strings.Contains(limited, "Average since this allowance started") || strings.Contains(limited, "35% used") {
 			t.Errorf("%s did not respect the selected Worker's history", view)
 		}
 	}

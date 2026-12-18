@@ -20,6 +20,22 @@ type nativeUsageAccount struct {
 	ops.UsageAccount
 	ClaudeScope string `json:"local_claude_scope,omitempty"`
 	Carried     bool   `json:"local_carried,omitempty"`
+	// Explicit marks a subscription the operator selected (a manual record
+	// or an exporter bound to an account or profile), not one an exporter
+	// discovered from the profile's login. Rows without it are ambiguous.
+	Explicit bool `json:"local_explicit,omitempty"`
+	// ExplicitWindows are the windows of an operator-selected row merged
+	// only from readings of operator-selected rows. A Worker without process
+	// access publishes these, never windows carried from an unmarked row.
+	ExplicitWindows []ops.UsageWindow `json:"local_explicit_windows,omitempty"`
+}
+
+// NativeUsageSave qualifies a native observation the Worker stores.
+type NativeUsageSave struct {
+	// ClaudeScope is the verified local profile and process of the reading.
+	ClaudeScope string
+	// Explicit is true when the operator selected the subscription account.
+	Explicit bool
 }
 
 // SaveNativeUsage is called locally by an explicitly configured exporter.
@@ -32,6 +48,13 @@ func (s *Store) SaveNativeUsage(ctx context.Context, enrollment Enrollment, r op
 // reading from the same verified local profile and process. It leaves access
 // mode and account attribution to the current session snapshot.
 func (s *Store) SaveNativeUsageWithClaudeScope(ctx context.Context, enrollment Enrollment, r ops.UsageReport, now time.Time, claudeScope string) error {
+	return s.SaveNativeUsageWith(ctx, enrollment, r, now, NativeUsageSave{ClaudeScope: claudeScope})
+}
+
+// SaveNativeUsageWith is [Store.SaveNativeUsageWithClaudeScope] that also
+// records whether the operator selected the subscription account.
+func (s *Store) SaveNativeUsageWith(ctx context.Context, enrollment Enrollment, r ops.UsageReport, now time.Time, save NativeUsageSave) error {
+	claudeScope := save.ClaudeScope
 	if err := r.Check(now); err != nil {
 		return err
 	}
@@ -110,12 +133,17 @@ func (s *Store) SaveNativeUsageWithClaudeScope(ctx context.Context, enrollment E
 				return err
 			}
 		}
+		explicit := save.Explicit && a.AuthMode == "subscription"
+		clean := a.Windows // carried only from operator-selected rows
 		if row.Source != "claude-hook" {
-			if err := keepClaudeWindows(ctx, tx, a, now, claudeScope); err != nil {
+			if clean, err = keepClaudeWindows(ctx, tx, a, now, claudeScope); err != nil {
 				return err
 			}
 		}
-		measured := nativeUsageAccount{UsageAccount: *a, ClaudeScope: measuredScope}
+		measured := nativeUsageAccount{UsageAccount: *a, ClaudeScope: measuredScope, Explicit: explicit}
+		if explicit {
+			measured.ExplicitWindows = clean
+		}
 		b, err := json.Marshal(measured)
 		if err != nil {
 			return err
@@ -180,6 +208,30 @@ func (s *Store) NativeUsage(ctx context.Context, report *ops.UsageReport, after 
 // NativeUsageWithClaudeScopes rechecks retained readings against the current
 // process, active profile and exact subscription before adding any window.
 func (s *Store) NativeUsageWithClaudeScopes(ctx context.Context, report *ops.UsageReport, after int64, scopes map[string]string) error {
+	return s.NativeUsageWith(ctx, report, after, NativeUsageRead{ClaudeScopes: scopes})
+}
+
+// NativeUsageRead says what the Worker could verify about its live sessions
+// when it merges the retained native observations into a report. The zero
+// value is the rule of a platform that reads the access of a session's own
+// process (Linux).
+type NativeUsageRead struct {
+	// ClaudeScopes are the verified quota scopes per host session id.
+	ClaudeScopes map[string]string
+	// NoProcessAccess is true on a platform whose Worker can never read the
+	// access (environment and settings) of a session's process, so a
+	// session there has no independently verified account by construction.
+	// An operator-selected subscription observation then keeps its account
+	// while the session's access is unknown and no other run of the same
+	// host session contradicts it; observed API access and a different
+	// verified account still win, and a queued event never moves to it.
+	NoProcessAccess bool
+}
+
+// NativeUsageWith is [Store.NativeUsageWithClaudeScopes] with the platform's
+// process-access capability.
+func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, after int64, read NativeUsageRead) error {
+	scopes := read.ClaudeScopes
 	wanted := make(map[string]int, len(report.Sessions))
 	names := make([]string, 0, len(report.Sessions))
 	for i, row := range report.Sessions {
@@ -190,9 +242,49 @@ func (s *Store) NativeUsageWithClaudeScopes(ctx context.Context, report *ops.Usa
 	if err != nil {
 		return err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT body,account FROM (
+	// Without process access every run of the session is read as evidence:
+	// one statement, so the selected observation and that evidence come from
+	// the same snapshot.
+	query := `SELECT body,account,rn FROM (
 	SELECT body,account,row_number() OVER(PARTITION BY session_name ORDER BY observed_at DESC,native_id) rn
-	FROM usage_native WHERE session_name IN (SELECT value FROM json_each(?))) WHERE rn=1`, string(filter))
+	FROM usage_native WHERE session_name IN (SELECT value FROM json_each(?)))`
+	if !read.NoProcessAccess {
+		query += ` WHERE rn=1`
+	}
+	rows, err := s.db.QueryContext(ctx, query, string(filter))
+	if err != nil {
+		return err
+	}
+	type nativeRow struct {
+		body    string
+		account sql.NullString
+	}
+	var latest []nativeRow
+	others := map[string][]ops.UsageSession{} // every run per host session, without process access
+	for rows.Next() {
+		var r nativeRow
+		var rn int64
+		if err = rows.Scan(&r.body, &r.account, &rn); err != nil {
+			break
+		}
+		if nativeUsageReadHook != nil {
+			nativeUsageReadHook()
+		}
+		if read.NoProcessAccess {
+			var o ops.UsageSession
+			if err = json.Unmarshal([]byte(r.body), &o); err != nil {
+				break
+			}
+			others[o.Name] = append(others[o.Name], o)
+		}
+		if rn == 1 {
+			latest = append(latest, r)
+		}
+	}
+	if err == nil {
+		err = rows.Err()
+	}
+	_ = rows.Close()
 	if err != nil {
 		return err
 	}
@@ -203,12 +295,8 @@ func (s *Store) NativeUsageWithClaudeScopes(ctx context.Context, report *ops.Usa
 	for _, a := range report.Accounts {
 		accountRows[a.ID+"|"+a.SourceSessionID] = a
 	}
-	for rows.Next() {
-		var body string
-		var account sql.NullString
-		if err = rows.Scan(&body, &account); err != nil {
-			break
-		}
+	for _, r := range latest {
+		body, account := r.body, r.account
 		var n ops.UsageSession
 		if err = json.Unmarshal([]byte(body), &n); err != nil {
 			break
@@ -246,7 +334,13 @@ func (s *Store) NativeUsageWithClaudeScopes(ctx context.Context, report *ops.Usa
 		// the profile's subscription, whatever the status line (which knows
 		// only the profile's login) says. The subscription account of that
 		// observation is dropped with it.
-		unverified := (base.Harness == "claude" || base.Harness == "codex") && base.AccountID == ""
+		// Where process access can be read, a harness session without a
+		// verified account cannot take a subscription from an exporter.
+		// Where it can never be read, unknown access is no evidence against
+		// the observation's own explicit attribution.
+		excused := read.NoProcessAccess && base.AuthMode == "unknown" && n.AuthMode == "subscription" &&
+			explicitAccount(account, n.AccountID) && !contradicted(others[n.Name], n, base, report.ObservedAt)
+		unverified := (base.Harness == "claude" || base.Harness == "codex") && base.AccountID == "" && !excused
 		conflict := (base.AuthMode == "api" || unverified) && n.AuthMode == "subscription"
 		if conflict {
 			n.AuthMode, n.AccountID, n.Provider, n.CustomEndpoint = base.AuthMode, base.AccountID, base.Provider, base.CustomEndpoint
@@ -295,6 +389,11 @@ func (s *Store) NativeUsageWithClaudeScopes(ctx context.Context, report *ops.Usa
 				break
 			}
 			a := reading.UsageAccount
+			if excused {
+				// Without process access only operator-selected readings
+				// count: never quota carried from an auto-discovered row.
+				a.Windows = reading.ExplicitWindows
+			}
 			if reading.ClaudeScope != "" || reading.Carried {
 				if reading.ClaudeScope == "" || scopes[base.ID] != reading.ClaudeScope ||
 					base.Source != "session-host" || base.Harness != "claude" || base.Provider != a.Provider ||
@@ -316,10 +415,6 @@ func (s *Store) NativeUsageWithClaudeScopes(ctx context.Context, report *ops.Usa
 			}
 		}
 	}
-	if err == nil {
-		err = rows.Err()
-	}
-	_ = rows.Close()
 	if err != nil {
 		return err
 	}
@@ -356,12 +451,45 @@ func (s *Store) NativeUsageWithClaudeScopes(ctx context.Context, report *ops.Usa
 		e.SessionID = known[e.NativeID]
 		// An event never names an account other than its session's own: a
 		// session corrected to API access must not feed a subscription bucket.
+		// Without process access the event keeps only the account it was
+		// recorded with, and only when that is still the session's; it never
+		// moves to another one, subscription or API.
 		if acct, ok := sessionAccount[e.NativeID]; ok && e.AccountID != acct {
-			e.AccountID = acct
+			if read.NoProcessAccess {
+				e.AccountID = ""
+			} else {
+				e.AccountID = acct
+			}
 		}
 		report.Events = append(report.Events, e)
 	}
 	return events.Err()
+}
+
+// nativeUsageReadHook runs after each stored observation is read (tests).
+var nativeUsageReadHook func()
+
+// explicitAccount reports whether the stored account of an observation is the
+// operator-selected subscription the observation names.
+func explicitAccount(raw sql.NullString, id string) bool {
+	var stored nativeUsageAccount
+	return raw.Valid && id != "" && json.Unmarshal([]byte(raw.String), &stored) == nil &&
+		stored.Explicit && stored.ID == id && stored.AuthMode == "subscription"
+}
+
+// contradicted reports whether another native run of the same live host
+// session (several panes, or an earlier run) observed API access or another
+// subscription: the session's own access is then ambiguous.
+func contradicted(runs []ops.UsageSession, n, base ops.UsageSession, now int64) bool {
+	for _, o := range runs {
+		if o.NativeID == n.NativeID || base.StartedAt == nil || o.ObservedAt < *base.StartedAt || o.ObservedAt > now {
+			continue
+		}
+		if o.AuthMode == "api" || o.AuthMode == "subscription" && o.AccountID != n.AccountID {
+			return true
+		}
+	}
+	return false
 }
 
 // markStoppedRuns ends the Claude run of a session whose SessionEnd hook was
@@ -538,22 +666,26 @@ func apiActivity(s ops.UsageSession) (string, bool) {
 // its reset time; once that time has passed it reads as reset (0% since the
 // reset, reset time unchanged). It is never a fresh reading stamped with the
 // time of this observation.
-func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now time.Time, scope string) error {
+//
+// It also returns the windows merged only from readings of operator-selected
+// rows: a reading of an auto-discovered or older row may belong to another
+// login.
+func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now time.Time, scope string) (explicit []ops.UsageWindow, err error) {
 	if a.AuthMode != "subscription" {
-		return nil
+		return a.Windows, nil
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT account FROM usage_native WHERE json_extract(account,'$.id')=?
 		AND coalesce(json_extract(account,'$.local_carried'),0)=0
 		AND coalesce(json_extract(account,'$.local_claude_scope'),'')=? ORDER BY observed_at DESC LIMIT 16`, a.ID, scope)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var previous []string
 	for rows.Next() {
 		var body sql.NullString
 		if err := rows.Scan(&body); err != nil {
 			_ = rows.Close()
-			return err
+			return nil, err
 		}
 		if body.Valid {
 			previous = append(previous, body.String)
@@ -562,18 +694,26 @@ func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now
 	err = rows.Err()
 	_ = rows.Close()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	readings := [][]ops.UsageWindow{a.Windows}
+	marked := [][]ops.UsageWindow{a.Windows}
 	carrying := len(a.Windows) == 0
 	var carriedAt int64
 	for _, text := range previous {
-		var old ops.UsageAccount
+		var old nativeUsageAccount
 		if json.Unmarshal([]byte(text), &old) != nil || old.ID != a.ID || old.Source != "claude-statusline" || old.Plan != a.Plan || len(old.Windows) == 0 {
 			continue // another plan: its limits no longer apply
 		}
+		if old.Explicit && len(old.ExplicitWindows) > 0 {
+			marked = append(marked, old.ExplicitWindows)
+		}
 		readings = append(readings, old.Windows)
 		carriedAt = max(carriedAt, old.ObservedAt)
+	}
+	explicit = a.Windows
+	if len(marked) > 1 {
+		explicit = ops.MergeUsageWindows(now, marked...)
 	}
 	if len(readings) > 1 {
 		a.Windows = ops.MergeUsageWindows(now, readings...)
@@ -584,5 +724,5 @@ func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now
 			a.ObservedAt = min(a.ObservedAt, carriedAt)
 		}
 	}
-	return nil
+	return explicit, nil
 }

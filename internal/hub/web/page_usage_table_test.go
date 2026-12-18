@@ -1,8 +1,10 @@
 package web
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -11,6 +13,7 @@ import (
 
 	"golang.org/x/net/html"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/authz"
 	"github.com/patrick-1984/ai-minion/internal/hub/quota"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
@@ -52,14 +55,128 @@ func TestUsageTablesSeparateNativeAccountsAndBucketActions(t *testing.T) {
 		mustNotHave(t, body, `class="usage-cards"`, `class="usage-identity">hub-owner@example.test`, "former-presentation@example.test")
 		switch view {
 		case "sessions":
-			mustHave(t, body, "Claude Code", "Account unknown", "Hub owner hub-owner@example.test", `data-usage-choice hidden`, `Move to bucket`, `id="usage-selected-count"`)
-			mustNotHave(t, body, "Start monitoring", `/usage/monitor"`)
+			mustHave(t, body, "Claude Code", "Account unknown", "Hub owner hub-owner@example.test", `<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="`+sid+`" form="usage-selected"`, `Move to bucket`, `id="usage-selected-count"`)
+			mustHave(t, body, `id="usage-batch-open" aria-expanded="false" aria-controls="usage-batch" hidden>`)
+			mustNotHave(t, body, "Start monitoring", `/usage/monitor"`, `data-usage-choice hidden`)
 		case "accounts":
-			mustHave(t, body, "Display name Work alias", `data-usage-choice hidden`, `Destination bucket`, `Move to bucket`)
-			mustNotHave(t, body, `class="usage-identity">Work alias`)
+			mustHave(t, body, "Display name Work alias", `<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="`+accountID+`" form="usage-selected"`, `Destination bucket`, `Move to bucket`, "Move in bulk")
+			mustHave(t, body, `id="usage-batch-open" aria-expanded="false" aria-controls="usage-batch" hidden>`)
+			mustNotHave(t, body, `class="usage-identity">Work alias`, `data-usage-choice hidden`)
 		case "monitors":
 			mustHave(t, body, `id="usage-saved-monitors"`, `data-control="start-monitor">Manage`, "Claude Code", "Account unknown")
 			mustNotHave(t, body, "Move to bucket", `type="checkbox"`)
+		}
+	}
+}
+
+// Subscriptions lists one row per provider account, so a row can be ticked
+// and moved with the same provider-bucket form as Accounts. The checkbox is
+// always there in the member's own view; the delegated view has none.
+func TestUsageSubscriptionsRowsMoveToProviderBucket(t *testing.T) {
+	f := usagePageFixtures()
+	connect(t, f)
+	body := mainOf(t, onbGet(t, onbUser(t), "/usage?view=overview").Body.String())
+	ids := []string{ops.UsageID("account", "example"), ops.UsageID("account", "empty")}
+	if n := strings.Count(body, `name="member"`); n != len(ids) {
+		t.Fatalf("Subscriptions shows %d row checkboxes, want one per account (%d)", n, len(ids))
+	}
+	for _, id := range ids {
+		mustHave(t, body, `<tr data-key="subscription-`+id+`" tabindex="-1">
+  <td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="`+id+`" form="usage-selected"`)
+	}
+	mustHave(t, body, `aria-label="Select OpenAI Account unknown"`, `id="usage-select-all" data-usage-select-all`,
+		`<form id="usage-selected"`, `<input type="hidden" name="kind" value="provider">`, `<input type="hidden" name="view" value="overview">`,
+		`<option value="b">Personal accounts</option>`, `id="usage-batch" hidden`)
+	mustHave(t, body, `id="usage-batch-open" aria-expanded="false" aria-controls="usage-batch" hidden>`)
+	mustNotHave(t, body, `<option value="a">Release validation</option>`, "Move in bulk", `data-usage-choice hidden`)
+
+	res := onbPost(t, onbUser(t), "/usage/bucket", url.Values{"for_user": {onbUserID}, "view": {"overview"}, "kind": {"provider"},
+		"action": {"assign"}, "selection": {"selected"}, "bucket": {"b"}, "member": ids})
+	if got := res.Header().Get("HX-Redirect"); got != "/usage" {
+		t.Fatalf("moving subscription rows left Subscriptions: %q %s", got, res.Body)
+	}
+	calls := f.called(ops.OpUsageBucketSet)
+	if len(calls) != 1 || calls[0].Args["kind"] != "provider" || calls[0].Args["bucket_id"] != "b" || len(calls[0].Args["members"].([]any)) != 2 {
+		t.Fatalf("subscription move = %+v", calls)
+	}
+
+	delegated := mainOf(t, onbGet(t, onbServer(t, onbSessions{role: authz.RoleAdmin, target: "alice"}), "/usage?view=overview").Body.String())
+	mustNotHave(t, delegated, `name="member"`, "usage-selected", "data-usage-select-all")
+}
+
+// A tab opened before the upgrade keeps the previous usage.js, while its
+// automatic refresh swaps in the new table. The new HTML keeps the hidden
+// Move to bucket opener, so that script falls back to its own mode and can
+// still move a row (testdata/usage_previous_script_test.js drives the old
+// script against the elements rendered here; the form it submits is posted
+// below as the old script would send it).
+func TestUsagePreviousScriptStillMovesRows(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("node is not installed")
+	}
+	f := usagePageFixtures()
+	connect(t, f)
+	srv := onbUser(t)
+	for _, view := range []string{"accounts", "sessions", "overview"} {
+		doc, err := html.Parse(strings.NewReader(onbGet(t, srv, "/usage?view="+view).Body.String()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		type element struct {
+			Tag   string            `json:"tag"`
+			Attrs map[string]string `json:"attrs"`
+		}
+		var elements []element
+		form := url.Values{}
+		var member string
+		for _, n := range find(doc, func(n *html.Node) bool { return n.Type == html.ElementNode }) {
+			id, name, owner := attr(n, "id"), attr(n, "name"), attr(n, "form")
+			_, choice := attrOf(n, "data-usage-choice")
+			_, all := attrOf(n, "data-usage-select-all")
+			inForm := false
+			for p := n.Parent; p != nil; p = p.Parent {
+				inForm = inForm || attr(p, "id") == "usage-selected"
+			}
+			if strings.HasPrefix(id, "usage-") || choice || all || (name == "member" && owner == "usage-selected") || (inForm && n.Data == "option") {
+				e := element{Tag: n.Data, Attrs: map[string]string{}}
+				for _, a := range n.Attr {
+					e.Attrs[a.Key] = a.Val
+				}
+				if inForm && n.Data == "option" {
+					e.Attrs["parent"] = attr(n.Parent, "name")
+				}
+				elements = append(elements, e)
+			}
+			if inForm && n.Data == "input" && attr(n, "type") == "hidden" {
+				form.Add(name, attr(n, "value"))
+			}
+			if name == "member" && owner == "usage-selected" && member == "" {
+				member = attr(n, "value")
+			}
+		}
+		fragment, err := json.Marshal(elements)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(t.TempDir(), "fragment.json")
+		if err := os.WriteFile(path, fragment, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		script, _ := filepath.Abs(filepath.Join("testdata", "usage_previous_script_test.js"))
+		if out, err := exec.Command(node, script, path).CombinedOutput(); err != nil {
+			t.Fatalf("%s: previous script against the new fragment: %v\n%s", view, err, strings.TrimSpace(string(out)))
+		}
+		if member == "" || form.Get("selection") != "selected" || form.Get("action") != "assign" {
+			t.Fatalf("%s: the move form lost its fields: %v member %q", view, form, member)
+		}
+		form.Set("bucket", "__unassigned__")
+		form.Add("member", member)
+		before := len(f.called(ops.OpUsageBucketSet))
+		res := onbPost(t, srv, "/usage/bucket", form)
+		calls := f.called(ops.OpUsageBucketSet)
+		if res.Header().Get("HX-Redirect") == "" || len(calls) != before+1 || calls[len(calls)-1].Args["members"].([]any)[0] != member {
+			t.Fatalf("%s: the previous script's move failed: %q %+v", view, res.Body.String(), calls)
 		}
 	}
 }

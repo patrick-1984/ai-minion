@@ -19,6 +19,7 @@
   --secret: #56349b;
   --secret-subtle: #eee7ff;
   --positive: #087650;
+  --positive-strong: #2f7d0b;
   --positive-subtle: #e4f2eb;
   --warning: #825309;
   --warning-subtle: #fff3d9;
@@ -69,6 +70,7 @@
   --secret: #cfbaff;
   --secret-subtle: #2b2047;
   --positive: #38e0a3;
+  --positive-strong: #3fb950;
   --positive-subtle: #102d25;
   --warning: #f0bd66;
   --warning-subtle: #332815;
@@ -106,6 +108,7 @@
     --secret: #cfbaff;
     --secret-subtle: #2b2047;
     --positive: #38e0a3;
+    --positive-strong: #3fb950;
     --positive-subtle: #102d25;
     --warning: #f0bd66;
     --warning-subtle: #332815;

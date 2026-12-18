@@ -57,6 +57,10 @@ func parseClaudeHarnessEvent(mode string, raw []byte, grant string, at time.Time
 			return e, false
 		}
 		e.Kind = "session_start"
+		if n.Source == "clear" {
+			// Only the harness's own clear command marks the new conversation.
+			e.Entity = store.HarnessClearStart
+		}
 	case "SessionEnd":
 		e.Kind = "session_end"
 	case "UserPromptSubmit":

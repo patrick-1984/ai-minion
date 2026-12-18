@@ -187,6 +187,58 @@ func TestUsageDesktopPaceTrackFitsRateAndGap(t *testing.T) {
 	}
 }
 
+// The bucket checkbox column is always shown in the member's own view of
+// Subscriptions, Accounts and Sessions. At every width it stays visible, a
+// phone card puts it beside the account name, and the column rules that used
+// to count positions still reach the Harness and Last checked headings.
+func TestUsageSelectionColumnAtEveryWidth(t *testing.T) {
+	css, err := staticFiles.ReadFile("static/usage.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := parseCSS(t, string(css))
+	page := el("div", "usage-page", "id", "usage-page")
+	for _, id := range []string{"usage-subscriptions", "usage-accounts", "usage-session-rows"} {
+		table := []cssEl{el("table", "usage-table", "id", id, "data-sortable", ""), el("div", "table-wrap usage-table-wrap"), page}
+		body := append([]cssEl{el("tr", ""), el("tbody", "")}, table...)
+		head := append([]cssEl{el("tr", ""), el("thead", "")}, table...)
+		for _, w := range []int{320, 390, 600, 768, 1024, 1260, 1440, 1920, 2560} {
+			cell := el("td", "usage-choice", "data-usage-choice", "")
+			if d := valueAt(rules, "display", cell, body, w); d == "none" {
+				t.Errorf("#%s hides the row checkbox at %dpx", id, w)
+			}
+			if d := valueAt(rules, "display", el("th", "usage-choice", "data-usage-choice", ""), head, w); d == "none" && w > 600 {
+				t.Errorf("#%s hides select-all at %dpx", id, w)
+			}
+			if id == "usage-session-rows" {
+				continue
+			}
+			grid := valueAt(rules, "grid-column", cell, body, w)
+			if w <= 600 && (grid != "1" || valueAt(rules, "grid-row", cell, body, w) != "1" || valueAt(rules, "min-width", cell, body, w) != "2.75rem") {
+				t.Errorf("#%s phone card at %dpx: checkbox cell grid %q, want column 1 of the first row with a 44px target", id, w, grid)
+			}
+			if w > 600 && grid != "" {
+				t.Errorf("#%s at %dpx places the checkbox in a grid (%q) while it is a table", id, w, grid)
+			}
+		}
+	}
+	subs := []cssEl{el("tr", ""), el("thead", ""), el("table", "usage-table", "id", "usage-subscriptions"), el("div", "table-wrap usage-table-wrap"), page}
+	if got := valueAt(rules, "min-width", el("th", "usage-secondary usage-harness-head"), subs, 768); got != "5.3rem" {
+		t.Errorf("the Harness heading has min-width %q at 768px, want 5.3rem", got)
+	}
+	if got := valueAt(rules, "min-width", el("th", "usage-secondary usage-subscription-checked"), subs, 768); got != "5.7rem" {
+		t.Errorf("the Last checked heading has min-width %q at 768px, want 5.7rem", got)
+	}
+	if got := valueAt(rules, "min-width", el("th", "usage-choice"), subs, 768); got != "" {
+		t.Errorf("the checkbox heading took a text column's min-width %q", got)
+	}
+	for _, r := range rules {
+		if strings.Contains(r.sel, "#usage-subscriptions") && strings.Contains(r.sel, "nth-child") {
+			t.Errorf("%q counts Subscriptions columns by position; the optional checkbox column shifts them", r.sel)
+		}
+	}
+}
+
 // splitTop splits s at sep outside parentheses, brackets and quotes.
 func splitTop(s string, sep byte) []string {
 	var out []string

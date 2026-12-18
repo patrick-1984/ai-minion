@@ -68,14 +68,17 @@ type UsageMonitorSetArgs struct {
 	SavedAction string `json:"saved_action,omitempty"`
 	// PrivatePrompt covers only the fixed, guarded Claude refresh for
 	// an explicitly selected subscription. It never grants console access.
-	PrivatePrompt bool   `json:"private_prompt,omitempty"`
-	AutoUpdate    *bool  `json:"auto_update,omitempty"`
-	WorkerID      string `json:"worker_id"`
-	SessionID     string `json:"session_id"`
-	AccountID     string `json:"account_id,omitempty"`
-	Binding       string `json:"binding,omitempty"`
-	Revision      string `json:"revision,omitempty"`
-	Enabled       bool   `json:"enabled"`
+	PrivatePrompt bool  `json:"private_prompt,omitempty"`
+	AutoUpdate    *bool `json:"auto_update,omitempty"`
+	// KeepSmall changes only the context clearing preference of an active
+	// selection. It never grants console access or another permission.
+	KeepSmall *bool  `json:"keep_small,omitempty"`
+	WorkerID  string `json:"worker_id"`
+	SessionID string `json:"session_id"`
+	AccountID string `json:"account_id,omitempty"`
+	Binding   string `json:"binding,omitempty"`
+	Revision  string `json:"revision,omitempty"`
+	Enabled   bool   `json:"enabled"`
 }
 
 func (a UsageMonitorSetArgs) Validate() error {
@@ -103,6 +106,12 @@ func (a UsageMonitorSetArgs) Validate() error {
 		(a.Binding != "" && !usageIDValid(a.Binding)) {
 		return invalid("session_id", "select the Worker and current session")
 	}
+	if a.KeepSmall != nil {
+		if a.SavedAction != "" || a.PrivatePrompt || a.AutoUpdate != nil || !a.Enabled || !ValidUUIDv7(a.Revision) {
+			return invalid("keep_small", "change context clearing on a current, selected session")
+		}
+		return nil
+	}
 	if a.AutoUpdate != nil {
 		if !a.Enabled || !ValidUUIDv7(a.Revision) || *a.AutoUpdate && (a.AccountID == "" || a.Binding == "") {
 			return invalid("revision", "change maintenance on a current, selected session")
@@ -122,6 +131,10 @@ func (a UsageMonitorSetArgs) Validate() error {
 
 type UsageMonitorSetResult struct {
 	Enabled bool `json:"enabled"`
+	// ClearUnresolved reports that switching context clearing off or
+	// stopping the monitor could not recall a clear that was already sent
+	// to the Worker. Its outcome is recorded when it is known.
+	ClearUnresolved bool `json:"clear_unresolved,omitempty"`
 }
 
 // UsageMonitor is a private view of one saved designation. Times are Unix
@@ -137,21 +150,29 @@ type UsageMonitor struct {
 	RunningVersion   string `json:"running_version,omitempty"`
 	AvailableVersion string `json:"available_version,omitempty"`
 	LastUpdateCheck  int64  `json:"last_update_check,omitempty"`
-	WorkerID         string `json:"worker_id"`
-	SessionID        string `json:"session_id"`
-	Name             string `json:"name"`
-	AccountID        string `json:"account_id,omitempty"`
-	Harness          string `json:"harness"`
-	Provider         string `json:"provider,omitempty"`
-	AuthMode         string `json:"auth_mode"`
-	Binding          string `json:"binding,omitempty"`
-	Revision         string `json:"revision"`
-	Status           string `json:"status"`
-	LoginRequired    bool   `json:"login_required"`
-	LastCheck        int64  `json:"last_check,omitempty"`
-	LastEvidence     int64  `json:"last_evidence,omitempty"`
-	LastPrompt       int64  `json:"last_prompt,omitempty"`
-	NextCheck        int64  `json:"next_check,omitempty"`
+	// KeepSmall is the saved context clearing preference, on by default for
+	// a managed session. ClearStatus is the last outcome, LastClear the time
+	// of the last verified clear and NextClear the next eligible attempt.
+	KeepSmall      bool   `json:"keep_small,omitempty"`
+	ClearStatus    string `json:"clear_status,omitempty"`
+	LastClear      int64  `json:"last_clear,omitempty"`
+	LastClearCheck int64  `json:"last_clear_check,omitempty"`
+	NextClear      int64  `json:"next_clear,omitempty"`
+	WorkerID       string `json:"worker_id"`
+	SessionID      string `json:"session_id"`
+	Name           string `json:"name"`
+	AccountID      string `json:"account_id,omitempty"`
+	Harness        string `json:"harness"`
+	Provider       string `json:"provider,omitempty"`
+	AuthMode       string `json:"auth_mode"`
+	Binding        string `json:"binding,omitempty"`
+	Revision       string `json:"revision"`
+	Status         string `json:"status"`
+	LoginRequired  bool   `json:"login_required"`
+	LastCheck      int64  `json:"last_check,omitempty"`
+	LastEvidence   int64  `json:"last_evidence,omitempty"`
+	LastPrompt     int64  `json:"last_prompt,omitempty"`
+	NextCheck      int64  `json:"next_check,omitempty"`
 }
 
 // ValidUsageMonitorStatus accepts only display-independent codes. Never

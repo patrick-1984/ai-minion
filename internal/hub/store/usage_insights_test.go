@@ -367,7 +367,7 @@ func TestUsageInsightsCarriedWindowCannotSeedAnotherSession(t *testing.T) {
 			t.Errorf("%dh: B's forecast or history differs from an independent account given only B's samples", i+1)
 		}
 		if f := got.ResetForecast; !reflect.DeepEqual(f, want.ResetForecast) || f == nil ||
-			i == 0 && f.Status != "insufficient_history" || i == 1 && (f.Evidence != "measured" || !f.Partial || f.From != at.Add(-time.Hour).UnixMilli()) {
+			i == 0 && (f.Basis != "cycle_average" || f.From != reset.Add(-week).UnixMilli()) || i == 1 && (f.Evidence != "measured" || !f.Partial || f.From != at.Add(-time.Hour).UnixMilli()) {
 			t.Errorf("%dh: reset forecast borrowed the carried endpoint or missed measured history: %+v", i+1, f)
 		}
 	}
@@ -445,6 +445,42 @@ func TestUsageInsightsByteLimitCursorIncludesEveryAccount(t *testing.T) {
 			}
 			if !slices.Equal(seen, ids) {
 				t.Fatalf("byte-limited pagination returned a gap, duplicate or wrong order: %d rows, want %d", len(seen), len(ids))
+			}
+		})
+	}
+}
+
+// A row's own balance may fall back to its cycle average. A balance that the
+// merge took from another source is dated by the merge and keeps its history
+// with that source, so the merged row withholds the average as before.
+func TestUsageResetForecastWithholdsMergedBalanceAverage(t *testing.T) {
+	now := time.Date(2026, 12, 18, 12, 0, 0, 0, time.UTC)
+	const week = 7 * 24 * time.Hour
+	reset := now.Add(48 * time.Hour)
+	own := insightReportWindow("general", week, reset, 4)
+	merged := insightReportWindow("general", week, reset, 20)
+	account := ops.UsageAccount{ID: ops.UsageID("insight", "merged-balance"), Provider: "Anthropic", AuthMode: "subscription",
+		Source: "claude-statusline", ObservedAt: now.UnixMilli()}
+	for _, tc := range []struct {
+		name          string
+		shown         ops.UsageWindow
+		status, basis string
+	}{
+		{"own balance", own, "estimated", "cycle_average"},
+		{"balance supplied by another source", merged, "insufficient_history", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			source := storedUsageAccount{UsageAccount: account}
+			source.Windows = []ops.UsageWindow{own}
+			row := ops.UsageAccountRow{UsageAccount: account}
+			row.Windows = []ops.UsageWindow{tc.shown}
+			addUsageWindowInsights(&row, source, usageNativeCheckSource{}, now.UnixMilli())
+			if len(row.WindowInsights) != 1 {
+				t.Fatalf("insights = %+v", row.WindowInsights)
+			}
+			f := row.WindowInsights[0].ResetForecast
+			if f == nil || f.Status != tc.status || f.Basis != tc.basis || (tc.basis == "") != (f.UsedPercent == nil) || f.LookbackHours != 6 {
+				t.Fatalf("reset forecast = %+v, want %s %q", f, tc.status, tc.basis)
 			}
 		})
 	}

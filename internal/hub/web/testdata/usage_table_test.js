@@ -16,6 +16,8 @@ const node = (extra = {}) => ({
   hasAttribute(name) { return Boolean(this[name]); },
   closest() { return null; },
   focus() { document.activeElement = this; },
+  isConnected: true,
+  getClientRects() { return this.hidden ? [] : [{}]; },
   ...extra,
 });
 const names = new Map();
@@ -63,6 +65,8 @@ const el = (name) => names.get('usage-' + name);
 const tray = ['page', 'batch-open', 'batch', 'batch-submit', 'batch-cancel', 'selected', 'selected-count', 'candidate-filter',
   'candidate-search', 'search-count', 'candidates-no-match', 'refresh-progress'];
 for (const name of tray) names.set('usage-' + name, node());
+// Rendered hidden only for a tab still running the previous script.
+names.get('usage-batch-open').hidden = true;
 names.set('usage-page', page);
 names.set('usage-selected', form);
 vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../static/usage.js'), 'utf8'), {
@@ -84,19 +88,17 @@ function refresh(kind, trigger = 'timer', target = null) {
   return event;
 }
 
-assert.equal(el('batch-open').hidden, false, 'named action is the entry point');
-assert.equal(el('batch').hidden, true);
-assert.ok(cells.every((cell) => cell.hidden), 'selection controls are outside the ordinary review flow');
-click('batch-open');
-assert.equal(el('batch').hidden, false);
-assert.ok(cells.every((cell) => !cell.hidden));
-assert.equal(document.activeElement, destination, 'keyboard focus enters the named workflow');
-assert.equal(el('batch-submit').disabled, true, 'explicit destination and rows are required');
+// Ticking a row is the whole entry: no mode button, the checkboxes are
+// always there and the move bar appears with the first tick.
+assert.equal(el('batch').hidden, true, 'no move bar while no row is ticked');
+assert.ok(cells.every((cell) => !cell.hidden), 'row checkboxes are always visible');
+assert.equal(refresh('beforeRequest').prevented, false, 'an untouched list keeps refreshing');
 rows[0].checked = true;
 page.fire('change', {target: node({matches: () => true})});
+assert.equal(el('batch').hidden, false, 'the first tick shows the move bar');
 assert.equal(el('selected-count').textContent, '1 selected');
 assert.equal(all.indeterminate, true);
-assert.equal(el('batch-submit').disabled, true);
+assert.equal(el('batch-submit').disabled, true, 'a destination is still required');
 destination.value = 'named-bucket';
 page.fire('change', {target: destination});
 assert.equal(el('batch-submit').disabled, false);
@@ -106,12 +108,39 @@ page.fire('change', {target: all});
 assert.equal(el('batch-submit').textContent, 'Move 3 rows');
 assert.equal(el('selected-count').textContent, '3 selected');
 assert.equal(refresh('beforeRequest').prevented, true, 'background request cannot discard the move in progress');
+assert.equal(refresh('beforeSwap').detail.shouldSwap, false, 'a late response cannot wipe the ticks');
 document.activeElement = null;
 click('batch-cancel');
 assert.ok(rows.every((row) => !row.checked));
 assert.equal(destination.value, '');
-assert.equal(document.activeElement, el('batch-open'));
+assert.equal(el('batch').hidden, true, 'cancel hides the move bar');
+assert.equal(document.activeElement, all, 'focus returns to the selection column');
 assert.equal(fired.at(-1), 'usage-refreshed', 'deferred data refresh resumes after cancel');
+
+// Escape clears the ticks unless it closes an open panel first.
+rows[1].checked = true;
+page.fire('change', {target: node({matches: () => true})});
+assert.equal(el('batch').hidden, false);
+let escaped = false;
+busyPanel = true;
+page.fire('keydown', {key: 'Escape', preventDefault() { escaped = true; }});
+assert.equal(rows[1].checked, true, 'Escape closes the open Details first and keeps the ticks');
+busyPanel = false;
+page.fire('keydown', {key: 'Escape', preventDefault() { escaped = true; }});
+assert.equal(escaped, true);
+assert.equal(rows[1].checked, false, 'Escape clears the ticks');
+assert.equal(el('batch').hidden, true);
+
+// Unticking the last row hides the bar and lets a deferred refresh through.
+rows[2].checked = true;
+page.fire('change', {target: node({matches: () => true})});
+const beforeUntick = fired.length;
+assert.equal(refresh('beforeRequest').prevented, true, 'one ticked row defers the timed read');
+rows[2].checked = false;
+page.fire('change', {target: node({matches: () => true})});
+assert.equal(el('batch').hidden, true);
+assert.equal(fired.length, beforeUntick + 1);
+assert.equal(fired.at(-1), 'usage-refreshed', 'the deferred read runs once nothing is ticked');
 
 el('candidate-search').value = 'CLAUDE lab';
 page.fire('input', {target: el('candidate-search')});
@@ -145,6 +174,19 @@ assert.equal(inline.defaultChecked, true, 'committed checkbox state becomes the 
 inline.checked = false;
 afterSetting(false, null);
 assert.equal(inline.checked, true, 'a lost response restores the last confirmed state');
+
+// The context clearing checkbox is restored the same way after a refusal.
+const keepSmall = node({checked: false, defaultChecked: true});
+const afterContext = (ok, header) => document.body.fire('htmx:afterRequest', {detail: {
+  elt: {classList: {contains: (name) => name === 'usage-auto-inline'},
+    querySelector: (selector) => selector.split(',').some((part) => part.includes('"keep-small"')) ? keepSmall : null},
+  successful: ok, xhr: {getResponseHeader: () => header},
+}});
+afterContext(false, null);
+assert.equal(keepSmall.checked, true, 'a rejected context change restores the saved preference');
+keepSmall.checked = false;
+afterContext(true, 'usage-monitor-changed');
+assert.equal(keepSmall.defaultChecked, false, 'a saved context change becomes the new default');
 
 const refreshForm = node({'data-usage-refresh-submit': true});
 const averagesID = 'usage-account-averages';
@@ -279,17 +321,36 @@ const replacement = usageRow('second');
 document.body.fire('htmx:afterSwap', {detail: {target: {id: 'usage-subscription-data'}}});
 activate(replacement, '', {pointerType: 'touch'});
 assert.deepEqual(opened, ['first', 'second']);
-for (const part of ['button', 'a', 'input', 'label', 'select', 'summary', '[popover]', 'form', '[data-usage-choice]', '[contenteditable]', '[data-control]']) {
+for (const part of ['button', 'a', 'input', 'label', 'select', 'summary', '[popover]', 'form', '[contenteditable]', '[data-control]']) {
   activate(replacement, part);
 }
+// The whole selection cell toggles its checkbox and never opens Details.
+const box = node({click() { this.checked = !this.checked; page.fire('change', {target: this}); }, matches: () => true});
+rows.push(box);
+const choiceCell = node({querySelector: (q) => q.includes('checkbox') ? box : null});
+const inChoice = (onInput) => node({closest: (q) => {
+  if (q.includes('[data-usage-choice]')) return choiceCell;
+  if (q.includes('tbody') && q.includes('tr')) return {querySelector: () => replacement.button};
+  return onInput && q.includes('input') ? box : null;
+}});
+page.fire('click', {target: inChoice(false), button: 0, detail: 1});
+assert.equal(box.checked, true, 'a tap beside the checkbox ticks it');
+assert.equal(el('batch').hidden, false);
+page.fire('click', {target: inChoice(true), button: 0, detail: 1});
+assert.equal(box.checked, true, 'a click on the checkbox itself is left to the browser');
+// A ticked row still opens its Details, and the ticks stay.
+activate(replacement);
+assert.deepEqual(opened, ['first', 'second', 'second'], 'row text opens Details while rows are ticked');
+assert.equal(box.checked, true, 'opening Details keeps the ticks');
+click('batch-cancel');
+assert.equal(box.checked, false);
+rows.pop();
+opened.pop();
 for (const extra of [{button: 1}, {button: 2}, {metaKey: true}, {ctrlKey: true}, {altKey: true},
                      {shiftKey: true}, {defaultPrevented: true}, {detail: 2}]) activate(replacement, '', extra);
 selecting = true;
 activate(replacement);
 selecting = false;
-click('batch-open');
-activate(replacement);
-click('batch-cancel');
 assert.deepEqual(opened, ['first', 'second'], 'controls, selection and modified clicks stay independent');
 
 // A manual quota follow-up can replace an open read-only account panel.
@@ -320,3 +381,53 @@ assert.equal(opened.length, 2, 'cross-cell drag is not an activation');
 page.fire('pointerdown', {button: 0, clientX: 34, clientY: 117});
 activate(replacement, '', {clientX: 36, clientY: 118});
 assert.equal(opened.length, 3, 'a slight movement still allows a single tap');
+
+// The select-all header cell never toggles anything by itself: a drag or a
+// modified click in its padding leaves the rows alone. Body cells apply the
+// same drag and modifier guards. The select-all checkbox still works.
+const headerCell = node({querySelector: () => ({click() { all.checked = !all.checked; page.fire('change', {target: all}); }})});
+const inHeader = node({closest: (q) => q === '[data-usage-choice]' ? headerCell : null});
+const bodyBox = node({name: 'member', matches: () => true, click() { this.checked = !this.checked; page.fire('change', {target: this}); }});
+const bodyCell = node({querySelector: () => bodyBox});
+const inBody = node({closest: (q) => q.includes('[data-usage-choice]') ? bodyCell : null});
+rows.push(bodyBox);
+const ticked = () => rows.map((row) => row.checked).join();
+const untouched = ticked();
+page.fire('pointerdown', {button: 0, clientX: 10, clientY: 10});
+page.fire('click', {target: inHeader, button: 0, detail: 1, clientX: 120, clientY: 12});
+page.fire('click', {target: inHeader, button: 0, detail: 1, ctrlKey: true});
+page.fire('click', {target: inHeader, button: 0, detail: 1});
+assert.equal(ticked(), untouched, 'header padding never selects rows');
+page.fire('pointerdown', {button: 0, clientX: 10, clientY: 40});
+page.fire('click', {target: inBody, button: 0, detail: 1, clientX: 90, clientY: 41});
+page.fire('click', {target: inBody, button: 0, detail: 1, metaKey: true});
+page.fire('click', {target: inBody, button: 1, detail: 1});
+assert.equal(bodyBox.checked, false, 'a drag or modified click in a row cell does not tick it');
+all.checked = true;
+page.fire('change', {target: all});
+assert.ok(rows.every((row) => row.checked), 'the select-all checkbox selects every row');
+click('batch-cancel');
+assert.ok(rows.every((row) => !row.checked));
+
+// Narrow layouts hide the column header with select-all. Cancel then returns
+// focus to the last ticked checkbox, else the table heading, else the first
+// row checkbox: never to the hidden header.
+const heading = node({tagName: 'H2'});
+const table = node({closest: (q) => q === 'section' ? {querySelector: (h) => h === 'h2' ? heading : null} : null});
+for (const row of rows) row.closest = (q) => q === '.usage-table' ? table : null;
+all.hidden = true;
+bodyBox.click();
+document.activeElement = el('batch-cancel');
+click('batch-cancel');
+assert.equal(document.activeElement, bodyBox, 'focus returns to the last ticked checkbox');
+bodyBox.click();
+bodyBox.hidden = true;
+page.fire('keydown', {key: 'Escape', preventDefault() {}});
+assert.equal(document.activeElement, heading, 'a hidden checkbox and header leave the table heading');
+assert.equal(heading.tabindex, '-1', 'the heading can take focus');
+heading.hidden = true;
+rows[0].checked = true;
+page.fire('change', {target: node({matches: () => true})});
+click('batch-cancel');
+assert.equal(document.activeElement, rows[0], 'or the first row checkbox');
+assert.equal(el('batch-open').hidden, true, 'the current script never shows the previous opener');

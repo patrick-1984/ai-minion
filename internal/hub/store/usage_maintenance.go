@@ -73,8 +73,8 @@ func (s *Store) ClaimUsageMaintenance(ctx context.Context, now time.Time) (job M
 		}
 		job, e = scanMonitor(tx.QueryRowContext(ctx, `SELECT `+monitorColumns+` FROM usage_monitors m
 			WHERE m.auto_update=1 AND m.next_update>0 AND m.next_update<=? AND m.next_check>0
-			AND m.attempt_until<=? AND m.update_attempt='' AND m.handoff_previous_binding=''
-			AND NOT EXISTS(SELECT 1 FROM usage_monitors other WHERE other.worker_id=m.worker_id AND other.update_attempt<>'')
+			AND m.attempt_until<=? AND m.update_attempt='' AND m.clear_attempt='' AND m.handoff_previous_binding=''
+			AND NOT EXISTS(SELECT 1 FROM usage_monitors other WHERE other.worker_id=m.worker_id AND (other.update_attempt<>'' OR other.clear_attempt<>''))
 			ORDER BY m.next_update,m.session_id LIMIT 1`, at, at))
 		if errors.Is(e, sql.ErrNoRows) {
 			return nil

@@ -748,6 +748,7 @@ internal/hub/api/app_install_audit_test.go	test	hub-app-jobs
 internal/hub/api/auth.go	runtime	hub-operation-dispatch
 internal/hub/api/auth_test.go	test	hub-operation-dispatch
 internal/hub/api/client_rule_test.go	test	hub-operation-dispatch
+internal/hub/api/desktop_guard.go	runtime	hub-worker-routing
 internal/hub/api/dispatch.go	runtime	hub-operation-dispatch
 internal/hub/api/dispatch_debug_test.go	test	hub-operation-dispatch
 internal/hub/api/dispatch_outcome_test.go	test	hub-operation-dispatch
@@ -830,6 +831,7 @@ internal/hub/api/h_workers_remove.go	runtime	hub-worker-supervision
 internal/hub/api/h_workers_remove_test.go	test	hub-worker-supervision
 internal/hub/api/handlers.go	runtime	hub-operation-dispatch
 internal/hub/api/handlers_test.go	test	hub-operation-dispatch
+internal/hub/api/held_reply_test.go	test	hub-worker-routing
 internal/hub/api/helpers_test.go	fixture	hub-operation-dispatch
 internal/hub/api/json.go	runtime	hub-operation-dispatch
 internal/hub/api/json_test.go	test	hub-operation-dispatch
@@ -1116,8 +1118,13 @@ internal/hub/server/mod_workers_test.go	test	hub-worker-connection
 internal/hub/server/publicurl.go	runtime	hub-runtime
 internal/hub/server/rdp_access.go	runtime	rdp-desktops
 internal/hub/server/rdp_connect.go	runtime	rdp-desktops
+internal/hub/server/rdp_desktop_api_test.go	test	rdp-desktops
+internal/hub/server/rdp_desktop_fix_test.go	test	rdp-desktops
+internal/hub/server/rdp_desktop_round2_test.go	test	rdp-desktops
+internal/hub/server/rdp_desktop_test.go	test	rdp-desktops
 internal/hub/server/rdp_drag.go	runtime	rdp-desktops
 internal/hub/server/rdp_effects.go	runtime	rdp-desktops
+internal/hub/server/rdp_saved.go	runtime	rdp-desktops
 internal/hub/server/rdp_test.go	test	rdp-desktops
 internal/hub/server/server.go	runtime	hub-runtime
 internal/hub/server/server_test.go	test	hub-runtime
@@ -1129,6 +1136,8 @@ internal/hub/server/tls_served.go	runtime	hub-runtime
 internal/hub/server/tls_served_test.go	test	hub-runtime
 internal/hub/server/usage_collection.go	runtime	hub-usage
 internal/hub/server/usage_collector_boundary_test.go	test	hub-usage
+internal/hub/server/usage_context_clear.go	runtime	subscription-monitors
+internal/hub/server/usage_context_clear_test.go	test	subscription-monitors
 internal/hub/server/usage_http_verification_test.go	test	hub-usage
 internal/hub/server/usage_inventory_refresh_test.go	test	hub-usage
 internal/hub/server/usage_legacy_endpoint_test.go	test	hub-usage
@@ -1274,6 +1283,8 @@ internal/hub/store/migrations/0068_usage_maintenance.sql	migration	subscription-
 internal/hub/store/migrations/0069_usage_private_prompt.sql	migration	subscription-monitors
 internal/hub/store/migrations/0070_usage_monitor_handoff.sql	migration	subscription-monitors
 internal/hub/store/migrations/0071_usage_native_checks.sql	migration	hub-usage
+internal/hub/store/migrations/0073_rdp_desktop_workers.sql	migration	rdp-desktops
+internal/hub/store/migrations/0072_usage_context_clear.sql	migration	subscription-monitors
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
 internal/hub/store/oidc_refresh.go	runtime	hub-federation
@@ -1294,6 +1305,8 @@ internal/hub/store/private_unix.go	runtime	hub-storage
 internal/hub/store/private_windows.go	runtime	hub-storage
 internal/hub/store/private_windows_test.go	test	hub-storage
 internal/hub/store/rdp.go	runtime	rdp-desktops
+internal/hub/store/rdp_desktop_test.go	test	rdp-desktops
+internal/hub/store/rdp_desktops.go	runtime	rdp-desktops
 internal/hub/store/rdp_test.go	test	rdp-desktops
 internal/hub/store/registrations.go	runtime	hub-enrollment
 internal/hub/store/registrations_approve_test.go	test	hub-enrollment
@@ -1335,6 +1348,8 @@ internal/hub/store/usage_buckets.go	runtime	hub-usage
 internal/hub/store/usage_claude.go	runtime	hub-usage
 internal/hub/store/usage_claude_test.go	test	hub-usage
 internal/hub/store/usage_collector.go	runtime	hub-usage
+internal/hub/store/usage_context_clear.go	runtime	subscription-monitors
+internal/hub/store/usage_context_clear_test.go	test	subscription-monitors
 internal/hub/store/usage_insights.go	runtime	hub-usage
 internal/hub/store/usage_insights_test.go	test	hub-usage
 internal/hub/store/usage_limits_test.go	test	hub-usage
@@ -1403,6 +1418,8 @@ internal/hub/web/body_deadline_test.go	test	hub-runtime
 internal/hub/web/build_notice.go	runtime	hub-interface-shell
 internal/hub/web/build_notice_test.go	test	hub-interface-shell
 internal/hub/web/css_cascade_test.go	test	hub-interface-shell
+internal/hub/web/desktop_workers.go	runtime	rdp-desktops
+internal/hub/web/desktop_workers_test.go	test	rdp-desktops
 internal/hub/web/doc.go	reference	hub-interface-shell
 internal/hub/web/fold.go	runtime	hub-interface-shell
 internal/hub/web/htmx_inherit_test.go	test	hub-interface-forms
@@ -1645,13 +1662,18 @@ internal/hub/web/testdata/rdp_test.js	test	rdp-desktops
 internal/hub/web/testdata/session_live_test.js	fixture	hub-session-console
 internal/hub/web/testdata/session_screen.golden	fixture	hub-session-console
 internal/hub/web/testdata/signed_in_page.golden	fixture	hub-accounts
+internal/hub/web/testdata/usage_previous_script.js	fixture	hub-usage
+internal/hub/web/testdata/usage_previous_script_test.js	test	hub-usage
 internal/hub/web/testdata/usage_saved_order_test.js	test	hub-usage
 internal/hub/web/testdata/usage_table_test.js	test	hub-usage
 internal/hub/web/testdata/workbench_ui_test.js	fixture	hub-interface-shell
 internal/hub/web/usage_disclosure.go	runtime	hub-usage
 internal/hub/web/usage_display_order_test.go	test	hub-usage
 internal/hub/web/usage_forecast.go	runtime	hub-usage
+internal/hub/web/usage_forecast_basis_test.go	test	hub-usage
 internal/hub/web/usage_limit_rows_test.go	test	hub-usage
+internal/hub/web/usage_monitor_context.go	runtime	subscription-monitors
+internal/hub/web/usage_monitor_context_test.go	test	subscription-monitors
 internal/hub/web/usage_monitor_group.go	runtime	subscription-monitors
 internal/hub/web/usage_monitor_group_test.go	test	subscription-monitors
 internal/hub/web/usage_monitor_status.go	runtime	subscription-monitors
@@ -1716,6 +1738,7 @@ internal/hub/workers/fence_test.go	test	hub-worker-connection
 internal/hub/workers/final_admission_test.go	test	hub-session-access
 internal/hub/workers/grant_use.go	runtime	hub-session-access
 internal/hub/workers/grant_use_test.go	test	hub-session-access
+internal/hub/workers/held_reply_test.go	test	hub-worker-routing
 internal/hub/workers/helpers_test.go	fixture	hub-worker-connection
 internal/hub/workers/hidden.go	runtime	hub-session-events
 internal/hub/workers/hidden_test.go	test	hub-session-events
@@ -2047,6 +2070,8 @@ internal/ops/testdata/derived.golden	fixture	hub-operation-dispatch
 internal/ops/testdata/openapi.golden.json	fixture	hub-operation-dispatch
 internal/ops/testdata/screen.golden.json	fixture	worker-session-host
 internal/ops/usage.go	contract	hub-usage
+internal/ops/usage_context_clear.go	contract	subscription-monitors
+internal/ops/usage_context_clear_test.go	test	subscription-monitors
 internal/ops/usage_label_test.go	test	hub-usage
 internal/ops/usage_maintenance.go	contract	subscription-monitors
 internal/ops/usage_maintenance_test.go	test	subscription-monitors
@@ -2206,10 +2231,15 @@ internal/transport/tlsseen_test.go	test	hub-worker-wire
 internal/transport/transcript.go	runtime	hub-worker-wire
 internal/transport/ws.go	runtime	hub-worker-wire
 internal/transport/ws_test.go	test	hub-worker-wire
+internal/tray/desktop.go	runtime	worker-presence-tray
+internal/tray/desktop_test.go	test	worker-presence-tray
 internal/tray/proc_other.go	runtime	worker-presence-tray
 internal/tray/proc_unix.go	runtime	worker-presence-tray
 internal/tray/proc_unix_test.go	test	worker-presence-tray
 internal/tray/proc_windows.go	runtime	worker-presence-tray
+internal/tray/signin_window.go	runtime	worker-presence-tray
+internal/tray/signin_window_test.go	test	worker-presence-tray
+internal/tray/status_contract_test.go	test	worker-presence-tray
 internal/tray/tray.go	runtime	worker-presence-tray
 internal/tray/tray_test.go	test	worker-presence-tray
 internal/version/android_meta.go	runtime	worker-apk-update
@@ -2555,6 +2585,9 @@ internal/worker/agent/usage_active_exporter_test.go	test	worker-linux-profiles
 internal/worker/agent/usage_claude_quota.go	runtime	worker-usage
 internal/worker/agent/usage_claude_quota_test.go	test	worker-usage
 internal/worker/agent/usage_claude_recovery_linux_test.go	test	worker-usage
+internal/worker/agent/usage_context_clear_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_context_clear_linux_test.go	test	worker-session-operations
+internal/worker/agent/usage_context_clear_other.go	runtime	worker-session-operations
 internal/worker/agent/usage_credential_boundary_test.go	test	worker-usage
 internal/worker/agent/usage_enrollment_verification_test.go	test	worker-usage
 internal/worker/agent/usage_maintenance.go	runtime	worker-session-operations
@@ -2577,6 +2610,7 @@ internal/worker/agent/usage_native_test.go	test	worker-usage
 internal/worker/agent/usage_probe_other.go	runtime	worker-linux-profiles
 internal/worker/agent/usage_probe_unix.go	runtime	worker-linux-profiles
 internal/worker/agent/usage_probe_unix_test.go	test	worker-linux-profiles
+internal/worker/agent/usage_process_access_test.go	test	worker-usage
 internal/worker/agent/usage_profiles_linux.go	runtime	worker-linux-profiles
 internal/worker/agent/usage_profiles_linux_test.go	test	worker-linux-profiles
 internal/worker/agent/usage_profiles_other.go	runtime	worker-linux-profiles
@@ -2584,6 +2618,7 @@ internal/worker/agent/usage_r3_test.go	test	worker-usage
 internal/worker/agent/usage_round3_test.go	test	worker-usage
 internal/worker/agent/usage_snapshot_test.go	test	worker-usage
 internal/worker/agent/usage_test.go	test	worker-usage
+internal/worker/agent/usage_windows_test.go	test	worker-usage
 internal/worker/agent/watch.go	runtime	worker-session-retention
 internal/worker/agentdetect/agents.go	runtime	worker-agent-detection
 internal/worker/agentdetect/background.go	runtime	worker-agent-detection
@@ -3017,6 +3052,7 @@ internal/worker/store/share_revision_test.go	test	worker-policy
 internal/worker/store/share_test.go	test	worker-policy
 internal/worker/store/statedir_other.go	runtime	worker-runtime
 internal/worker/store/statedir_windows.go	runtime	worker-runtime
+internal/worker/store/upgrade_v03515_test.go	test	worker-runtime
 internal/worker/store/usage.go	runtime	worker-usage
 internal/worker/store/usage_access_account.go	runtime	worker-usage
 internal/worker/store/usage_intent.go	runtime	worker-usage
@@ -3025,6 +3061,8 @@ internal/worker/store/usage_maintenance.go	runtime	worker-session-operations
 internal/worker/store/usage_maintenance_test.go	test	worker-session-operations
 internal/worker/store/usage_migration_verification_test.go	test	worker-usage
 internal/worker/store/usage_native.go	runtime	worker-usage
+internal/worker/store/usage_native_access_test.go	test	worker-usage
+internal/worker/store/usage_native_fallback_test.go	test	worker-usage
 internal/worker/store/usage_native_limits_test.go	test	worker-usage
 internal/worker/store/usage_native_test.go	test	worker-usage
 internal/worker/store/usage_test.go	test	worker-usage
@@ -3283,6 +3321,7 @@ test/e2e/share_hub_unix_test.go	test	hub-session-events
 test/e2e/share_privacy_unix_test.go	test	hub-session-events
 test/e2e/share_residual_unix_test.go	test	hub-session-events
 test/e2e/usage_claude_quota_linux_test.go	test	hub-usage
+test/e2e/usage_context_clear_linux_test.go	test	subscription-monitors
 test/e2e/usage_maintenance_linux_test.go	test	subscription-monitors
 test/e2e/usage_monitor_linux_test.go	test	subscription-monitors
 test/e2e/usage_native_unix_test.go	test	worker-usage

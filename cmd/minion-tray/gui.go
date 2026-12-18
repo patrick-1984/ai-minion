@@ -5,6 +5,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"runtime"
 	"sync/atomic"
 	"time"
@@ -53,7 +55,27 @@ func (dialogs) HubKey() (string, bool) {
 // the text: there a text with more lines (the address, the code, the reason of
 // a refusal) is also shown whole in a message box with an action that opens
 // the address; a newer text closes the box that is open and takes its place.
+// On Linux and the other desktops of the zenity program the window itself has
+// "Open in browser" while there is an address (tray.ReopenWindow).
 func (dialogs) SignIn() (tray.Window, bool) {
+	if runtime.GOOS != "windows" && runtime.GOOS != "darwin" {
+		w := &tray.ReopenWindow{
+			Open: func(button bool) (tray.Progress, error) {
+				opts := []zenity.Option{zenity.Title("Minion: sign in"), zenity.Pulsate(), zenity.CancelLabel("Close")}
+				if button {
+					opts = append(opts, zenity.ExtraButton("Open in browser"))
+				}
+				return zenity.Progress(opts...)
+			},
+			Pressed:     func(err error) bool { return errors.Is(err, zenity.ErrExtraButton) },
+			Canceled:    func(err error) bool { return errors.Is(err, zenity.ErrCanceled) },
+			OpenAddress: tray.OpenAddress,
+			Failed:      zenityError,
+		}
+		// The window opens with the first text; Failed reports a window
+		// that cannot be shown.
+		return w, true
+	}
 	d, err := zenity.Progress(zenity.Title("Minion: sign in"), zenity.Pulsate(), zenity.CancelLabel("Close"))
 	if err != nil {
 		zenityError(err)
@@ -268,6 +290,10 @@ func runTray() error {
 	if err != nil {
 		return err
 	}
+	desktop := tray.CheckDesktop(runtime.GOOS, os.Getenv, zenity.IsAvailable())
+	for _, l := range desktop.Logs {
+		fmt.Fprintln(os.Stderr, "minion-tray:", l)
+	}
 	m := &menu{}
 	c := &tray.Controller{R: tray.ExecRunner{Path: path}, D: dialogs{}, V: m, SendChoice: func(ctx context.Context, id string) error {
 		_, err := client.Local().Call(ctx, registerChooseOp, map[string]string{"provider_id": id})
@@ -283,6 +309,11 @@ func runTray() error {
 		m.status.Disable()
 		m.hub.Disable()
 		m.keys.Disable()
+		if desktop.MenuLine != "" {
+			// The dialogs cannot say that their program is missing.
+			systray.AddMenuItem(desktop.MenuLine, "sudo apt install "+tray.DialogPackage+", or sudo dnf install "+
+				tray.DialogPackage+"; then start the tray again").Disable()
+		}
 		systray.AddSeparator()
 		m.start = systray.AddMenuItem("Start", "minion worker start")
 		m.stop = systray.AddMenuItem("Stop", "minion worker down")

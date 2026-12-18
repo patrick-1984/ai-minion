@@ -4490,6 +4490,12 @@
           "can_clipboard": {
             "type": "boolean"
           },
+          "can_clipboard_read": {
+            "type": "boolean"
+          },
+          "can_clipboard_write": {
+            "type": "boolean"
+          },
           "can_control": {
             "type": "boolean"
           },
@@ -4525,6 +4531,12 @@
           },
           "width": {
             "type": "integer"
+          },
+          "worker_id": {
+            "type": "string"
+          },
+          "worker_name": {
+            "type": "string"
           }
         },
         "required": [
@@ -4541,6 +4553,31 @@
           "revision",
           "security",
           "width"
+        ],
+        "type": "object"
+      },
+      "RDPDesktopGrant": {
+        "properties": {
+          "access": {
+            "type": "string"
+          },
+          "clipboard_read": {
+            "type": "boolean"
+          },
+          "clipboard_write": {
+            "type": "boolean"
+          },
+          "current": {
+            "type": "boolean"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "access",
+          "current",
+          "worker_id"
         ],
         "type": "object"
       },
@@ -4619,6 +4656,18 @@
             },
             "type": "array"
           },
+          "saved": {
+            "items": {
+              "$ref": "#/components/schemas/RDPSavedDesktop"
+            },
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/RDPSourceWorker"
+            },
+            "type": "array"
+          },
           "trusted": {
             "items": {
               "$ref": "#/components/schemas/RDPPeer"
@@ -4649,10 +4698,19 @@
           "clipboard": {
             "type": "boolean"
           },
+          "clipboard_read": {
+            "type": "boolean"
+          },
+          "clipboard_write": {
+            "type": "boolean"
+          },
           "confirm": {
             "type": "boolean"
           },
           "desktop_id": {
+            "type": "string"
+          },
+          "desktop_worker_id": {
             "type": "string"
           },
           "domain": {
@@ -4667,10 +4725,16 @@
           "password": {
             "type": "string"
           },
+          "save_key": {
+            "type": "string"
+          },
           "username": {
             "type": "string"
           },
           "width": {
+            "type": "integer"
+          },
+          "worker_epoch": {
             "type": "integer"
           },
           "worker_id": {
@@ -4689,6 +4753,9 @@
           },
           "peer": {
             "$ref": "#/components/schemas/RDPPeer"
+          },
+          "saved": {
+            "$ref": "#/components/schemas/RDPSavedDesktop"
           },
           "state": {
             "type": "string"
@@ -4881,6 +4948,53 @@
         ],
         "type": "object"
       },
+      "RDPSavedDesktop": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "desktop_id": {
+            "type": "string"
+          },
+          "domain": {
+            "type": "string"
+          },
+          "grants": {
+            "items": {
+              "$ref": "#/components/schemas/RDPDesktopGrant"
+            },
+            "type": "array"
+          },
+          "height": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "worker_id": {
+            "type": "string"
+          },
+          "worker_name": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "height",
+          "state",
+          "username",
+          "width",
+          "worker_id",
+          "worker_name"
+        ],
+        "type": "object"
+      },
       "RDPShare": {
         "properties": {
           "access": {
@@ -4896,6 +5010,21 @@
         "required": [
           "access",
           "clipboard",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "RDPSourceWorker": {
+        "properties": {
+          "epoch": {
+            "type": "integer"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "epoch",
           "worker_id"
         ],
         "type": "object"
@@ -6800,10 +6929,22 @@
           "binding": {
             "type": "string"
           },
+          "clear_status": {
+            "type": "string"
+          },
           "harness": {
             "type": "string"
           },
+          "keep_small": {
+            "type": "boolean"
+          },
           "last_check": {
+            "type": "integer"
+          },
+          "last_clear": {
+            "type": "integer"
+          },
+          "last_clear_check": {
             "type": "integer"
           },
           "last_evidence": {
@@ -6825,6 +6966,9 @@
             "type": "string"
           },
           "next_check": {
+            "type": "integer"
+          },
+          "next_clear": {
             "type": "integer"
           },
           "next_update": {
@@ -6881,6 +7025,9 @@
           "enabled": {
             "type": "boolean"
           },
+          "keep_small": {
+            "type": "boolean"
+          },
           "private_prompt": {
             "type": "boolean"
           },
@@ -6906,6 +7053,9 @@
       },
       "UsageMonitorSetResult": {
         "properties": {
+          "clear_unresolved": {
+            "type": "boolean"
+          },
           "enabled": {
             "type": "boolean"
           }
@@ -7221,6 +7371,9 @@
       },
       "UsageResetForecast": {
         "properties": {
+          "basis": {
+            "type": "string"
+          },
           "covered_ms": {
             "type": "integer"
           },
@@ -8448,6 +8601,21 @@
         ],
         "type": "object"
       },
+      "WorkerDesktop": {
+        "properties": {
+          "address": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "address",
+          "state"
+        ],
+        "type": "object"
+      },
       "WorkerDiagJournal": {
         "properties": {
           "boot_id": {
@@ -8673,6 +8841,9 @@
           },
           "debug_remote": {
             "type": "boolean"
+          },
+          "desktop": {
+            "$ref": "#/components/schemas/WorkerDesktop"
           },
           "enroll_addr": {
             "type": "string"
@@ -17176,7 +17347,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "List live RDP desktops explicitly available to this caller and their current display geometry.",
+        "summary": "List live RDP desktops explicitly available to this caller, their current display geometry and the desktop Worker (worker_id, worker_name) each belongs to.",
         "x-minion-actions": [
           "read"
         ],
@@ -17253,7 +17424,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "List live RDP desktops explicitly available to this caller and their current display geometry.",
+        "summary": "List live RDP desktops explicitly available to this caller, their current display geometry and the desktop Worker (worker_id, worker_name) each belongs to.",
         "x-minion-actions": [
           "read"
         ],
@@ -17338,7 +17509,7 @@
             "sessionCookie": []
           }
         ],
-        "summary": "Open, trust, share or close an RDP desktop from the administrator's own Hub browser.",
+        "summary": "Open, trust, share, save as a desktop Worker, grant or close an RDP desktop from the administrator's own Hub browser.",
         "x-minion-actions": [
           "manage"
         ],

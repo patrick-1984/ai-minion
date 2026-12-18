@@ -36,11 +36,23 @@ type HarnessState struct {
 	NativeID              string // grant-scoped conversation digest, local only
 	State, Reason, Source string
 	SessionStarted        time.Time // local-only native launch or resume evidence
-	LastEvent             time.Time
-	LastHeartbeat         time.Time // local-only proof that the status line is exporting
+	// TurnSeen is local-only: this conversation generation has a turn in the
+	// replayed window. With SessionStarted it shows a conversation that has
+	// had no turn since it started.
+	TurnSeen bool
+	// StartedByClear is local-only: the latest start of this conversation
+	// was reported by the harness as the result of its clear command.
+	StartedByClear bool
+	LastEvent      time.Time
+	LastHeartbeat  time.Time // local-only proof that the status line is exporting
 }
 
 var harnessSchedulesKey = ops.UsageID("harness-monitor-schedules")
+
+// HarnessClearStart is the entity of a session_start that the harness
+// reported as the result of its own clear command. Other starts (launch,
+// resume) carry no entity.
+var HarnessClearStart = ops.UsageID("harness-session-start", "clear")
 
 const (
 	harnessSilence   = 15 * time.Minute
@@ -298,6 +310,11 @@ func projectHarnessWithin(events []HarnessEvent, harness string, now time.Time, 
 		lastSeen = e.At
 		if e.Kind == "session_start" {
 			out.SessionStarted = e.At
+			out.StartedByClear = e.Entity == HarnessClearStart
+		}
+		switch e.Kind {
+		case "turn_start", "turn_end", "turn_succeeded", "turn_auth_failed":
+			out.TurnSeen = true
 		}
 		if e.Kind == "heartbeat" {
 			out.LastHeartbeat = e.At

@@ -407,3 +407,144 @@ func TestRDPDesktopLoopback(t *testing.T) {
 		t.Fatal("the accepted certificate did not survive disconnect")
 	}
 }
+
+// TestRDPDesktopWorkersLoopback saves the two synthetic desktops as desktop
+// Workers, signs each in once, grants each to a different enrolled Worker and
+// drives both in parallel. A revoked grant stops its Worker at once while the
+// other desktop keeps working; the grant of the other survives a reconnect.
+func TestRDPDesktopWorkersLoopback(t *testing.T) {
+	if os.Getenv("MINION_RDP_E2E") != "1" {
+		t.Skip("set MINION_RDP_E2E=1 to build the private loopback RDP fixtures")
+	}
+	root := t.TempDir()
+	scripts, err := filepath.Abs(filepath.Join("..", "rdp"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	build := filepath.Join(root, "bin")
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	if out, err := exec.CommandContext(ctx, filepath.Join(scripts, "build.sh"), build).CombinedOutput(); err != nil {
+		t.Fatalf("build RDP fixture: %v\n%s", err, out)
+	}
+	first := startRDPLoopbackFixture(t, scripts, build, filepath.Join(root, "first"), "nla", false)
+	second := startRDPLoopbackFixture(t, scripts, build, filepath.Join(root, "second"), "tls", true)
+	h := startShareHub(t)
+	save := func(f rdpLoopbackFixture) ops.RDPSavedDesktop {
+		t.Helper()
+		res := rdpRequest[ops.RDPManageResult](t, h, h.admin, ops.OpRDPManage, ops.RDPManageArgs{Action: "save", Address: f.address,
+			Username: "fixture", Width: 320, Height: 240, SaveKey: ops.NewUUIDv7()})
+		if res.Saved == nil || res.Saved.State != ops.RDPDesktopSignInNeeded || strings.Contains(f.events.String(), "\nauthenticated\n") {
+			t.Fatal("saving a desktop Worker connected or did not list it as needing a sign-in")
+		}
+		return *res.Saved
+	}
+	signIn := func(s ops.RDPSavedDesktop, f rdpLoopbackFixture) ops.RDPDesktop {
+		t.Helper()
+		inspect := rdpRequest[ops.RDPManageResult](t, h, h.admin, ops.OpRDPManage, ops.RDPManageArgs{Action: "inspect", DesktopWorkerID: s.WorkerID})
+		if inspect.Peer == nil || !strings.EqualFold(inspect.Peer.Fingerprint, f.fingerprint) {
+			t.Fatal("the saved desktop review did not return the fixture identity")
+		}
+		res := rdpRequest[ops.RDPManageResult](t, h, h.admin, ops.OpRDPManage, ops.RDPManageArgs{Action: "connect", DesktopWorkerID: s.WorkerID,
+			Address: inspect.Peer.Address, Fingerprint: inspect.Peer.Fingerprint, Challenge: inspect.Peer.Challenge, Password: f.password, Confirm: inspect.State != "ready"})
+		if res.State != "connected" || res.Desktop == nil || res.Desktop.WorkerID != s.WorkerID {
+			t.Fatal("the saved desktop did not sign in as its desktop Worker")
+		}
+		return *res.Desktop
+	}
+	// The first desktop is opened ad hoc and saved while live: its child
+	// keeps its private ID behind the new public one.
+	adhoc := rdpConnectFixture(t, h, first, false)
+	promoted := rdpRequest[ops.RDPManageResult](t, h, h.admin, ops.OpRDPManage, ops.RDPManageArgs{Action: "save", DesktopID: adhoc.DesktopID, SaveKey: ops.NewUUIDv7()})
+	if promoted.Saved == nil || promoted.Desktop == nil || promoted.Desktop.DesktopID == adhoc.DesktopID || promoted.Desktop.WorkerID != promoted.Saved.WorkerID {
+		t.Fatal("saving the live desktop did not transfer it to its desktop Worker")
+	}
+	d1, live1 := *promoted.Saved, *promoted.Desktop
+	full := ops.RDPObserveArgs{DesktopID: live1.DesktopID}
+	before := rdpObserve(t, h, full)
+	click := rdpCursor(full, before)
+	rdpDelivered(t, rdpRequest[ops.WriteResult](t, h, h.admin, ops.OpRDPInput, ops.RDPInputArgs{DesktopID: live1.DesktopID, Layout: before.Layout,
+		Kind: "click", X: 36, Y: 36, Button: "left", WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()}}))
+	rdpDamage(t, rdpObserve(t, h, click), click, 36, 36, color.RGBA{R: 0xeb, G: 0xa1, B: 0x34, A: 255})
+	time.Sleep(2 * time.Second) // the browser's writer hold ends before the Workers write
+	d2 := save(second)
+	live2 := signIn(d2, second)
+
+	operator, err := h.st.UserByIdentifier(context.Background(), "root")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := profileWorkerBinary(t)
+	one := startControllerPanes(t, h, operator.ID, "rdp-desk-first", "none", "", bin, true, nil)
+	two := startControllerPanes(t, h, operator.ID, "rdp-desk-second", "none", "", bin, true, nil)
+	grant := func(worker *controller, s ops.RDPSavedDesktop, access string) {
+		t.Helper()
+		// The Access form sends the enrollment generation it showed.
+		var epoch *int64
+		for _, x := range rdpRequest[ops.RDPListResult](t, h, h.admin, ops.OpRDPList, ops.RDPListArgs{}).Sources {
+			if x.WorkerID == worker.wid {
+				e := x.Epoch
+				epoch = &e
+			}
+		}
+		rdpRequest[ops.RDPManageResult](t, h, h.admin, ops.OpRDPManage, ops.RDPManageArgs{Action: "grant", DesktopWorkerID: s.WorkerID, WorkerID: worker.wid, Access: access, WorkerEpoch: epoch})
+	}
+	grant(one, d1, "control")
+	grant(two, d2, "control")
+	for _, c := range []struct {
+		worker *controller
+		want   ops.RDPDesktop
+	}{{one, live1}, {two, live2}} {
+		list := rdpWorkerSuccess[ops.RDPListResult](t, c.worker, bin, "", ops.OpRDPList)
+		if len(list.Desktops) != 1 || list.Desktops[0].DesktopID != c.want.DesktopID || list.Desktops[0].WorkerID != c.want.WorkerID || list.Desktops[0].WorkerName == "" {
+			t.Fatal("a Worker did not discover exactly its own desktop Worker")
+		}
+	}
+	cursors := map[string]ops.RDPObserveArgs{}
+	layouts := map[string]int64{}
+	for _, d := range []ops.RDPDesktop{live1, live2} {
+		full := ops.RDPObserveArgs{DesktopID: d.DesktopID}
+		frame := rdpObserve(t, h, full)
+		cursors[d.DesktopID], layouts[d.DesktopID] = rdpCursor(full, frame), frame.Layout
+	}
+	// Both Workers type at the same time, each into its own desktop.
+	errs := make(chan string, 2)
+	for _, c := range []struct {
+		worker *controller
+		d      ops.RDPDesktop
+	}{{one, live1}, {two, live2}} {
+		go func() {
+			out, _, code := rdpWorkerCommand(t, c.worker, bin, "", ops.OpRDPInput, "--desktop-id", c.d.DesktopID,
+				"--layout", strconv.FormatInt(layouts[c.d.DesktopID], 10), "--kind", "key", "--key", "KeyA")
+			if code != 0 {
+				errs <- string(out)
+				return
+			}
+			errs <- ""
+		}()
+	}
+	for range 2 {
+		if e := <-errs; e != "" {
+			t.Fatalf("parallel input failed: %s", e)
+		}
+	}
+	for _, d := range []ops.RDPDesktop{live1, live2} {
+		rdpDamage(t, rdpObserve(t, h, cursors[d.DesktopID]), cursors[d.DesktopID], 68, 36, color.RGBA{R: 0x15, G: 0xc9, B: 0x73, A: 255})
+	}
+	rdpWorkerRefused(t, one, bin, "", proto.CodeNotFound, ops.OpRDPObserve, "--desktop-id", live2.DesktopID)
+
+	// Revoke the first grant: its Worker is refused, the second keeps working.
+	grant(one, d1, "remove")
+	rdpWorkerRefused(t, one, bin, "", proto.CodeNotFound, ops.OpRDPObserve, "--desktop-id", live1.DesktopID)
+	rdpWorkerSuccess[ops.RDPObserveResult](t, two, bin, "", ops.OpRDPObserve, "--desktop-id", live2.DesktopID, "--metadata-only")
+
+	// The second desktop reconnects under a new desktop ID; its grant stays.
+	rdpRequest[ops.RDPManageResult](t, h, h.admin, ops.OpRDPManage, ops.RDPManageArgs{Action: "disconnect", DesktopID: live2.DesktopID})
+	again := signIn(d2, second)
+	if again.DesktopID == live2.DesktopID {
+		t.Fatal("a new sign-in reused the old desktop ID")
+	}
+	rdpWorkerSuccess[ops.RDPObserveResult](t, two, bin, "", ops.OpRDPObserve, "--desktop-id", again.DesktopID, "--metadata-only")
+	rdpRequest[ops.RDPManageResult](t, h, h.admin, ops.OpRDPManage, ops.RDPManageArgs{Action: "delete", DesktopWorkerID: d2.WorkerID})
+	rdpWorkerRefused(t, two, bin, "", proto.CodeNotFound, ops.OpRDPObserve, "--desktop-id", again.DesktopID)
+}

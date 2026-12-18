@@ -25,42 +25,76 @@ func (s *rdpBroker) still(ctx context.Context, d *rdpLease, g rdpGrant) bool {
 }
 
 func (s *rdpBroker) observe(ctx context.Context, a rdpActor, args ops.RDPObserveArgs) (ops.RDPObserveResult, error) {
+	frame, _, _, err := s.observeLease(ctx, a, args)
+	return frame, err
+}
+
+// observeLease observes and returns the lease and grant the frame was
+// admitted under, for the recheck at the reply boundary.
+func (s *rdpBroker) observeLease(ctx context.Context, a rdpActor, args ops.RDPObserveArgs) (ops.RDPObserveResult, *rdpLease, rdpGrant, error) {
 	var empty ops.RDPObserveResult
 	d, g, err := s.resolve(ctx, a, args.DesktopID)
 	if err != nil {
-		return empty, err
+		return empty, nil, g, err
 	}
-	frame, err := d.process.Observe(ctx, args)
+	// The child knows only its own private desktop ID.
+	child := args
+	child.DesktopID = d.procID
+	frame, err := d.process.Observe(ctx, child)
 	if err != nil {
-		return empty, rdpFailure(err)
+		return empty, nil, g, rdpFailure(err)
 	}
-	// A long poll does not keep its original authorization alive.
+	// A long poll does not keep its original authorization alive. The
+	// final check and the release of the pixels hold the desktop's
+	// revocation barrier: a revocation completes only after it.
+	d.offers.RLock()
+	defer d.offers.RUnlock()
 	if !s.still(ctx, d, g) {
-		return empty, rdpDenied()
+		return empty, nil, g, rdpDenied()
 	}
-	if frame.DesktopID != d.id || frame.Layout != d.process.Info().Layout {
-		return empty, rdpError("stale_layout")
+	if frame.DesktopID != d.procID || frame.Layout != d.process.Info().Layout {
+		return empty, nil, g, rdpError("stale_layout")
 	}
-	return frame, nil
+	if s.hookRelease != nil {
+		s.hookRelease()
+	}
+	// A saved live desktop has a public ID of its own.
+	frame.DesktopID = d.id
+	return frame, d, g, nil
 }
 
 func (s *rdpBroker) clipboard(ctx context.Context, a rdpActor, id string) (string, error) {
+	text, _, _, err := s.clipboardLease(ctx, a, id)
+	return text, err
+}
+
+// clipboardLease reads the clipboard and returns the lease and grant the
+// text was admitted under, for the recheck at the reply boundary.
+func (s *rdpBroker) clipboardLease(ctx context.Context, a rdpActor, id string) (string, *rdpLease, rdpGrant, error) {
 	d, g, err := s.resolve(ctx, a, id)
 	if err != nil {
-		return "", err
+		return "", nil, g, err
 	}
-	if !g.clipboard {
-		return "", rdpDenied()
+	if !g.clipRead {
+		return "", nil, g, rdpDenied()
 	}
 	text, err := d.process.ReadClipboard(ctx)
 	if err != nil {
-		return "", rdpFailure(err)
+		return "", nil, g, rdpFailure(err)
 	}
+	// The admitted grant is checked again and the text released under the
+	// revocation barrier, so a revocation that completes has no reply of
+	// the old grant still to come.
+	d.offers.RLock()
+	defer d.offers.RUnlock()
 	if !s.still(ctx, d, g) {
-		return "", rdpDenied()
+		return "", nil, g, rdpDenied()
 	}
-	s.record(ctx, a, ops.OpRDPClipboardGet, d.id, "success")
-	return text, nil
+	s.recordGrant(ctx, a, ops.OpRDPClipboardGet, d, g, "success")
+	if s.hookRelease != nil {
+		s.hookRelease()
+	}
+	return text, d, g, nil
 }
 
 func rdpRefused(reason string) ops.WriteResult {
@@ -72,8 +106,20 @@ func (s *rdpBroker) write(ctx context.Context, a rdpActor, op, id, requestID str
 	if err != nil {
 		return ops.WriteResult{}, err
 	}
-	if !g.control || op != ops.OpRDPInput && !g.clipboard {
+	// A clipboard offer needs control and clipboard write on its desktop.
+	if !g.control || op != ops.OpRDPInput && !g.clipWrite {
 		return ops.WriteResult{}, rdpDenied()
+	}
+	// A copy captures its source grant now, before it queues: the pair of
+	// grants admitted here is the only one it may read, offer or replay
+	// under.
+	var source *rdpLease
+	var sourceGrant rdpGrant
+	if v, ok := args.(*ops.RDPClipboardCopyArgs); ok {
+		source, sourceGrant, err = s.resolve(ctx, a, v.DesktopID)
+		if err != nil || !sourceGrant.clipRead {
+			return ops.WriteResult{}, rdpDenied()
+		}
 	}
 	// Serialize the clipboard and keyboard. A bounded wait avoids old
 	// pointer events accumulating behind a slow or unavailable server.
@@ -87,7 +133,7 @@ func (s *rdpBroker) write(ctx context.Context, a rdpActor, op, id, requestID str
 	case d.lane <- struct{}{}:
 	}
 	defer func() { <-d.lane }()
-	if !s.still(ctx, d, g) {
+	if !s.still(ctx, d, g) || source != nil && !s.still(ctx, source, sourceGrant) {
 		return ops.WriteResult{}, rdpDenied()
 	}
 	body, err := json.Marshal(args)
@@ -95,7 +141,7 @@ func (s *rdpBroker) write(ctx context.Context, a rdpActor, op, id, requestID str
 		return rdpRefused("input_invalid"), nil
 	}
 	digest := sha256.New()
-	for _, x := range []string{op, a.owner.user, a.owner.session, a.worker, g.revision} {
+	for _, x := range []string{op, a.owner.user, a.owner.session, a.worker, g.id, g.revision, g.lease, sourceGrant.id, sourceGrant.revision, sourceGrant.lease} {
 		_, _ = digest.Write([]byte(x))
 		_, _ = digest.Write([]byte{0})
 	}
@@ -138,16 +184,10 @@ func (s *rdpBroker) write(ctx context.Context, a rdpActor, op, id, requestID str
 	}
 
 	var set *ops.RDPClipboardSetArgs
-	var source *rdpLease
-	var sourceGrant rdpGrant
 	switch v := args.(type) {
 	case *ops.RDPClipboardSetArgs:
 		set = v
 	case *ops.RDPClipboardCopyArgs:
-		source, sourceGrant, err = s.resolve(ctx, a, v.DesktopID)
-		if err != nil || !sourceGrant.clipboard {
-			return ops.WriteResult{}, rdpDenied()
-		}
 		text, err := source.process.ReadClipboard(ctx)
 		if err != nil {
 			return ops.WriteResult{}, rdpFailure(err)
@@ -175,10 +215,17 @@ func (s *rdpBroker) write(ctx context.Context, a rdpActor, op, id, requestID str
 	rec := rdpReceipt{digest: sum, until: now.Add(10 * time.Minute), outcome: ops.WriteResult{Outcome: ops.OutcomeUnknown, Reason: "connection_lost"}}
 	d.receipts[requestID] = rec
 	d.writer = a
+	// Every effect is audited with the grants that admitted it.
+	defer func() { s.recordWrite(ctx, a, op, d, g, source, sourceGrant, rec.outcome) }()
 	if set != nil {
-		rec.outcome = d.process.WriteClipboard(ctx, *set)
+		// The child knows only its own private desktop ID.
+		offer := *set
+		offer.DesktopID = d.procID
+		rec.outcome = d.process.WriteClipboard(ctx, offer)
 	} else {
-		rec.outcome = d.process.Input(ctx, *in)
+		child := *in
+		child.DesktopID = d.procID
+		rec.outcome = d.process.Input(ctx, child)
 		switch rec.outcome.Outcome {
 		case ops.OutcomeDelivered:
 			s.trackDrag(d, g, *in)

@@ -147,18 +147,26 @@ func near(points []Point, target int64) (Point, bool) {
 
 // resetEstimate uses the actual endpoint dates and preserves demand above the
 // cap. The caller has already checked the endpoint's identity and freshness.
+// Without a comparable pair of readings it falls back to the average since
+// the cycle started, which needs only the current balance.
 func resetEstimate(w ops.UsageWindow, end Point, points []Point, evidence string) *ops.UsageResetForecast {
 	status := "estimated"
 	if end.Used == 100 {
 		status = "exhausted"
 	}
-	first, partial := resetForecastStart(w, end, points)
+	first, basis := resetForecastStart(w, end, points)
 	if first.At == 0 {
 		if status == "exhausted" {
 			return &ops.UsageResetForecast{Status: status, LookbackHours: resetLookbackHours,
 				Evidence: evidence, UsedPercent: new(100.0), Risk: "red"}
 		}
-		return nil
+		// The cycle start is a known zero balance, not a reading. The same
+		// minimum as the pace comparison keeps one early tick from dominating.
+		start := *w.ResetsAt - *w.DurationMS
+		if end.At-start < max(1, min(hourMS, *w.DurationMS/20)) || !(end.Used >= 0) {
+			return nil
+		}
+		first, basis = Point{At: start}, ResetBasisCycleAverage
 	}
 	covered := end.At - first.At
 	spent := end.Used - first.Used
@@ -168,33 +176,75 @@ func resetEstimate(w ops.UsageWindow, end Point, points []Point, evidence string
 	if demand >= 100 {
 		risk = "red"
 	}
-	return &ops.UsageResetForecast{Status: status, Evidence: evidence, LookbackHours: resetLookbackHours,
-		From: first.At, To: end.At, CoveredMS: covered, Partial: partial, UsedPoints: new(round(spent)),
+	return &ops.UsageResetForecast{Status: status, Evidence: evidence, LookbackHours: resetLookbackHours, Basis: basis,
+		From: first.At, To: end.At, CoveredMS: covered, Partial: basis != ResetBasisSixHours, UsedPoints: new(round(spent)),
 		UsedPercent: new(min(100, demand)), DemandPercent: &demand, Risk: risk}
 }
 
-func resetForecastStart(w ops.UsageWindow, end Point, points []Point) (Point, bool) {
+// The basis of a reset forecast, from most to least comparable.
+const (
+	ResetBasisSixHours      = "six_hours"        // a checkpoint within ten minutes of six hours back
+	ResetBasisNearest       = "nearest_interval" // the retained interval closest to six hours, shorter or longer
+	ResetBasisCycleAverage  = "cycle_average"    // the current balance over the time since the cycle started
+	resetLookbackMS         = int64(resetLookbackHours) * hourMS
+	resetBasisRankInterval  = 2
+	resetBasisRankSixHours  = 3
+	resetBasisRankAverage   = 1
+	resetBasisRankNoHistory = 0
+)
+
+// resetSpanCloser reports whether interval a is nearer to six hours than b as
+// a ratio, so three and twelve hours are equally distant. Whole milliseconds
+// keep an equal ratio exactly equal.
+func resetSpanCloser(a, b int64) bool {
+	return max(a, resetLookbackMS)*min(b, resetLookbackMS) < max(b, resetLookbackMS)*min(a, resetLookbackMS)
+}
+
+// resetForecastStart picks the genuine earlier reading for the rate. A
+// checkpoint within ten minutes of six hours back gives full coverage, the
+// closest one first. Otherwise the reading whose interval is nearest to six
+// hours as a ratio is used: retained checkpoints reach back 24 hours, so a
+// gap in reporting can still use a longer interval. On an equal ratio the
+// longer interval wins since it averages over more usage.
+func resetForecastStart(w ops.UsageWindow, end Point, points []Point) (Point, string) {
 	start := *w.ResetsAt - *w.DurationMS
 	minimum := max(1, min(hourMS, *w.DurationMS/20))
-	target := end.At - resetLookbackHours*hourMS
-	var full, partial Point
+	target := end.At - resetLookbackMS
+	var full, other Point
 	distance := spacing + 1
 	for _, p := range points {
 		if p.At < start || p.At > end.At-minimum || !(p.Used >= 0 && p.Used <= end.Used) {
 			continue
 		}
-		d := max(p.At, target) - min(p.At, target)
-		if target >= start && d < distance {
+		if d := max(p.At, target) - min(p.At, target); d < distance {
 			full, distance = p, d
 		}
-		if p.At >= target && (partial.At == 0 || p.At < partial.At) {
-			partial = p
+		if span := end.At - p.At; other.At == 0 || resetSpanCloser(span, end.At-other.At) ||
+			!resetSpanCloser(end.At-other.At, span) && p.At < other.At {
+			other = p
 		}
 	}
-	if full.At != 0 {
-		return full, false
+	switch {
+	case full.At != 0:
+		return full, ResetBasisSixHours
+	case other.At != 0:
+		return other, ResetBasisNearest
+	default:
+		return other, ""
 	}
-	return partial, true
+}
+
+func resetBasisRank(f *ops.UsageResetForecast) int {
+	switch {
+	case f.CoveredMS == 0:
+		return resetBasisRankNoHistory
+	case f.Basis == ResetBasisCycleAverage:
+		return resetBasisRankAverage
+	case f.Partial:
+		return resetBasisRankInterval
+	default:
+		return resetBasisRankSixHours
+	}
 }
 
 // Summary operates on the full authorized, deduplicated account projection

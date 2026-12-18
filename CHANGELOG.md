@@ -1,5 +1,17 @@
 # Changelog
 
+## v0.35.29
+
+- [At reset](docs/guides/usage.md#estimate-at-reset) no longer stays blank when an allowance has a current balance and no reading six hours back. The Hub then uses the reading nearest to six hours, shorter or longer, and otherwise the average since the allowance started. Details and the API field `basis` name what was used. 
+- The Pace column shows **too slow** in solid green, apart from the light green of **on target**.
+- Subscriptions, Accounts and Sessions in Usage always show a checkbox on each row. Ticking rows shows the [token bucket](docs/guides/usage.md) move bar at once, with no Move to bucket button first. A row click still opens Details and keeps the ticks.
+- **Keep harness updated** no longer reports **Custom launch settings** for a standalone Codex whose profile holds ordinary state that Codex writes itself: context-window and service-tier settings, per-tool approval choices of an MCP server, model announcement counters and the trust record of `hooks.json`. Hooks or providers defined in the configuration are still refused.
+- [Keep context small](docs/guides/usage.md) is a new setting of a managed subscription monitor, on by default. A Linux Worker sends `/clear` to the managed Claude Code session at most every 12 hours, only when it is idle with an empty editor. Unshared or watched-only sessions are never typed into.
+- An [RDP desktop](docs/guides/rdp.md) can be saved as a desktop Worker, also while it is unreachable. It is listed beside the Workers, keeps its connection after the browser sign-in ends, and can be granted to a Worker with View or Control; clipboard access is a separate choice. The Hub stores no password: sign in again after a Hub restart.
+- The Linux tray sign-in window has an **Open in browser** button, and the tray says when `zenity` is missing.
+- The Windows Worker preview is rebuilt from the current source. An explicitly attributed subscription reading keeps its account on Windows, where the Worker cannot read process evidence.
+- This release updates the Hub image, the Linux Worker archives and packages, the Windows Worker preview and the Linux and Windows trays.
+
 ## v0.35.28
 
 - [At reset](docs/guides/usage.md#estimate-at-reset) projects where each allowance will finish at the last six hours' rate. Subscriptions, Accounts, the Hub API and configured OpenTelemetry metrics share the same calculation. Shorter histories and conditional estimates are marked.

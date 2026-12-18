@@ -13,6 +13,10 @@ const (
 	// WorkerKindInfrastructure is a Worker enrolled with an admin
 	// infrastructure key; only an admin can reassign it.
 	WorkerKindInfrastructure = "infrastructure"
+	// WorkerKindDesktop is a saved RDP desktop hosted by the Hub (a desktop
+	// Worker). Its owner is fixed; it is never reassignable and answers no
+	// Worker operation (use rdp_list and the rdp_* operations).
+	WorkerKindDesktop = "desktop"
 )
 
 // WarnNoAnswer is the warning code of a write whose result is unknown: the
@@ -169,6 +173,18 @@ type WorkerInfo struct {
 	// joined another way. The Hub's page that shows a code lists the devices
 	// that used it by this.
 	InvitationID string `json:"invitation_id,omitempty"`
+	// Desktop is set for a saved RDP desktop: a Hub-hosted desktop Worker,
+	// listed to its owner's own browser session only. Such a Worker never connects (Online stays
+	// false), hosts no sessions and answers no Worker operation; use
+	// rdp_list and the rdp_* operations. Additive field.
+	Desktop *WorkerDesktop `json:"desktop,omitempty"`
+}
+
+// WorkerDesktop is the readiness of a desktop Worker: online, offline,
+// sign_in_needed, review_certificate or unreachable (see RDPSavedDesktop).
+type WorkerDesktop struct {
+	State   string `json:"state"`
+	Address string `json:"address"`
 }
 
 // WorkersListResult is the result of workers_list, ordered by Worker name,

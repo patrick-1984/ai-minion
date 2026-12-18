@@ -62,3 +62,16 @@ func (s *Store) AdvanceUsageMaintenance(ctx context.Context, grant, session stri
 	n, err := res.RowsAffected()
 	return n == 1, err
 }
+
+// HoldWrites begins an immediate write transaction (the store opens every
+// transaction with _txlock=immediate) and keeps the database write lock until
+// release. Every other writer of this database, in this process and in other
+// processes such as the share command and the harness hooks, waits until
+// then. It writes nothing.
+func (s *Store) HoldWrites(ctx context.Context) (release func(), err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return func() { _ = tx.Rollback() }, nil
+}

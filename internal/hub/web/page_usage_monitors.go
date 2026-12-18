@@ -29,6 +29,7 @@ type usageMonitorView struct {
 	OfferPrivate     bool
 	FirstAccount     bool
 	UpdateHint       string
+	ClearHint        string
 	ProcessHint      string
 	hasStart, recent bool
 	customEndpoint   bool
@@ -156,6 +157,7 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 		}
 		view.UpdateHint = monitorUpdateHint(view, current, worker)
 		view.CanMaintain = view.UpdateHint == ""
+		view.ClearHint = contextClearHint(view, worker)
 		monitors.noteSelection(&view, current, worker)
 		monitors.sessions[key] = view
 		monitors.SavedMonitors = append(monitors.SavedMonitors, view)
@@ -558,9 +560,11 @@ func (p usagePage) MonitorForm(monitor usageMonitorView) usageMonitorForm {
 	return usageMonitorForm{Page: p, Monitor: monitor}
 }
 
-func setUsageMonitor(r *http.Request, c OpCaller) string {
+// setUsageMonitor returns a refusal message, or "" and whether a clear that
+// was already sent could not be recalled by this change.
+func setUsageMonitor(r *http.Request, c OpCaller) (string, bool) {
 	if !usagePrivate(r) {
-		return "Session monitoring is available in your own signed-in account."
+		return "Session monitoring is available in your own signed-in account.", false
 	}
 	args := ops.UsageMonitorSetArgs{
 		WorkerID:  r.PostForm.Get("monitor_worker"),
@@ -569,12 +573,12 @@ func setUsageMonitor(r *http.Request, c OpCaller) string {
 	switch choice := r.PostForm.Get("monitor_private_prompt"); choice {
 	case "yes":
 		if action := r.PostForm.Get("monitor_action"); action != "enable" && action != "resume" {
-			return "Select a current Claude Code subscription to allow private refresh."
+			return "Select a current Claude Code subscription to allow private refresh.", false
 		}
 		args.PrivatePrompt = true
 	case "":
 	default:
-		return "Reload the monitor to review the selected refresh permission."
+		return "Reload the monitor to review the selected refresh permission.", false
 	}
 	switch r.PostForm.Get("monitor_action") {
 	case "enable":
@@ -587,14 +591,23 @@ func setUsageMonitor(r *http.Request, c OpCaller) string {
 		args.AccountID = r.PostForm.Get("monitor_account")
 		args.Binding = r.PostForm.Get("monitor_binding")
 		if !ops.ValidUUIDv7(args.Revision) || args.AccountID == "" || args.Binding == "" {
-			return "Reload Subscription monitors to review the current session and account before resuming."
+			return "Reload Subscription monitors to review the current session and account before resuming.", false
 		}
 	case "disable":
+		args.Revision = r.PostForm.Get("monitor_revision")
+	case "context":
+		choice := r.PostForm.Get("monitor_keep_small")
+		if choice != "" && choice != "yes" {
+			return "Choose whether to keep the conversation context small.", false
+		}
+		enabled := choice == "yes"
+		args.Enabled = true
+		args.KeepSmall = &enabled
 		args.Revision = r.PostForm.Get("monitor_revision")
 	case "maintenance":
 		choice := r.PostForm.Get("monitor_auto_update")
 		if choice != "" && choice != "yes" {
-			return "Choose whether to update and restart this harness automatically."
+			return "Choose whether to update and restart this harness automatically.", false
 		}
 		enabled := choice == "yes"
 		args.Enabled = true
@@ -603,14 +616,14 @@ func setUsageMonitor(r *http.Request, c OpCaller) string {
 		args.AccountID = r.PostForm.Get("monitor_account")
 		args.Binding = r.PostForm.Get("monitor_binding")
 	default:
-		return "Choose whether to mark or stop monitoring the session."
+		return "Choose whether to mark or stop monitoring the session.", false
 	}
 	var result ops.UsageMonitorSetResult
 	if err := c.CallOp(r, ops.OpUsageMonitorSet, args, &result); err != nil {
-		return failureText(err)
+		return failureText(err), false
 	}
 	if result.Enabled != args.Enabled {
-		return "The Hub could not confirm the requested monitoring change."
+		return "The Hub could not confirm the requested monitoring change.", false
 	}
-	return ""
+	return "", result.ClearUnresolved
 }

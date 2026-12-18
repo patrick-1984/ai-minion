@@ -253,7 +253,8 @@ func SignInAddress(text string) string {
 }
 
 // OpenAddress opens an absolute http or https address in the browser of the
-// system (Windows: its URL handler).
+// system (Windows: its URL handler; Linux: xdg-open; macOS: open). Anything
+// else is refused before a program is started.
 func OpenAddress(address string) error {
 	if !webAddress(address) {
 		return errors.New("not a web address")

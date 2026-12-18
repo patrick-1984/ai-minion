@@ -302,6 +302,21 @@
                 "last_update_check": {
                   "type": "integer"
                 },
+                "keep_small": {
+                  "type": "boolean"
+                },
+                "clear_status": {
+                  "type": "string"
+                },
+                "last_clear": {
+                  "type": "integer"
+                },
+                "last_clear_check": {
+                  "type": "integer"
+                },
+                "next_clear": {
+                  "type": "integer"
+                },
                 "worker_id": {
                   "type": "string"
                 },
@@ -1493,6 +1508,9 @@
                           "lookback_hours": {
                             "type": "integer"
                           },
+                          "basis": {
+                            "type": "string"
+                          },
                           "from": {
                             "type": "integer"
                           },
@@ -2300,6 +2318,12 @@
               "boolean"
             ]
           },
+          "keep_small": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          },
           "worker_id": {
             "type": "string"
           },
@@ -2330,6 +2354,9 @@
         "type": "object",
         "properties": {
           "enabled": {
+            "type": "boolean"
+          },
+          "clear_unresolved": {
             "type": "boolean"
           }
         },

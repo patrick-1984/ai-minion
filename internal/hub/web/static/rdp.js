@@ -23,6 +23,7 @@
     unavailable: 'The Hub could not reach the RDP server. Check the address and whether RDP is running.',
     unsupported: 'This Hub or RDP server does not support the requested operation.',
     unsupported_op: 'This Hub does not support RDP Desktops. Update the Hub to a version with RDP support.',
+    source_changed: 'This Worker changed since you chose it (reassigned, re-enrolled or disabled). Choose it again.',
     writer_busy: 'The desktop is busy. Check the latest view before sending again.',
   };
   const trustMessages = {
@@ -171,6 +172,27 @@
   let shareVersion = 0;
   let clipboardBusy = false;
   let clipboardVersion = 0;
+  // Saved desktops (desktop Workers) of this administrator.
+  let saved = [];
+  let pendingSaved = null;
+  let signInTarget = null;
+  let accessTarget = '';
+  let accessVersion = 0;
+  let accessBusy = false;
+  let accessShown = '';
+  // The enrollment generation of every Worker that can receive access
+  // (rdp_list sources), and the one the selected Worker had when chosen.
+  let sources = new Map();
+  let accessEpoch = null;
+  let accessPair = '';
+  let focused = false;
+  // One idempotency key per save until it is confirmed: a retry after a lost
+  // answer returns the same desktop Worker.
+  const saveKeys = new Map();
+  const focusDesktop = (() => {
+    try { return typeof URLSearchParams === 'function' ? new URLSearchParams(window.location?.search || '').get('desktop') || '' : ''; }
+    catch (_) { return ''; }
+  })();
   const clipboardDraft = new ClipboardDraft(el('clip-text'));
   const viewer = new window.MinionRDPScreen(el, call, report, writeMessage, observationEnded);
   const desktop = () => desktops.find((item) => item.desktop_id === selected);
@@ -227,14 +249,15 @@
     el('connect-close').disabled = managementBusy;
     el('connect-fields').disabled = managementBusy || !canConnect;
     el('connect-submit').disabled = !canConnect;
+    el('save-worker').disabled = managementBusy || !canConnect;
   }
 
   function desktopLabels() {
     const tally = new Map();
     for (const item of desktops) tally.set(item.address, (tally.get(item.address) || 0) + 1);
     return desktops.map((item) => {
-      const distinct = tally.get(item.address) > 1 ? ` · ${item.desktop_id.slice(-6)}` : '';
-      return {id: item.desktop_id, label: item.address + distinct};
+      const distinct = tally.get(item.address) > 1 && !item.worker_name ? ` · ${item.desktop_id.slice(-6)}` : '';
+      return {id: item.desktop_id, label: (item.worker_name ? `${item.worker_name} · ` : '') + item.address + distinct};
     });
   }
 
@@ -256,7 +279,9 @@
     el('toolbar').hidden = !current;
     el('view-footer').hidden = !current;
     el('disconnect').hidden = !current?.owner;
-    el('share-open').hidden = !current?.owner;
+    el('share-open').hidden = !current?.owner || Boolean(current?.worker_id);
+    el('access-open').hidden = !current?.owner || !current?.worker_id;
+    el('save-live').hidden = !current?.owner || Boolean(current?.worker_id);
     el('clipboard-open').hidden = !(current?.owner || current?.can_clipboard);
     page.toggleAttribute('data-active', Boolean(current));
     viewer.update(current);
@@ -290,7 +315,11 @@
       const previous = selected;
       desktops = Array.isArray(list.desktops) ? list.desktops : [];
       trusted = Array.isArray(list.trusted) ? list.trusted : [];
+      saved = Array.isArray(list.saved) ? list.saved : [];
+      sources = new Map((Array.isArray(list.sources) ? list.sources : []).map((x) => [x.worker_id, x.epoch]));
       canConnect = Boolean(list.can_connect);
+      renderSaved();
+      if (el('access-dialog').open) renderAccess();
       el('certificates').disabled = !canConnect && trusted.length === 0;
       el('retry').hidden = true;
       if (previous && !desktop()) report('The desktop disconnected or your access ended.');
@@ -324,7 +353,24 @@
     listTimer = setTimeout(async () => { await refreshList(); pollList(); }, desktop()?.authenticated ? 8000 : 4000);
   }
 
+  // A pending saved-desktop password belongs to exactly one sign-in attempt
+  // (its certificate review). It is dropped on cancel, sign-out and pagehide.
+  function dropPendingSaved() {
+    if (pendingSaved) pendingSaved.password = '';
+    pendingSaved = null;
+  }
+
   function stopSignedOut(error) {
+    dropPendingSaved();
+    // Nothing of the saved desktops stays on a signed-out page.
+    el('signin-password').value = '';
+    signInTarget = null;
+    for (const dialog of ['signin-dialog', 'access-dialog']) {
+      if (el(dialog).open) el(dialog).close();
+    }
+    saved = [];
+    sources = new Map();
+    renderSaved();
     signInEnded = true;
     clearTimeout(listTimer);
     ++listVersion;
@@ -448,6 +494,7 @@
   el('connect-form').addEventListener('submit', async (event) => {
     event.preventDefault();
     if (managementBusy || !canConnect) return;
+    dropPendingSaved();
     const version = ++connectVersion;
     busy(true, 'Checking certificate…');
     report('Checking the server certificate…', 'neutral', el('connect-result'));
@@ -474,15 +521,361 @@
     if (!reviewedPeer) return;
     const peer = reviewedPeer;
     reviewedPeer = null;
+    // Only the saved sign-in that asked for this very review may use its
+    // pending password.
+    const pending = pendingSaved && pendingSaved.challenge === peer.challenge ? pendingSaved : null;
+    if (pending) pendingSaved = null;
+    else dropPendingSaved();
     el('trust-dialog').close();
-    connectToPeer(peer, true, connectVersion);
+    if (pending) connectSaved(peer, true, connectVersion, pending);
+    else connectToPeer(peer, true, connectVersion);
   });
   el('trust-dialog').addEventListener('close', () => {
+    dropPendingSaved();
     if (!reviewedPeer) return;
     reviewedPeer = null;
     clearCredentials();
     busy(false);
     el('connect-submit').focus();
+  });
+
+  // ---- Saved desktops: desktop Workers ----
+
+  const savedStates = {
+    online: ['Online', 'positive'], offline: ['Disconnected', 'neutral'], sign_in_needed: ['Sign-in needed', 'neutral'],
+    review_certificate: ['Review certificate', 'warning'], unreachable: ['Unreachable', 'warning'],
+  };
+
+  function saveKey(signature) {
+    if (!saveKeys.has(signature)) saveKeys.set(signature, requestID());
+    return saveKeys.get(signature);
+  }
+
+  function rememberSaved(item) {
+    if (!item?.worker_id) return;
+    saved = saved.filter((other) => other.worker_id !== item.worker_id).concat(item);
+    renderSaved();
+  }
+
+  // Signs a saved desktop in with its saved address, user name and size:
+  // the review is credential-free; the password goes only with the connect.
+  async function signInSaved(item, password, version) {
+    busy(true, 'Checking certificate…');
+    report(`Checking the certificate of ${item.worker_name}…`, 'neutral', el('saved-result'));
+    const inspect = await call('rdp_manage', {action: 'inspect', desktop_worker_id: item.worker_id}, {timeout: 18000});
+    if (version !== connectVersion) return;
+    if (!inspect.peer?.challenge) throw failure('protocol');
+    const pending = {item, password, challenge: inspect.peer.challenge};
+    password = '';
+    if (inspect.state === 'ready') {
+      await connectSaved(inspect.peer, false, version, pending);
+      return;
+    }
+    pendingSaved = pending;
+    if (inspect.state !== 'trust_required' && inspect.state !== 'certificate_changed') throw failure('protocol');
+    report('', 'neutral', el('saved-result'));
+    showTrust(inspect.state, inspect.peer);
+  }
+
+  async function connectSaved(peer, confirm, version, pending) {
+    if (!pending || pending.challenge !== peer.challenge || !pending.password) return;
+    busy(true, 'Signing in…');
+    report(`Signing in to ${pending.item.worker_name}…`, 'neutral', el('saved-result'));
+    const args = {action: 'connect', desktop_worker_id: pending.item.worker_id, address: peer.address, challenge: peer.challenge,
+      fingerprint: peer.fingerprint, confirm, password: pending.password};
+    pending.password = '';
+    try {
+      const request = call('rdp_manage', args, {timeout: 30000});
+      args.password = '';
+      const result = await request;
+      if (version !== connectVersion) return;
+      if (result.state !== 'connected' || !result.desktop?.desktop_id) throw failure('protocol');
+      ++listVersion;
+      desktops = desktops.filter((item) => item.desktop_id !== result.desktop.desktop_id).concat(result.desktop);
+      setupOpen = false;
+      report(`${pending.item.worker_name} is signed in.`, 'positive', el('saved-result'));
+      select(result.desktop.desktop_id);
+    } catch (error) {
+      if (version !== connectVersion) return;
+      report(error.code === 'network' ? 'The sign-in outcome is unknown. Check the desktop workers list.' : error.message, 'danger', el('saved-result'));
+    } finally {
+      if (version === connectVersion) {
+        busy(false);
+        refreshList();
+      }
+    }
+  }
+
+  el('save-worker').addEventListener('click', async () => {
+    if (managementBusy || !canConnect) return;
+    const address = el('address').value.trim();
+    const username = el('username').value.trim();
+    if (!address || !username) {
+      report('Enter the server address and username to save this desktop as a Worker.', 'danger', el('connect-result'));
+      return;
+    }
+    const [width, height] = el('resolution').value.split('x').map(Number);
+    const definition = {action: 'save', address, username, domain: el('domain').value.trim(), width, height};
+    const signature = JSON.stringify(definition);
+    let password = el('password').value;
+    const version = ++connectVersion;
+    busy(true, 'Saving…');
+    report('Saving the desktop as a Worker…', 'neutral', el('connect-result'));
+    try {
+      const result = await call('rdp_manage', {...definition, save_key: saveKey(signature)});
+      saveKeys.delete(signature);
+      if (version !== connectVersion) return;
+      if (!result.saved?.worker_id) throw failure('protocol');
+      clearCredentials();
+      el('address').value = '';
+      rememberSaved(result.saved);
+      setupOpen = false;
+      report(`Saved as Worker ${result.saved.worker_name}.${password ? '' : ' Sign in when the desktop is available.'}`, 'positive', el('connect-result'));
+      if (password) {
+        const value = password;
+        password = '';
+        await signInSaved(result.saved, value, version);
+      }
+    } catch (error) {
+      if (version !== connectVersion) return;
+      report(error.code === 'network' ? 'The Hub did not confirm the save. Save again: the same desktop Worker is kept.' : error.message, 'danger', el('connect-result'));
+    } finally {
+      password = '';
+      if (version === connectVersion && !pendingSaved) {
+        busy(false);
+        refreshList();
+      }
+    }
+  });
+
+  el('save-live').addEventListener('click', async () => {
+    const current = desktop();
+    if (!current?.owner || current.worker_id) return;
+    viewer.disarm();
+    el('save-live').disabled = true;
+    const signature = 'live:' + current.desktop_id;
+    try {
+      const result = await call('rdp_manage', {action: 'save', desktop_id: current.desktop_id, save_key: saveKey(signature)});
+      saveKeys.delete(signature);
+      rememberSaved(result.saved);
+      if (result.desktop?.desktop_id) {
+        ++listVersion;
+        desktops = desktops.filter((item) => item.desktop_id !== current.desktop_id).concat(result.desktop);
+        select(result.desktop.desktop_id);
+      }
+      report(`Saved as Worker ${result.saved?.worker_name || ''}. Give a Worker access with Access.`, 'positive');
+    } catch (error) {
+      report(error.code === 'network' ? 'The Hub did not confirm the save. Save again: the same desktop Worker is kept.' : error.message, 'danger');
+    } finally {
+      el('save-live').disabled = false;
+      refreshList();
+    }
+  });
+
+  function openSignIn(item) {
+    signInTarget = item;
+    el('signin-password').value = '';
+    setText(el('signin-title'), `Sign in to ${item.worker_name}`);
+    setText(el('signin-target'), `${item.domain ? item.domain + '\\' : ''}${item.username} on ${item.address}`);
+    report('', 'neutral', el('signin-result'));
+    openDialog('signin-dialog');
+    el('signin-password').focus();
+  }
+
+  el('signin-form').addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const item = signInTarget;
+    const password = el('signin-password').value;
+    el('signin-password').value = '';
+    if (!item || !password || managementBusy) return;
+    signInTarget = null;
+    el('signin-dialog').close();
+    const version = ++connectVersion;
+    try {
+      await signInSaved(item, password, version);
+    } catch (error) {
+      if (version !== connectVersion) return;
+      dropPendingSaved();
+      report(error.message, 'danger', el('saved-result'));
+      busy(false);
+      refreshList();
+    }
+  });
+  el('signin-dialog').addEventListener('close', () => {
+    el('signin-password').value = '';
+    signInTarget = null;
+  });
+
+  async function deleteSaved(item, control) {
+    control.disabled = true;
+    try {
+      await call('rdp_manage', {action: 'delete', desktop_worker_id: item.worker_id});
+      ++listVersion;
+      saved = saved.filter((other) => other.worker_id !== item.worker_id);
+      desktops = desktops.filter((other) => other.worker_id !== item.worker_id);
+      select(desktop() ? selected : desktops[0]?.desktop_id || '');
+      renderSaved();
+      report(`Desktop worker ${item.worker_name} deleted. Its access ended.`, 'positive', el('saved-result'));
+    } catch (error) {
+      report(error.message, 'danger', el('saved-result'));
+    } finally {
+      control.disabled = false;
+      refreshList();
+    }
+  }
+
+  function renderSaved() {
+    el('saved').hidden = !canConnect || saved.length === 0;
+    const rows = saved.map((item) => {
+      const row = make('li');
+      row.dataset.desktopWorker = item.worker_id;
+      const facts = make('div');
+      facts.className = 'rdp-saved-facts';
+      const [label, tone] = savedStates[item.state] || savedStates.sign_in_needed;
+      const state = make('span', label);
+      state.className = 'rdp-status';
+      state.dataset.tone = tone;
+      facts.append(make('strong', item.worker_name), make('span', `${item.domain ? item.domain + '\\' : ''}${item.username} on ${item.address}`), state);
+      const actions = make('div');
+      actions.className = 'rdp-buttons';
+      if (item.state === 'online' && item.desktop_id) actions.append(button('View', () => { report(''); select(item.desktop_id); }));
+      else actions.append(button('Sign in', () => openSignIn(item)));
+      actions.append(button('Access', () => openAccess(item.worker_id)));
+      const remove = button('Delete', () => deleteSaved(item, remove));
+      actions.append(remove);
+      row.append(facts, actions);
+      if (item.worker_id === focusDesktop) {
+        row.dataset.focus = 'true';
+        if (!focused) {
+          focused = true;
+          row.scrollIntoView?.({block: 'nearest'});
+        }
+      }
+      return row;
+    });
+    el('saved-list').replaceChildren(...rows);
+  }
+
+  function accessItem() {
+    return saved.find((item) => item.worker_id === accessTarget);
+  }
+
+  function grantText(grant) {
+    const clipboard = [grant.clipboard_read && 'read', grant.clipboard_write && 'write'].filter(Boolean).join(' and ');
+    return `${grant.access === 'control' ? 'View and control' : 'View'}${clipboard ? ` · Clipboard ${clipboard}` : ''}${grant.current ? '' : ' · Ended: the Worker changed'}`;
+  }
+
+  function renderAccess() {
+    const item = accessItem();
+    setText(el('access-target'), item ? `${item.worker_name} · ${item.address}` : 'This desktop worker is no longer available.');
+    const rows = (item?.grants || []).map((grant) => {
+      const row = make('li');
+      const worker = workers.find((other) => other.id === grant.worker_id);
+      const revoke = button('Revoke access', () => changeGrant(grant.worker_id, 'remove'));
+      revoke.disabled = accessBusy;
+      row.append(make('strong', worker ? workerLabel(worker) : grant.worker_id), make('span', grantText(grant)), revoke);
+      return row;
+    });
+    el('grants').replaceChildren(...(rows.length ? rows : [make('li', 'No Workers have access.')]));
+    let previous = accessShown === accessTarget ? el('access-worker').value : '';
+    accessShown = accessTarget;
+    // A Worker whose enrollment changed since it was chosen is chosen again.
+    if (previous && accessEpoch !== null && sources.get(previous) !== accessEpoch) {
+      previous = '';
+      report(failureText.source_changed, 'danger', el('access-result'));
+    }
+    const options = workers.map((worker) => {
+      const entry = option(worker.id, workerLabel(worker));
+      entry.disabled = !sources.has(worker.id) || worker.online && !worker.features?.includes('rdp.forward.v1');
+      return entry;
+    });
+    const available = options.some((entry) => !entry.disabled);
+    const placeholder = option('', available ? 'Choose a Worker' : workers.length ? 'No Worker supports RDP forwarding' : 'No approved Workers available');
+    placeholder.disabled = true;
+    el('access-worker').replaceChildren(placeholder, ...options);
+    el('access-worker').value = options.some((entry) => entry.value === previous && !entry.disabled) ? previous : '';
+    el('access-fields').disabled = accessBusy || !available || !item;
+    // The level follows the selected pair's grant: a new selection, a grant
+    // that ended or was revoked (also from another browser) starts again at
+    // View with clipboard off.
+    const pair = JSON.stringify([accessTarget, el('access-worker').value, grantValue(item, el('access-worker').value)]);
+    if (pair !== accessPair) resetAccessLevel();
+  }
+
+  // The access level shown for the selected pair: its current grant, or View
+  // with clipboard off for a new one.
+  function grantValue(item, workerID) {
+    const grant = (item?.grants || []).find((g) => g.worker_id === workerID);
+    if (!grant) return 'view';
+    return grant.access + (grant.clipboard_read ? '-read' : '') + (grant.clipboard_write ? '-write' : '');
+  }
+
+  function resetAccessLevel() {
+    const worker = el('access-worker').value;
+    el('access-level').value = grantValue(accessItem(), worker);
+    accessEpoch = worker && sources.has(worker) ? sources.get(worker) : null;
+    accessPair = JSON.stringify([accessTarget, worker, grantValue(accessItem(), worker)]);
+  }
+
+  async function openAccess(id) {
+    accessTarget = id;
+    el('access-worker').value = '';
+    el('access-level').value = 'view';
+    accessEpoch = null;
+    accessPair = '';
+    const version = ++accessVersion;
+    renderAccess();
+    el('access-fields').disabled = true;
+    report('Loading approved Workers…', 'neutral', el('access-result'));
+    openDialog('access-dialog');
+    try {
+      const list = await call('workers_list', {all: true});
+      if (version !== accessVersion || !el('access-dialog').open) return;
+      workers = (list.workers || []).filter((worker) => !worker.pending && !worker.desktop);
+      renderAccess();
+      report('', 'neutral', el('access-result'));
+    } catch (error) {
+      if (version === accessVersion) report(error.message, 'danger', el('access-result'));
+    }
+  }
+
+  async function changeGrant(workerID, value) {
+    if (accessBusy || !accessTarget) return;
+    const [access, ...clipboard] = value.split('-');
+    const version = accessVersion;
+    accessBusy = true;
+    el('access-fields').disabled = true;
+    report('Applying desktop access…', 'neutral', el('access-result'));
+    try {
+      const args = {action: 'grant', desktop_worker_id: accessTarget, worker_id: workerID, access,
+        clipboard_read: clipboard.includes('read'), clipboard_write: clipboard.includes('write')};
+      if (access !== 'remove') args.worker_epoch = accessEpoch;
+      const response = await call('rdp_manage', args);
+      rememberSaved(response.saved);
+      if (version === accessVersion) report(access === 'remove' ? 'Worker access revoked.' : 'Worker access saved.', 'positive', el('access-result'));
+    } catch (error) {
+      if (error.code === 'source_changed') {
+        el('access-worker').value = '';
+        resetAccessLevel();
+      }
+      if (version === accessVersion) report(error.code === 'network' ? 'The Hub did not confirm the change. Check the access list.' : error.message, 'danger', el('access-result'));
+    } finally {
+      accessBusy = false;
+      if (el('access-dialog').open) renderAccess();
+      refreshList();
+    }
+  }
+
+  el('access-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    const worker = el('access-worker').value;
+    if (worker) changeGrant(worker, el('access-level').value);
+  });
+  el('access-dialog').addEventListener('close', () => { accessVersion += 1; });
+  el('access-worker').addEventListener('change', resetAccessLevel);
+  el('access-open').addEventListener('click', () => {
+    const current = desktop();
+    if (current?.owner && current.worker_id) openAccess(current.worker_id);
   });
 
   el('new').addEventListener('click', () => {
@@ -636,7 +1029,7 @@
     try {
       const list = await call('workers_list', {all: true});
       if (version !== shareVersion || !el('share-dialog').open) return;
-      workers = (list.workers || []).filter((worker) => !worker.pending);
+      workers = (list.workers || []).filter((worker) => !worker.pending && !worker.desktop);
       renderShares();
       report('', 'neutral', el('share-result'));
     } catch (error) {
@@ -783,6 +1176,7 @@
     }
   });
   window.addEventListener('pagehide', () => {
+    dropPendingSaved();
     ++connectVersion;
     ++listVersion;
     ++clipboardVersion;

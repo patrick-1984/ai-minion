@@ -191,6 +191,12 @@ func (d *Dispatcher) serve(w http.ResponseWriter, r *http.Request, rt route) {
 		d.refused(w, op.Name, "arguments", id.Principal.Kind, err)
 		return
 	}
+	// A saved RDP desktop is listed as a Worker but serves no Worker
+	// operation, grant endpoint, key binding or reassignment.
+	if err := d.Handlers.desktopRefusal(r.Context(), op, args, requestWorker, id.Principal); err != nil {
+		d.refused(w, op.Name, "desktop_worker", id.Principal.Kind, err)
+		return
+	}
 	// A repeated request of a de-duplicated write gets the answer it was
 	// given then, and nothing runs again. The caller is authenticated as the
 	// one that was authorised for exactly this request, but that authority
@@ -320,9 +326,27 @@ func (d *Dispatcher) serve(w http.ResponseWriter, r *http.Request, rt route) {
 			d.remember(r.Context(), op, dedup, http.StatusOK, b)
 		}
 	}
+	// Content admitted under a grant that can be withdrawn (a desktop
+	// observation or clipboard text) is released here, at the reply
+	// boundary: the hold rechecks the exact grant and keeps withdrawal
+	// waiting until the reply was written, or the reply is refused.
+	if h, ok := result.(heldReply); ok {
+		release, err := h.HoldReply()
+		if err != nil {
+			WriteError(w, ErrorOf(err))
+			return
+		}
+		defer release()
+	}
 	if err := WriteJSON(w, http.StatusOK, result); err != nil {
 		d.logger().Error("operation result cannot be encoded", "op", op.Name, "error", err)
 	}
+}
+
+// heldReply is a result whose content may be released only after a final
+// check at the reply boundary (see the desktop broker's rdpHeld).
+type heldReply interface {
+	HoldReply() (release func(), err error)
 }
 
 // sessionOnlyActAs names the SessionOnly operations that an administrator
@@ -655,6 +679,11 @@ func (d *Dispatcher) decode(w http.ResponseWriter, r *http.Request, op ops.Op, r
 			raw, _ := json.Marshal(v)
 			obj["worker_id"] = raw
 		}
+	}
+	// A textual target naming one of the caller's saved desktops never
+	// resolves to an enrolled Worker of the same name.
+	if err := d.Handlers.desktopTargetRefusal(r.Context(), op, obj, p); err != nil {
+		return nil, "", err
 	}
 	if err := resolveTargets(r.Context(), d.Handlers.targetResolver(), p, op, obj); err != nil {
 		return nil, "", err

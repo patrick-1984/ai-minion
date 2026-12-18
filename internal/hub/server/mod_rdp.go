@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/desktop"
@@ -50,6 +52,9 @@ func initRDP(_ context.Context, env *Env) error {
 	if err := s.register(handlers, calls, az); err != nil {
 		return err
 	}
+	// Saved desktops are desktop Workers: listed to their owner in
+	// workers_list and refused by every generic Worker operation.
+	handlers.SetDesktops(s, s.desktopWorkers)
 	env.OnStart(func(context.Context) error { s.start(); return nil })
 	env.OnStop(func(context.Context) error { s.stop(); return nil })
 	return nil
@@ -180,23 +185,33 @@ func (s *rdpBroker) perform(ctx context.Context, a rdpActor, name string, args a
 		target := x.DesktopID
 		if result.Desktop != nil {
 			target = result.Desktop.DesktopID
+		} else if x.DesktopWorkerID != "" {
+			target = x.DesktopWorkerID
 		}
 		outcome := "success"
 		if err != nil {
 			outcome = "failed"
 		}
-		s.record(ctx, a, "rdp."+x.Action, target, outcome)
+		// A successful save, pause, delete or grant committed its audit
+		// row with its change.
+		if err != nil || !rdpAuditedInStore(x.Action) {
+			s.record(ctx, a, "rdp."+x.Action, target, outcome)
+		}
 		return result, err
 	case *ops.RDPListArgs:
 		return s.list(ctx, a)
 	case *ops.RDPObserveArgs:
-		return s.observe(ctx, a, *x)
-	case *ops.RDPClipboardGetArgs:
-		text, err := s.clipboard(ctx, a, x.DesktopID)
+		frame, d, g, err := s.observeLease(ctx, a, *x)
 		if err != nil {
 			return nil, err
 		}
-		return ops.RDPClipboardResult{Text: text}, nil
+		return rdpHeld{value: frame, hold: s.holdReply(d, g)}, nil
+	case *ops.RDPClipboardGetArgs:
+		text, d, g, err := s.clipboardLease(ctx, a, x.DesktopID)
+		if err != nil {
+			return nil, err
+		}
+		return rdpHeld{value: ops.RDPClipboardResult{Text: text}, hold: s.holdReply(d, g)}, nil
 	case *ops.RDPInputArgs:
 		return s.write(ctx, a, name, x.DesktopID, x.RequestID, x)
 	case *ops.RDPClipboardSetArgs:
@@ -207,13 +222,102 @@ func (s *rdpBroker) perform(ctx context.Context, a rdpActor, name string, args a
 	return nil, rdpDenied()
 }
 
-func (s *rdpBroker) record(ctx context.Context, a rdpActor, action, target, result string) {
-	who := a.owner.user
-	if a.worker != "" {
-		who = "worker:" + a.worker
+func rdpAuditedInStore(action string) bool {
+	switch action {
+	case "save", "pause", "delete", "grant":
+		return true
 	}
-	if err := s.audit.Record(context.WithoutCancel(ctx), audit.Event{Actor: who, Action: action, Target: target, Outcome: result}); err != nil {
-		s.log.Warn("Could not record desktop audit event", "action", action)
+	return false
+}
+
+func (s *rdpBroker) record(ctx context.Context, a rdpActor, action, target, result string) {
+	s.recordEvent(ctx, a, audit.Event{Action: action, Target: target, Outcome: result})
+}
+
+// recordGrant records an effect on a live desktop with the saved desktop
+// Worker it belongs to and the exact grant that admitted it.
+func (s *rdpBroker) recordGrant(ctx context.Context, a rdpActor, action string, d *rdpLease, g rdpGrant, result string) {
+	s.recordEvent(ctx, a, audit.Event{Action: action, Target: d.id, Outcome: result, GrantID: g.id, Detail: strings.Join(rdpAuthDetail(a, d, g), " ")})
+}
+
+// rdpAuthDetail is the authorization an effect or read was admitted under:
+// the grant revision, the source enrollment generation, the saved desktop and
+// its owner authority (the lease is the audit target, the grant its ID).
+func rdpAuthDetail(a rdpActor, d *rdpLease, g rdpGrant) []string {
+	var parts []string
+	if g.revision != "" {
+		parts = append(parts, "grant_rev="+g.revision)
+	}
+	if a.worker != "" {
+		parts = append(parts, fmt.Sprintf("epoch=%d", a.enrollment.Epoch))
+	}
+	if d.saved != nil {
+		parts = append(parts, "desktop="+d.saved.id, fmt.Sprintf("authority=%d", d.saved.authority))
+	}
+	return parts
+}
+
+// rdpHeld is a desktop read whose content is released only at the reply
+// boundary: the transport calls HoldReply right before it writes the reply
+// and keeps the returned release until the write ended. HoldReply rechecks
+// the exact admitted grant and lease under the desktop's revocation barrier,
+// so a revocation either refuses the reply or completes after it was written.
+type rdpHeld struct {
+	value any
+	hold  func() (func(), error)
+}
+
+func (h rdpHeld) MarshalJSON() ([]byte, error) { return json.Marshal(h.value) }
+func (h rdpHeld) HoldReply() (func(), error)   { return h.hold() }
+
+func (s *rdpBroker) holdReply(d *rdpLease, g rdpGrant) func() (func(), error) {
+	return func() (func(), error) {
+		d.offers.RLock()
+		ctx, cancel := context.WithTimeout(s.ctx, 3*time.Second)
+		defer cancel()
+		if !s.still(ctx, d, g) {
+			d.offers.RUnlock()
+			return nil, rdpDenied()
+		}
+		return d.offers.RUnlock, nil
+	}
+}
+
+// recordWrite audits one desktop effect: the target is the live lease, the
+// grant ID the admitted grant; the detail names its revision, the source
+// enrollment generation, the saved desktop and its owner authority and, for a
+// copy, the source grant and revision (which name the source desktop). It
+// holds no content and stays within the audit field limit.
+func (s *rdpBroker) recordWrite(ctx context.Context, a rdpActor, op string, d *rdpLease, g rdpGrant, source *rdpLease, sg rdpGrant, result ops.WriteResult) {
+	parts := rdpAuthDetail(a, d, g)
+	if source != nil {
+		if sg.id != "" {
+			parts = append(parts, "from_grant="+sg.id)
+		}
+		if sg.revision != "" {
+			parts = append(parts, "from_rev="+sg.revision)
+		}
+	}
+	outcome := string(result.Outcome)
+	if outcome == "" {
+		outcome = "failed"
+	}
+	s.recordEvent(ctx, a, audit.Event{Action: op, Target: d.id, Outcome: outcome, GrantID: g.id, Detail: strings.Join(parts, " ")})
+	if source != nil {
+		// The source end of a copy: its own lease, grant, generation and
+		// owner authority, linked to the destination lease.
+		from := append(rdpAuthDetail(a, source, sg), "end=source", "to_lease="+d.id)
+		s.recordEvent(ctx, a, audit.Event{Action: op, Target: source.id, Outcome: outcome, GrantID: sg.id, Detail: strings.Join(from, " ")})
+	}
+}
+
+func (s *rdpBroker) recordEvent(ctx context.Context, a rdpActor, ev audit.Event) {
+	ev.Actor = a.owner.user
+	if a.worker != "" {
+		ev.Actor = "worker:" + a.worker
+	}
+	if err := s.audit.Record(context.WithoutCancel(ctx), ev); err != nil {
+		s.log.Warn("Could not record desktop audit event", "action", ev.Action)
 	}
 }
 
@@ -226,6 +330,16 @@ func (s *rdpBroker) list(ctx context.Context, actor rdpActor) (ops.RDPListResult
 		}
 		for _, p := range pins {
 			res.Trusted = append(res.Trusted, ops.RDPPeer{Address: p.Address, Fingerprint: p.Fingerprint, Security: p.Security, Pinned: true})
+		}
+		if res.Saved, err = s.savedList(ctx, actor.owner); err != nil {
+			return res, rdpFailure(err)
+		}
+		sources, err := s.db.RDPDesktopSources(ctx)
+		if err != nil {
+			return res, rdpFailure(err)
+		}
+		for _, x := range sources {
+			res.Sources = append(res.Sources, ops.RDPSourceWorker{WorkerID: x.WorkerID, Epoch: x.Epoch})
 		}
 	}
 	for _, d := range s.entries() {
@@ -251,6 +365,7 @@ func newRDPBroker(st *store.Store, a *audit.Log, log *slog.Logger) *rdpBroker {
 	ctx, cancel := context.WithCancel(context.Background())
 	return &rdpBroker{db: st, audit: a, log: log, ctx: ctx, cancel: cancel, done: make(chan struct{}),
 		handshakes: make(map[string]rdpHandshake), desktops: make(map[string]*rdpLease), challenges: make(map[string]rdpChallenge), opening: make(map[rdpOwner]int),
+		slots: make(map[string]*rdpSlot), status: make(map[string]string), promoteWait: 3 * time.Second, displaced: make(map[*rdpLease]bool),
 		inspections: make(chan struct{}, 4), now: time.Now, inspect: desktop.Inspect,
 		connect: func(ctx context.Context, id string, cfg rdpclient.Config) (rdpProcess, error) {
 			return desktop.Connect(ctx, id, cfg)

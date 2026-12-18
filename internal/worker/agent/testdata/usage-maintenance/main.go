@@ -1,6 +1,6 @@
 // A disposable native harness for subscription maintenance tests. It handles
-// only synthetic version, install, account-read and same-session restart
-// requests. The fixture never contacts a network or a real profile.
+// only synthetic version, install, account-read, same-session restart and
+// conversation clear requests. The fixture never contacts a network or a real profile.
 package main
 
 import (
@@ -51,6 +51,10 @@ func main() {
 	case len(args) == 1 && args[0] == "--version":
 		fmt.Println("codex-cli", v)
 	case len(args) == 2 && args[0] == "auth" && args[1] == "status":
+		if _, err := os.Stat(filepath.Join(home, "signed-out.fixture")); err == nil {
+			fmt.Println(`{"loggedIn":false,"authMethod":"none"}`)
+			os.Exit(1)
+		}
 		id := "fixture-claude"
 		if account, err := os.ReadFile(filepath.Join(home, "claude-account.fixture")); err == nil {
 			id = strings.TrimSpace(string(account))
@@ -222,6 +226,14 @@ func claudeConsole(home, version string) {
 		}
 		if b != '\r' {
 			draft = append(draft, b)
+			paint()
+			continue
+		}
+		if string(draft) == "/clear" {
+			// The native command starts a new conversation in the same
+			// process and leaves an empty editor.
+			record(home, "clear", string(draft))
+			draft = nil
 			paint()
 			continue
 		}

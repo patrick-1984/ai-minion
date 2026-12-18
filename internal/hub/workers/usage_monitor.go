@@ -13,7 +13,7 @@ import (
 
 // Check the encoded frame, including pointer, broker and raw argument paths.
 func carriesUsageMonitor(op string, args []byte) bool {
-	if op == ops.OpUsageMaintenance {
+	if op == ops.OpUsageMaintenance || op == ops.OpUsageContextClear {
 		return true
 	}
 	if op != ops.OpSendText && op != ops.OpWorkerUsage {
@@ -50,6 +50,12 @@ func (rt *Router) CallUsageMonitor(ctx context.Context, expected Online, args an
 		}
 		target = &a.Monitor
 		req.Op, req.Session, req.Principal = ops.OpUsageMaintenance, target.Name, authz.NewSessionPrincipal(expected.OwnerID)
+	case ops.UsageContextClearArgs:
+		if a.Target.WorkerID != expected.WorkerID || a.Validate() != nil || !expected.HasFeature(proto.FeatureUsageContextClearV1) {
+			return nil, denied
+		}
+		target = &a.Monitor
+		req.Op, req.Session, req.Principal = ops.OpUsageContextClear, target.Name, authz.NewSessionPrincipal(expected.OwnerID)
 	case ops.SendTextArgs:
 		if !expected.HasFeature(proto.FeatureUsageMonitorModelV1) {
 			return nil, proto.NewError(proto.CodeUnsupportedOp, "update the Worker to use an isolated quota check")
@@ -75,6 +81,7 @@ func (rt *Router) CallUsageMonitor(ctx context.Context, expected Online, args an
 		}
 		if !on.HasFeature(proto.FeatureUsageMonitorV1) || req.Op == ops.OpSendText && !on.HasFeature(proto.FeatureUsageMonitorModelV1) ||
 			req.Op == ops.OpUsageMaintenance && !on.HasFeature(proto.FeatureUsageMaintenanceV1) ||
+			req.Op == ops.OpUsageContextClear && !on.HasFeature(proto.FeatureUsageContextClearV1) ||
 			target.PrivatePrompt && !on.HasFeature(proto.FeatureUsagePrivateMonitorV1) {
 			return authz.Principal{}, proto.NewError(proto.CodeUnsupportedOp, "the connected Worker does not support monitoring")
 		}
