@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.35.27
+
+- On wide screens, Subscriptions and Accounts keep an older reading's age and budget gap together on one line. This release updates only the Hub image.
+
 ## v0.35.26
 
 - [Managed Linux sessions](docs/guides/usage.md#multiple-profiles-sharing-one-installation) can use separate verified logins and a common native installation. Updates preserve running siblings. Previously blocked checks can recover when a capable Worker reconnects.
