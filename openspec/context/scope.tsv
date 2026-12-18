@@ -2207,10 +2207,15 @@ internal/transport/tlsseen_test.go	test	hub-worker-wire
 internal/transport/transcript.go	runtime	hub-worker-wire
 internal/transport/ws.go	runtime	hub-worker-wire
 internal/transport/ws_test.go	test	hub-worker-wire
+internal/tray/desktop.go	runtime	worker-presence-tray
+internal/tray/desktop_test.go	test	worker-presence-tray
 internal/tray/proc_other.go	runtime	worker-presence-tray
 internal/tray/proc_unix.go	runtime	worker-presence-tray
 internal/tray/proc_unix_test.go	test	worker-presence-tray
 internal/tray/proc_windows.go	runtime	worker-presence-tray
+internal/tray/signin_window.go	runtime	worker-presence-tray
+internal/tray/signin_window_test.go	test	worker-presence-tray
+internal/tray/status_contract_test.go	test	worker-presence-tray
 internal/tray/tray.go	runtime	worker-presence-tray
 internal/tray/tray_test.go	test	worker-presence-tray
 internal/version/android_meta.go	runtime	worker-apk-update

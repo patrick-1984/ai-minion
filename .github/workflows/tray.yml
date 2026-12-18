@@ -7,6 +7,10 @@
 #
 # Every archive is smoke-tested by running `minion-tray --version`. The arm64
 # builds cannot run on these runners and are only built.
+#
+# The status contract job runs the tray's status parser against the real
+# `minion worker status --json` of the same commit on Linux and Windows, so a
+# change of the status producer also runs this workflow.
 name: tray
 
 on:
@@ -14,6 +18,8 @@ on:
     paths:
       - cmd/minion-tray/**
       - internal/tray/**
+      - internal/cli/worker_status.go
+      - internal/worker/agent/status.go
       - scripts/check-headless.sh
       - scripts/release/build-tray-*.sh
       - scripts/release/lib.sh
@@ -39,6 +45,33 @@ jobs:
       - run: scripts/check-headless.sh
       - name: Tray logic tests
         run: go test -race -count=1 ./internal/tray/... ./cmd/minion-tray/...
+
+  status-contract:
+    name: status contract ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Build minion from this commit
+        shell: bash
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/minion$(go env GOEXE)" ./cmd/minion
+      - name: Tray status parser against the real minion worker status --json
+        shell: bash
+        run: |
+          set -euo pipefail
+          export MINION_TRAY_CONTRACT_BIN="$RUNNER_TEMP/minion$(go env GOEXE)"
+          go test -count=1 -v -run '^TestStatusContract$' ./internal/tray/ | tee "$RUNNER_TEMP/contract.log"
+          # The test skips only without the binary: a skip here is a failure.
+          if grep -q -- '--- SKIP: TestStatusContract' "$RUNNER_TEMP/contract.log"; then exit 1; fi
+          grep -q -- '--- PASS: TestStatusContract' "$RUNNER_TEMP/contract.log"
 
   build-linux-windows:
     name: build ${{ matrix.goos }} ${{ matrix.goarch }}
