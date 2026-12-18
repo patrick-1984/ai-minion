@@ -253,3 +253,70 @@ const noUpdate = request(refreshForm);
 noUpdate('beforeSend');
 noUpdate('afterRequest');
 assert.equal(fired.length, beforeRefusal, 'a response without the refresh header leaves data untouched');
+
+// A row is a shortcut to its own button. Refreshing or sorting the table
+// must not leave the original opener attached to a different account.
+const opened = [];
+let selecting = false;
+document.getSelection = () => ({isCollapsed: !selecting});
+function usageRow(name) {
+  const button = node({click: () => opened.push(name)});
+  const row = node({querySelector: (q) => q.includes('[data-control="details"]') ? button : null});
+  const cell = (part = '') => node({closest: (q) => {
+    if (q.includes('tbody') && q.includes('tr')) return row;
+    return part && q.split(',').map(s => s.trim()).includes(part) ? {} : null;
+  }});
+  return {button, cell};
+}
+function activate(item, part, extra = {}) {
+  page.fire('click', {target: item.cell(part), button: 0, detail: 1, ...extra});
+}
+const original = usageRow('first');
+activate(original);
+assert.deepEqual(opened, ['first']);
+assert.equal(document.activeElement, original.button, 'keyboard focus follows the invoked Details control');
+const replacement = usageRow('second');
+document.body.fire('htmx:afterSwap', {detail: {target: {id: 'usage-subscription-data'}}});
+activate(replacement, '', {pointerType: 'touch'});
+assert.deepEqual(opened, ['first', 'second']);
+for (const part of ['button', 'a', 'input', 'label', 'select', 'summary', '[popover]', 'form', '[data-usage-choice]', '[contenteditable]', '[data-control]']) {
+  activate(replacement, part);
+}
+for (const extra of [{button: 1}, {button: 2}, {metaKey: true}, {ctrlKey: true}, {altKey: true},
+                     {shiftKey: true}, {defaultPrevented: true}, {detail: 2}]) activate(replacement, '', extra);
+selecting = true;
+activate(replacement);
+selecting = false;
+click('batch-open');
+activate(replacement);
+click('batch-cancel');
+assert.deepEqual(opened, ['first', 'second'], 'controls, selection and modified clicks stay independent');
+
+// A manual quota follow-up can replace an open read-only account panel.
+const beforeRow = node({dataset: {key: 'account-a'}});
+const textInPanel = node({closest: (q) => q === '[data-key]' ? beforeRow : q === '.usage-details:popover-open' ? {id: reviewID} : null});
+document.activeElement = textInPanel;
+const newPanel = node({open: false, matches() { return this.open; }, showPopover() { this.open = true; }});
+let returnFocus;
+const newButton = node({popoverTargetElement: newPanel, click() { returnFocus = document.activeElement; newPanel.open = true; }});
+const afterRow = node({dataset: beforeRow.dataset, querySelector: () => newButton});
+rowControls = [afterRow];
+readOnlyOpen = true;
+region.contains = (item) => item === textInPanel;
+const updatePanel = manualRead();
+updatePanel('beforeSwap');
+names.set(reviewID, newPanel);
+updatePanel('afterSwap');
+updatePanel('afterRequest');
+assert.equal(newPanel.open, true);
+assert.equal(document.activeElement, newPanel, 'focus stays inside the restored panel');
+assert.equal(returnFocus, newButton, 'the replacement button remains the native return target');
+
+// Browsers can synthesize a click on the common ancestor after a drag
+// across two cells, even if the drag left no selected text.
+page.fire('pointerdown', {button: 0, clientX: 34, clientY: 117});
+activate(replacement, '', {clientX: 122, clientY: 117});
+assert.equal(opened.length, 2, 'cross-cell drag is not an activation');
+page.fire('pointerdown', {button: 0, clientX: 34, clientY: 117});
+activate(replacement, '', {clientX: 36, clientY: 118});
+assert.equal(opened.length, 3, 'a slight movement still allows a single tap');

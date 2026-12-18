@@ -147,7 +147,7 @@ func (tr Trend) advance(at int64, used float64) Trend {
 	rate := (used - last.Used) / hours
 	tr.WeightedRate += alpha * (rate - tr.WeightedRate)
 	tr.Weight += alpha * (1 - tr.Weight)
-	tr.Points = checkpoints(tr.Points, last.At, last.Used, at, used)
+	tr.Points = checkpoints(tr.Points, last, Point{At: at, Used: used})
 	return tr
 }
 
@@ -198,6 +198,47 @@ func Insight(w ops.UsageWindow, observed, now int64, tr Trend) ops.UsageWindowIn
 		out.Forecasts = append(out.Forecasts, f)
 	}
 	return out
+}
+
+// ResolveResetForecast selects one projection from the measured history and
+// the exact native reply already matched to the window by the store.
+func ResolveResetForecast(w ops.UsageWindow, observed, now int64, tr Trend, native NativeMatch) *ops.UsageResetForecast {
+	out := &ops.UsageResetForecast{Status: "unknown", LookbackHours: resetLookbackHours}
+	if now > 0 && w.ResetsAt != nil && *w.ResetsAt > 0 && *w.ResetsAt <= now && w.Period != "total" {
+		out.Status = "reset"
+		return out
+	}
+	at := w.MeasurementTime(observed)
+	if w.MeasuredAt < 0 || w.MeasuredAt > observed || !w.InMeasuredCycle(at, now) {
+		return out
+	}
+	var measured *ops.UsageResetForecast
+	checked := native.resetForecast
+	out.Status = "insufficient_history"
+	if now-at <= ops.UsageMeterMaxAge.Milliseconds() {
+		end := Point{At: at, Used: *w.UsedPercent}
+		points := tr.Points
+		if len(points) > 0 && points[len(points)-1] != end {
+			points = nil
+		}
+		measured = resetEstimate(w, end, points, "measured")
+	} else if native.Check == nil {
+		out.Status = "stale"
+	}
+	switch {
+	case measured == nil && checked == nil:
+		return out
+	case measured == nil:
+		return checked
+	case checked == nil || checked.CoveredMS == 0:
+		return measured
+	case measured.CoveredMS == 0:
+		return checked
+	case !measured.Partial || checked.Partial && measured.CoveredMS >= checked.CoveredMS:
+		return measured
+	default:
+		return checked
+	}
 }
 
 func round(n float64) float64 { return math.Round(n*100) / 100 }

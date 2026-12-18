@@ -1478,6 +1478,63 @@
                         ],
                         "additionalProperties": false
                       },
+                      "reset_forecast": {
+                        "type": [
+                          "null",
+                          "object"
+                        ],
+                        "properties": {
+                          "status": {
+                            "type": "string"
+                          },
+                          "evidence": {
+                            "type": "string"
+                          },
+                          "lookback_hours": {
+                            "type": "integer"
+                          },
+                          "from": {
+                            "type": "integer"
+                          },
+                          "to": {
+                            "type": "integer"
+                          },
+                          "covered_ms": {
+                            "type": "integer"
+                          },
+                          "partial": {
+                            "type": "boolean"
+                          },
+                          "used_points": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "used_percent": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "demand_percent": {
+                            "type": [
+                              "null",
+                              "number"
+                            ]
+                          },
+                          "risk": {
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "status",
+                          "lookback_hours",
+                          "used_percent",
+                          "demand_percent"
+                        ],
+                        "additionalProperties": false
+                      },
                       "reading": {
                         "type": "string"
                       },

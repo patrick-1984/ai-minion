@@ -658,3 +658,80 @@ func TestUsageHTTPPlanDisplay(t *testing.T) {
 		t.Fatalf("member's account query exposed another owner's plan: %+v", rows)
 	}
 }
+
+func TestUsageHTTPResetForecast(t *testing.T) {
+	d, _ := startUsageHTTPHub(t)
+	ownerID, otherID := d.userID("root"), d.user("member")
+	owner, _ := d.login("root")
+	other, _ := d.login("member")
+	worker := d.enrol("Forecast worker", ownerID, store.WorkerKindPrivate)
+	otherWorker := d.enrol("Independent reader", otherID, store.WorkerKindPrivate)
+	connected := d.connectReadbackWorker(worker, ownerID, nil, false, nil)
+	account := ops.UsageID("forecast", "subscription")
+	end := time.Now().Add(-10 * time.Minute).Truncate(time.Second)
+	reset := end.Add(90 * time.Minute)
+	// Both owners see the same provider account ID, but only one Worker
+	// has a six-hour history. The other must never supply or inherit a rate.
+	save := func(worker, owner string, at time.Time, used float64) {
+		t.Helper()
+		w := ops.UsageWindow{Scope: "general", Period: "rolling", DurationMS: new((168 * time.Hour).Milliseconds()),
+			ResetsAt: new(reset.UnixMilli()), UsedPercent: new(used)}
+		a := ops.UsageAccount{ID: account, Provider: "OpenAI", Plan: "pro", AuthMode: "subscription",
+			Source: "codex-app-server", ObservedAt: at.UnixMilli(), Windows: []ops.UsageWindow{w}}
+		r := ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: at.UnixMilli(), Accounts: []ops.UsageAccount{a}}
+		if err := d.st.SaveUsage(t.Context(), worker, owner, r, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(worker, ownerID, end.Add(-6*time.Hour), 20)
+	save(worker, ownerID, end.Add(-time.Hour), 31.75)
+	save(worker, ownerID, end, 32)
+	save(otherWorker, otherID, end, 32)
+	read := func(headers map[string]string, worker string) ops.UsageWindowInsight {
+		t.Helper()
+		status, body, _ := d.hc.do(http.MethodGet, ops.RESTPrefix+ops.OpUsageList+"?section=accounts&worker_id="+worker, nil, headers)
+		var data ops.UsageListResult
+		if status != http.StatusOK || json.Unmarshal([]byte(body), &data) != nil || len(data.Accounts) != 1 ||
+			data.Accounts[0].ID != account || len(data.Accounts[0].WindowInsights) != 1 || strings.Count(body, `"reset_forecast":`) != 1 ||
+			strings.Contains(body, `"points":`) || strings.Contains(body, `"quota_trends":`) {
+			t.Fatalf("unexpected scoped usage response (%d) %s", status, body)
+		}
+		return data.Accounts[0].WindowInsights[0]
+	}
+	in := read(owner, worker)
+	got := in.ResetForecast
+	if got == nil || got.Status != "estimated" || got.Evidence != "measured" || got.LookbackHours != 6 || got.Partial ||
+		got.CoveredMS != (6*time.Hour).Milliseconds() || got.From != end.Add(-6*time.Hour).UnixMilli() || got.To != end.UnixMilli() ||
+		got.UsedPoints == nil || *got.UsedPoints != 12 || got.UsedPercent == nil || *got.UsedPercent != 35 ||
+		got.DemandPercent == nil || *got.DemandPercent != 35 || got.Risk != "green" {
+		t.Fatalf("reset estimate should be 32 + 12 × 1.5 / 6 = 35, got %+v", got)
+	}
+	if len(in.Forecasts) != 3 {
+		t.Fatalf("fixed forecast count changed: %+v", in.Forecasts)
+	}
+	for i, f := range in.Forecasts {
+		if f.Hours != []int{6, 12, 24}[i] || f.Status != "reset" || f.UsedPercent != nil {
+			t.Fatalf("fixed horizon changed: %+v", f)
+		}
+	}
+	if missing := read(other, otherWorker).ResetForecast; missing == nil || missing.Status != "insufficient_history" ||
+		missing.UsedPercent != nil || missing.DemandPercent != nil || missing.Risk != "" {
+		t.Fatalf("absent history borrowed a forecast: %+v", missing)
+	}
+	for _, view := range []string{"overview", "accounts"} {
+		url := "/usage?view=" + view + "&worker="
+		body := d.page(url+worker, owner)
+		if !strings.Contains(body, `class="usage-reset-forecast" data-status="estimated"`) ||
+			!strings.Contains(body, `class="usage-reset-forecast-details"`) ||
+			!strings.Contains(body, "35% used") || !strings.Contains(body, "At reset") {
+			t.Errorf("%s omitted the same per-allowance reset result in the row or its details", view)
+		}
+		limited := d.page(url+otherWorker, other)
+		if !strings.Contains(limited, `class="usage-reset-forecast" data-status="insufficient_history"`) || strings.Contains(limited, "35% used") {
+			t.Errorf("%s did not respect the selected Worker's history", view)
+		}
+	}
+	if n := connected.opened(); n != 0 {
+		t.Fatalf("forecast reads opened %d Worker streams", n)
+	}
+}

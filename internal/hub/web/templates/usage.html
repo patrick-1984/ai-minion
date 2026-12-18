@@ -72,7 +72,7 @@
       <div class="usage-heading"><h2 id="subscriptions-h">Subscription accounts</h2><button class="btn btn-secondary usage-compact" type="button" data-usage-reset-sort="usage-subscriptions" hidden>Use saved order</button></div>
       {{if $p.Accounts}}
       <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-subscriptions" data-sortable>
-        <thead><tr><th scope="col" data-sort="text">Account</th><th scope="col" class="usage-secondary" data-sort="text">Harness</th><th scope="col" class="usage-extra" data-sort="text">Worker ID</th><th scope="col" class="usage-xl" data-sort="text">Plan</th><th scope="col" class="usage-secondary" data-sort="number">Last checked</th><th scope="col" class="usage-allowance-head">{{template "usage_limit_headers"}}</th><th scope="col">Details</th></tr></thead>
+        <thead><tr><th scope="col" data-sort="text">Account</th><th scope="col" class="usage-secondary" data-sort="text">Harness</th><th scope="col" class="usage-extra" data-sort="text">Worker ID</th><th scope="col" class="usage-xl" data-sort="text">Plan</th><th scope="col" class="usage-secondary usage-subscription-checked" data-sort="number">Last checked</th><th scope="col" class="usage-allowance-head">{{template "usage_limit_headers"}}</th><th scope="col">Details</th></tr></thead>
         <tbody>{{range $p.Accounts}}{{template "usage_subscription_row" .}}{{end}}</tbody>
       </table></div>
       {{else}}<p class="muted">No subscription accounts match these filters.</p>{{end}}
@@ -194,7 +194,7 @@
   <td class="usage-limits-cell">{{template "usage_inline_limits" .}}<small class="usage-mobile-identity">{{.Freshness}}</small></td>
   <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="subscription-details-{{.Account.ID}}">Details<span class="sr-only"> for {{.Account.Provider}} {{or .Account.NativeLabel "account"}}</span></button>
     {{template "usage_account_editor" .}}
-    <article popover class="usage-details" id="subscription-details-{{.Account.ID}}" aria-labelledby="subscription-title-{{.Account.ID}}">
+    <article popover class="usage-details" id="subscription-details-{{.Account.ID}}" tabindex="-1" aria-labelledby="subscription-title-{{.Account.ID}}">
       <header class="usage-detail-head"><h3 id="subscription-title-{{.Account.ID}}">{{.Account.Provider}} · {{or .Account.NativeLabel "Account unknown"}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="subscription-details-{{.Account.ID}}" popovertargetaction="hide">Close</button></header>
       <p class="muted">{{.SourceLabel}} · {{.SourceWorker}} · {{if eq .Freshness "Login only"}}Login observed{{else}}Last observed{{end}} {{.Observed}}</p>
       {{if and (not .Account.NativeLabel) (not .Account.Alias) .Account.Label}}<p>Worker label · {{.Account.Label}}</p>{{end}}
@@ -219,15 +219,21 @@
 <span class="usage-limit-titles">
   <span>Allowance</span><span>Used</span><span>Left</span><span>Reset</span><span>Pace</span>
   <span class="usage-past-title" title="Change in usage minus the budget for the previous hours, in percentage points">Past vs budget · pts<span><span>1h</span><span>6h</span><span>12h</span><span>24h</span></span></span>
-  <span class="usage-forecast-head">Forecast · used<span><span>+6h</span><span>+12h</span><span>+24h</span></span></span>
+  <span class="usage-forecast-head"><span>Forecast · used</span><span>+6h</span><span>+12h</span><span>+24h</span><span class="usage-reset-forecast-head">At reset</span></span>
 </span>
 {{end}}
 
 {{define "usage_forecasts"}}
-<span class="usage-prognosis">
   {{range .Forecasts}}<span class="usage-forecast" data-risk="{{.Risk}}" title="+{{.Hours}}h · {{.Description}}">
     <span class="usage-horizon">+{{.Hours}}h </span><span class="usage-estimate">{{.Value}}</span><span class="sr-only"> {{.Description}}</span>
   </span>{{end}}
+{{end}}
+
+{{define "usage_reset_forecast"}}
+<span class="usage-reset-forecast" data-status="{{.Status}}" data-evidence="{{.Evidence}}" data-risk="{{.Risk}}" title="{{.Description}}">
+  <span class="usage-horizon" aria-hidden="true">At reset</span>
+  <span class="usage-reset-value" aria-hidden="true">{{if eq .Evidence "if_unchanged"}}≈{{end}}{{.Value}}{{if .Partial}}<sup>*</sup>{{end}}{{with .Qualifier}} <span class="usage-reset-qualifier">{{.}}</span>{{end}}</span>
+  <span class="sr-only">{{.Description}}</span>
 </span>
 {{end}}
 
@@ -250,7 +256,7 @@
     <span class="usage-lookbacks">
       {{range .Lookbacks}}<span data-pace="{{.Pace}}" title="{{.Info}}"><span class="usage-horizon">{{.Hours}}h </span>{{.Value}}</span>{{end}}
     </span>
-    {{template "usage_forecasts" .}}
+    <span class="usage-prognosis">{{template "usage_forecasts" .}}{{template "usage_reset_forecast" .ResetForecast}}</span>
   </li>
   {{end}}
 </ul>
@@ -301,7 +307,8 @@
   {{end}}{{end}}
   <p><strong>Past 1, 6, 12 and 24 hours.</strong> Subtract the earlier used share from the later one. Then subtract the budget for the actual time between them. For example, spending 2 points against 0.6 budgeted puts you 1.4 points ahead. The rate uses that same interval. A burst can be ahead for the hour and behind for the week.</p>
   <p><strong>Reading quality.</strong> ≈ assumes the last reported amount was unchanged at the recheck. Same means both replies matched, so actual spend may be unknown. A dash means there is no comparable reading from the same source and cycle. Calculations use unrounded inputs.</p>
-  <p><strong>Choosing where to work.</strong> Check the shortest limit and any model cap first. Prefer accounts with points to spare. The forecast blends the average since reset with recent changes when available. Green is within budget, amber exceeds the target by more than 5%, and red projects exhaustion. Reset ends that forecast.</p>
+  <p><strong>Choosing where to work.</strong> Check the shortest limit and any model cap first. Prefer accounts with points to spare. The +6h, +12h and +24h forecasts blend the average since reset with recent changes when available. Green is within budget, amber exceeds the target by more than 5%, and red projects exhaustion. Reset ends those forecasts.</p>
+  <p><strong>At reset.</strong> Uses the last six hours when available. An asterisk marks shorter history. Last balance + (points gained ÷ hours covered) × hours from the last reading to reset. For example, 20% to 32% in 6h with 1h 30m left projects 35%.</p>
 </details>
 {{end}}
 
@@ -326,7 +333,7 @@
   <dl class="usage-facts">
     <div><dt>Used / remaining</dt><dd>{{.Used}} / {{.RemainingPercent}}</dd></div>
     {{if .Elapsed}}<div><dt>Elapsed</dt><dd>{{.Elapsed}}</dd></div>{{end}}
-    {{if .Projected}}<div><dt>At current pace</dt><dd>{{.Projected}}</dd></div>{{end}}
+    {{if .Projected}}<div><dt>{{if .ResetForecast}}At cycle-average pace{{else}}At current pace{{end}}</dt><dd>{{.Projected}}</dd></div>{{end}}
     <div><dt>Resets</dt><dd>{{.Reset}}{{if .ResetIn}} · {{.ResetIn}}{{end}}</dd></div>
     {{if .OriginalBudget}}<div><dt>Budget at measurement</dt><dd>{{.OriginalBudget}}</dd></div>{{end}}
     {{if .Expected}}<div><dt>{{if .RecheckedAt}}Budget at recheck{{else}}Budget at measurement{{end}}</dt><dd>{{.Expected}} · {{.BudgetText}}</dd></div>{{end}}
@@ -343,7 +350,12 @@
     {{else}}<p class="help">Waiting for comparable readings from this allowance.</p>{{end}}
   </div>
   {{end}}
-  {{if .ForecastBasis}}<p class="help">Estimated usage · {{.ForecastBasis}}</p>{{template "usage_forecasts" .}}{{end}}
+  {{if .ForecastBasis}}<p class="help">Estimated usage · {{.ForecastBasis}}</p><span class="usage-prognosis">{{template "usage_forecasts" .}}</span>{{end}}
+  {{with .ResetForecast}}<div class="usage-reset-forecast-details" data-status="{{.Status}}" data-evidence="{{.Evidence}}" data-risk="{{.Risk}}">
+    <strong>At reset</strong> · {{.Result}}
+    {{with .Note}}<p class="help">{{.}}</p>{{end}}
+    {{with .Interval}}<p class="help">{{.}}</p>{{end}}
+  </div>{{end}}
 </div>
 {{end}}
 {{end}}
@@ -368,7 +380,7 @@
         {{if $p.Private}}<td class="usage-wide">{{$p.BucketName $a.BucketID}}</td>{{end}}
         <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="usage-account-details-{{$a.ID}}">Details<span class="sr-only"> for {{$a.Provider}} {{$p.NativeAccount $a.NativeLabel}}</span></button>
         {{template "usage_account_editor" $card}}
-        <article class="usage-details" popover data-usage-refresh-readonly id="usage-account-details-{{$a.ID}}" aria-labelledby="account-detail-title-{{$a.ID}}">
+        <article class="usage-details" popover data-usage-refresh-readonly id="usage-account-details-{{$a.ID}}" tabindex="-1" aria-labelledby="account-detail-title-{{$a.ID}}">
         <header class="usage-detail-head"><h3 id="account-detail-title-{{$a.ID}}">{{$a.Provider}} · {{$p.NativeAccount $a.NativeLabel}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="usage-account-details-{{$a.ID}}" popovertargetaction="hide">Close</button></header>
       <dl class="usage-facts">
         {{if and (not $a.NativeLabel) (not $a.Alias) $a.Label}}<div><dt>Worker label</dt><dd>{{$a.Label}}</dd></div>{{end}}
@@ -472,7 +484,7 @@
       <td class="usage-wide" data-sort-value="{{len .Inventory}}">{{range $i, $h := .Inventory}}{{if $i}}, {{end}}{{$p.Harness $h.Name}}{{else}}Unavailable{{end}}</td>
       <td class="usage-wide" data-sort-value="{{with .ObservedAt}}{{.}}{{end}}">{{$p.Checked .ObservedAt}}</td>
       <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="usage-worker-details-{{.ID}}">Inventory<span class="sr-only"> for {{$p.WorkerName .ID}}</span></button>
-      <article class="usage-details" popover id="usage-worker-details-{{.ID}}" aria-labelledby="worker-detail-title-{{.ID}}">
+      <article class="usage-details" popover id="usage-worker-details-{{.ID}}" tabindex="-1" aria-labelledby="worker-detail-title-{{.ID}}">
       <header class="usage-detail-head"><h3 id="worker-detail-title-{{.ID}}">{{$p.WorkerName .ID}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="usage-worker-details-{{.ID}}" popovertargetaction="hide">Close</button></header>
       <dl class="usage-facts">
         <div><dt>Collection</dt><dd>{{$p.WorkerStatus .Status}}</dd></div>
@@ -543,7 +555,7 @@
       <td class="usage-extra usage-numeric" data-sort-value="{{with .OutputTokens}}{{.}}{{end}}">{{$p.Number .OutputTokens}}</td>
       {{if $p.Private}}<td class="usage-wide">{{$p.BucketName .BucketID}}</td>{{end}}
       <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="usage-session-details-{{.ID}}">Details<span class="sr-only"> for {{.Name}}</span></button>
-      <article class="usage-details" popover id="usage-session-details-{{.ID}}" aria-labelledby="session-detail-title-{{.ID}}">
+      <article class="usage-details" popover id="usage-session-details-{{.ID}}" tabindex="-1" aria-labelledby="session-detail-title-{{.ID}}">
       <header class="usage-detail-head"><h3 id="session-detail-title-{{.ID}}">{{.Name}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="usage-session-details-{{.ID}}" popovertargetaction="hide">Close</button></header>
       {{with .GatewaySpend}}<section class="usage-window"><h4>Gateway spending budget</h4>
       <dl class="usage-facts"><div><dt>Allowance used</dt><dd>{{$p.Percent .UsedPercent}}</dd></div>
@@ -695,7 +707,7 @@
     {{$id := printf "usage-monitor-details-%s-%s" $m.WorkerID $m.SessionID}}
     <button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="{{$id}}">Details<span class="sr-only"> for {{$m.Name}}</span></button>
     </div>
-    <article class="usage-details" popover id="{{$id}}" aria-labelledby="title-{{$id}}">
+    <article class="usage-details" popover id="{{$id}}" tabindex="-1" aria-labelledby="title-{{$id}}">
       <header class="usage-detail-head"><h3 id="title-{{$id}}">{{$m.Name}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="{{$id}}" popovertargetaction="hide">Close</button></header>
       <p class="muted">{{$m.WorkerName}} · {{$p.Harness $m.Harness}} · <span>{{$p.NativeAccount $m.NativeLabel}}</span></p>
       {{if and $m.ReviewURL (not $m.Retired)}}<p><a href="{{$m.ReviewURL}}" data-control="review-monitor">Review session</a></p>{{end}}
@@ -815,8 +827,8 @@
   <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-activity" data-sortable>
     <thead><tr><th scope="col" data-sort="text">Activity</th><th scope="col" class="usage-secondary" data-sort="text">Worker</th><th scope="col" data-sort="number">Observed</th><th scope="col" class="usage-secondary" data-sort="text">Session</th><th scope="col" class="usage-wide">Source</th><th scope="col">Details</th></tr></thead>
     <tbody>{{range $i, $r := $p.Rows.Events}}<tr><th scope="row"><span class="usage-primary">{{$p.Label .Kind}}</span><small class="usage-mobile-identity">{{$p.WorkerName .WorkerID}}{{with .SessionName}} · {{.}}{{end}}</small></th><td class="usage-secondary">{{$p.WorkerName .WorkerID}}</td><td data-sort-value="{{.ObservedAt}}">{{$p.ShortTime .ObservedAt}}</td><td class="usage-secondary"><span class="usage-identity">{{or .SessionName "Session unavailable"}}</span></td><td class="usage-wide">{{.Source}}</td>
-      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" popovertarget="event-detail-{{$i}}">Details<span class="sr-only"> for {{$p.Label .Kind}} on {{$p.WorkerName .WorkerID}}</span></button>
-        <article class="usage-details" popover id="event-detail-{{$i}}" aria-labelledby="event-title-{{$i}}">
+      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="event-detail-{{$i}}">Details<span class="sr-only"> for {{$p.Label .Kind}} on {{$p.WorkerName .WorkerID}}</span></button>
+        <article class="usage-details" popover id="event-detail-{{$i}}" tabindex="-1" aria-labelledby="event-title-{{$i}}">
           <header class="usage-detail-head"><h3 id="event-title-{{$i}}">{{$p.Label .Kind}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="event-detail-{{$i}}" popovertargetaction="hide">Close</button></header>
           <dl class="usage-facts"><div><dt>Worker</dt><dd>{{$p.WorkerName .WorkerID}}</dd></div><div><dt>Observed</dt><dd>{{$p.Millis .ObservedAt}}</dd></div><div><dt>Session ID</dt><dd><code>{{.SessionID}}</code></dd></div><div><dt>Source</dt><dd>{{.Source}}</dd></div></dl>
         </article>
@@ -840,8 +852,8 @@
       <td data-sort-value="{{.Hour}}">{{$p.ShortTime .Hour}}</td><td class="usage-wide" data-sort-value="{{.ObservedAt}}">{{$p.ShortTime .ObservedAt}}</td>
       <td class="usage-secondary usage-numeric" data-sort-value="{{with .Counters.InputTokens}}{{.}}{{end}}">{{$p.Number .Counters.InputTokens}}</td>
       <td class="usage-secondary usage-numeric" data-sort-value="{{with .Counters.OutputTokens}}{{.}}{{end}}">{{$p.Number .Counters.OutputTokens}}</td>
-      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" popovertarget="hour-detail-{{$i}}">Totals<span class="sr-only"> for {{$p.WorkerName .WorkerID}} {{$p.Millis .Hour}}</span></button>
-        <article class="usage-details" popover id="hour-detail-{{$i}}" aria-labelledby="hour-title-{{$i}}">
+      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="hour-detail-{{$i}}">Totals<span class="sr-only"> for {{$p.WorkerName .WorkerID}} {{$p.Millis .Hour}}</span></button>
+        <article class="usage-details" popover id="hour-detail-{{$i}}" tabindex="-1" aria-labelledby="hour-title-{{$i}}">
           <header class="usage-detail-head"><h3 id="hour-title-{{$i}}">{{$p.WorkerName .WorkerID}} · {{$p.Millis .Hour}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="hour-detail-{{$i}}" popovertargetaction="hide">Close</button></header>
           <p class="muted">Observed {{$p.Millis .ObservedAt}} · Session ID <code>{{.SessionID}}</code></p>{{template "usage_counters" ($p.Counters .Counters)}}
         </article>
@@ -934,8 +946,8 @@
     <thead><tr><th scope="col" data-sort="text">Bucket</th><th scope="col" data-sort="text">Type</th><th scope="col" class="usage-secondary" data-sort="text">Visibility</th><th scope="col" class="usage-wide" data-sort="number">Display order</th><th scope="col">Actions</th></tr></thead>
     <tbody>{{range $p.BucketCards}}{{$b := .Bucket}}<tr>
       <th scope="row">{{$b.Label}}</th><td>{{.KindLabel}}</td><td class="usage-secondary">{{if eq $b.Visibility "hub"}}Shown to everyone{{else}}Private{{end}}</td><td class="usage-wide" data-sort-value="{{$b.Position}}">{{$b.Position}}</td>
-      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" popovertarget="bucket-details-{{$b.ID}}">Manage<span class="sr-only"> {{$b.Label}}</span></button>
-      <article class="usage-details" popover id="bucket-details-{{$b.ID}}" aria-labelledby="bucket-title-{{$b.ID}}">
+      <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="bucket-details-{{$b.ID}}">Manage<span class="sr-only"> {{$b.Label}}</span></button>
+      <article class="usage-details" popover id="bucket-details-{{$b.ID}}" tabindex="-1" aria-labelledby="bucket-title-{{$b.ID}}">
       <header class="usage-detail-head"><h3 id="bucket-title-{{$b.ID}}">{{$b.Label}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="bucket-details-{{$b.ID}}" popovertargetaction="hide">Close</button></header>
     <form method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">
       {{template "usage_form_state" $p}}

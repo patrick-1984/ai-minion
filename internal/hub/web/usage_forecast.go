@@ -15,6 +15,92 @@ type usageForecastView struct {
 	Value, Risk, Description string
 }
 
+type usageResetForecastView struct {
+	Status, Evidence, Risk      string
+	Value, Qualifier, Result    string
+	Note, Interval, Description string
+	Partial                     bool
+}
+
+func describeUsageResetForecast(f *ops.UsageResetForecast) usageResetForecastView {
+	v := usageResetForecastView{Status: "unknown", Value: "—", Result: "Forecast unavailable", Note: "Needs a known balance and reset time."}
+	if f != nil {
+		switch f.Status {
+		case "insufficient_history":
+			v.Status, v.Note = f.Status, "Waiting for more comparable readings from this allowance."
+		case "stale":
+			v.Status, v.Note = f.Status, "Waiting for a recent reading."
+		case "reset":
+			v.Status, v.Note = f.Status, "This allowance has already reset."
+		case "exhausted", "estimated":
+			if f.UsedPercent != nil {
+				v = formatUsageResetEstimate(f)
+			}
+		}
+	}
+	v.Description = strings.TrimSpace("At reset · " + v.Result + ". " + strings.TrimSpace(v.Note+" "+v.Interval))
+	return v
+}
+
+func formatUsageResetEstimate(f *ops.UsageResetForecast) usageResetForecastView {
+	percent := func(n float64) string { return strconv.FormatFloat(n, 'f', -1, 64) + "%" }
+	v := usageResetForecastView{Status: f.Status, Evidence: f.Evidence, Risk: f.Risk, Value: percent(*f.UsedPercent), Partial: f.Partial}
+	used := v.Value
+	v.Result = used + " used"
+	exhausted := f.Status == "exhausted"
+	if f.DemandPercent != nil && *f.DemandPercent > *f.UsedPercent {
+		v.Qualifier = "demand"
+		v.Value = percent(*f.DemandPercent)
+		v.Result = v.Value + " projected demand · usage capped at " + used
+		if exhausted {
+			v.Result = v.Value + " projected demand · " + used + " already used"
+			if f.Evidence == "if_unchanged" {
+				v.Result = v.Value + " projected demand · " + used + " reported used"
+			}
+		}
+		if *f.DemandPercent > 999 {
+			v.Value = ">999%"
+		}
+	} else if f.Risk == "red" {
+		v.Qualifier = "full"
+	}
+	var evidence string
+	switch f.Evidence {
+	case "if_unchanged":
+		evidence = "If unchanged. Assumes the reported balances were current when checked. A repeated balance may be cached."
+	case "native_reported":
+		evidence = "Based on balances reported by the provider."
+	case "measured":
+		evidence = "Based on measured usage."
+	}
+	if exhausted && v.Qualifier == "full" {
+		v.Note = "Already at the allowance limit."
+		if f.Evidence == "if_unchanged" {
+			v.Note = "The reported balance is at the allowance limit."
+		}
+	}
+	v.Note = strings.TrimSpace(v.Note + " " + evidence)
+	if f.From > 0 && f.To > f.From && f.CoveredMS > 0 {
+		span := strings.TrimPrefix(usageCountdown(&f.CoveredMS), "in ")
+		v.Interval = fmt.Sprintf("%s covered · %s to %s", span, usagePage{}.ShortTime(f.From), usagePage{}.ShortTime(f.To))
+		if f.Partial {
+			v.Interval = "Short history · " + v.Interval
+		}
+		if f.UsedPoints != nil {
+			change := strconv.FormatFloat(*f.UsedPoints, 'f', -1, 64)
+			switch {
+			case f.Evidence == "if_unchanged" && *f.UsedPoints == 0:
+				v.Interval += " · Reported balances matched"
+			case f.Evidence == "if_unchanged" || f.Evidence == "native_reported":
+				v.Interval += " · Reported change of " + change + " percentage points"
+			default:
+				v.Interval += " · Change of " + change + " percentage points"
+			}
+		}
+	}
+	return v
+}
+
 // A relative interval uses elapsed hours, including on Warsaw clock-change days.
 func usageCountdown(ms *int64) string {
 	if ms == nil || *ms <= 0 {

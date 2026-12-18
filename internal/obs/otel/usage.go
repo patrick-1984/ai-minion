@@ -44,6 +44,7 @@ type usageGauges struct {
 	budgetGap, relativeRate, forecastConsumed, forecastRisk, nativeCheckAge             metric.Float64ObservableGauge
 	lookbackConsumed, lookbackExpected, lookbackGap, lookbackRate, lookbackCoverage     metric.Float64ObservableGauge
 	lookbackComparedAge                                                                 metric.Float64ObservableGauge
+	resetConsumed, resetDemand, resetRisk, resetCoverage                                metric.Float64ObservableGauge
 }
 
 func (m *Metrics) registerUsageMetrics(meter metric.Meter) error {
@@ -71,6 +72,10 @@ func (m *Metrics) registerUsageMetrics(meter metric.Meter) error {
 		relativeRate:        gauge("relative_rate", "%", "Signed relative change from an even pace at the reading"),
 		forecastConsumed:    gauge("forecast_consumed", "%", "Projected allowance percentage consumed at the export horizon"),
 		forecastRisk:        gauge("forecast_risk", "1", "Subscription forecast risk (1 green, 2 amber, 3 red)"),
+		resetConsumed:       gauge("reset_forecast_consumed", "%", "Projected allowance percentage consumed immediately before reset, capped at 100"),
+		resetDemand:         gauge("reset_forecast_demand", "%", "Projected demand as an uncapped percentage of the allowance immediately before reset"),
+		resetRisk:           gauge("reset_forecast_risk", "1", "Allowance exhaustion risk at reset (1 green, 3 red)"),
+		resetCoverage:       gauge("reset_forecast_coverage", "s", "Time between the comparable readings behind the allowance reset forecast"),
 		nativeCheckAge:      gauge("native_check_age", "s", "Age of the matching native confirmation at export"),
 		lookbackConsumed:    gauge("lookback_consumed", percentagePoints, "Allowance percentage points consumed over a comparable period"),
 		lookbackExpected:    gauge("lookback_expected", percentagePoints, "Even-pace percentage points over a comparable period"),
@@ -207,6 +212,7 @@ func (g usageGauges) observeWindow(o metric.Observer, w ops.UsageWindow, in ops.
 	measured.emit(g.budgetGap, in.BudgetDeltaPoints)
 	measured.emit(g.relativeRate, in.PaceDeltaPercent)
 	g.observeForecasts(o, attrs, "measured", "estimated", in.Forecasts)
+	g.observeResetForecast(o, attrs, in.ResetForecast)
 	g.observeLookbacks(o, attrs, "measured", in.Lookbacks, now)
 	if n := in.NativeCheck; n != nil && n.CheckedAt > 0 && n.CheckedAt <= now {
 		obs.emit(g.nativeCheckAge, seconds(now-n.CheckedAt))
@@ -238,6 +244,29 @@ func (g usageGauges) observeForecasts(o metric.Observer, attrs []attribute.KeyVa
 		case "red":
 			obs.emit(g.forecastRisk, new(3.0))
 		}
+	}
+}
+
+func (g usageGauges) observeResetForecast(o metric.Observer, attrs []attribute.KeyValue, f *ops.UsageResetForecast) {
+	if f == nil || (f.Status != "estimated" && f.Status != "exhausted") || f.UsedPercent == nil || !finite(*f.UsedPercent) {
+		return
+	}
+	switch f.Evidence {
+	case "measured", "native_reported", "if_unchanged":
+	default:
+		return
+	}
+	obs := newUsageObserver(o, usageEvidence(attrs, f.Evidence))
+	obs.emit(g.resetConsumed, f.UsedPercent)
+	obs.emit(g.resetDemand, f.DemandPercent)
+	if f.CoveredMS > 0 {
+		obs.emit(g.resetCoverage, seconds(f.CoveredMS))
+	}
+	switch f.Risk {
+	case "green":
+		obs.emit(g.resetRisk, new(1.0))
+	case "red":
+		obs.emit(g.resetRisk, new(3.0))
 	}
 }
 

@@ -280,6 +280,144 @@ func TestHubUsageMetricsOTLPProjection(t *testing.T) {
 	}
 }
 
+func TestHubUsageMetricsOTLPResetForecast(t *testing.T) {
+	t.Setenv("OTEL_METRIC_EXPORT_INTERVAL", "65")
+	for _, key := range []string{"MINION_OTEL", "MINION_OTEL_ENDPOINT", "MINION_OTEL_METRICS", "MINION_OTEL_HEADERS_FILE"} {
+		t.Setenv(key, "")
+	}
+	const credential = "private-reset-receiver-credential"
+	r := startUsageMetricReceiver(t, credential)
+	_, live, err := logx.NewLiveLocal(logx.Options{Level: "info", Format: logx.FormatText, Output: io.Discard})
+	if err != nil {
+		t.Fatal(err)
+	}
+	d, _ := startUsageHTTPHubWithLogging(t, t.TempDir(), live)
+	root, _ := d.login("root")
+	owner := d.user("private-reset-owner")
+	reader := d.enrol("private-reset-reader", owner, store.WorkerKindPrivate)
+	peer := d.enrol("private-reset-peer", owner, store.WorkerKindPrivate)
+	native := d.enrol("private-reset-native", owner, store.WorkerKindPrivate)
+	measuredID, nativeID, staleID := ops.UsageID("reset", "measured"), ops.UsageID("reset", "native"), ops.UsageID("reset", "stale")
+	end := time.Now().UTC().Truncate(time.Millisecond).Add(-10 * time.Minute)
+	reset := end.Add(90 * time.Minute)
+	short := func(used float64) ops.UsageWindow {
+		w := nativeCheckQuota("codex.secondary", end.Add(2*time.Hour), used)
+		w.DurationMS = new((5 * time.Hour).Milliseconds())
+		return w
+	}
+	save := func(worker, id string, at time.Time, windows ...ops.UsageWindow) {
+		t.Helper()
+		nativeCheckSave(t, d, worker, owner, at, ops.UsageAccount{ID: id, Provider: "OpenAI", Label: "private-reset-alias",
+			AuthMode: "subscription", Source: "codex-app-server", ObservedAt: at.UnixMilli(), Windows: windows}, false)
+	}
+	save(reader, staleID, end.Add(-8*time.Hour), nativeCheckQuota("general", reset, 17))
+	save(reader, measuredID, end.Add(-6*time.Hour), nativeCheckQuota("general", reset, 20), nativeCheckQuota("codex.primary", reset, 80),
+		nativeCheckQuota("private-full-history", reset, 80))
+	save(reader, measuredID, end.Add(-2*time.Hour), nativeCheckQuota("general", reset, 27), nativeCheckQuota("codex.primary", reset, 91), short(11),
+		nativeCheckQuota("private-full-history", reset, 92))
+	save(reader, staleID, end.Add(-2*time.Hour+time.Second), nativeCheckQuota("general", reset, 19))
+	save(reader, measuredID, end, nativeCheckQuota("general", reset, 32), nativeCheckQuota("codex.primary", reset, 98), short(15),
+		nativeCheckQuota("private-exhausted-window", reset, 100), nativeCheckQuota("private-full-history", reset, 100),
+		nativeCheckQuota("private-missing-history", reset, 21),
+		nativeCheckQuota("private-reset-expired", end.Add(-time.Hour), 61))
+	save(peer, measuredID, end.Add(-6*time.Hour-time.Minute), nativeCheckQuota("general", reset, 2))
+	save(peer, measuredID, end.Add(-time.Minute), nativeCheckQuota("general", reset, 8))
+	before := end.Add(-6 * time.Hour)
+	nativeCheckSave(t, d, native, owner, before.Add(-time.Minute), nativeCheckFixtureAccount(nativeID, before.Add(-time.Minute), "claude-account"), true)
+	weekly := nativeCheckQuota("general", end.Add(120*time.Hour), 45)
+	nativeCheckRun(t, d, native, owner, nativeID, before, weekly, nativeCheckQuota("private-native-omitted", end.Add(120*time.Hour), 16))
+	nativeCheckRun(t, d, native, owner, nativeID, end, weekly)
+
+	code, body, _ := d.hc.do(http.MethodPost, ops.RESTPrefix+ops.OpSettingsSet, batchArgs(ops.SettingChange{Key: "otel", Value: "on"},
+		ops.SettingChange{Key: "otel_endpoint", Value: r.url}, ops.SettingChange{Key: "otel_headers", Value: "X-Usage-Test: " + credential}), root)
+	if code != http.StatusOK {
+		t.Fatalf("enable metrics: %d %s", code, body)
+	}
+	code, body, _ = d.hc.do(http.MethodPost, ops.RESTPrefix+ops.OpUsageList, ops.UsageListArgs{Section: "accounts"}, root)
+	var result ops.UsageListResult
+	if err := json.Unmarshal([]byte(body), &result); code != http.StatusOK || err != nil {
+		t.Fatalf("read forecasts: status %d, decode %v", code, err)
+	}
+	type forecast struct {
+		used, risk, coverage float64
+		demand               *float64
+		evidence             string
+	}
+	checks := map[[2]string]forecast{
+		{measuredID, "general"}:                  {35, 1, 21600, new(35.0), "measured"},
+		{measuredID, "codex.primary"}:            {100, 3, 21600, new(102.5), "measured"},
+		{measuredID, "codex.secondary"}:          {19, 1, 7200, new(19.0), "measured"},
+		{measuredID, "private-exhausted-window"}: {100, 3, 0, nil, "measured"},
+		{measuredID, "private-full-history"}:     {100, 3, 21600, new(105.0), "measured"},
+		{nativeID, "general"}:                    {45, 1, 21600, new(45.0), "if_unchanged"},
+	}
+	series := map[[2]string]forecast{}
+	for _, a := range result.Accounts {
+		for i, w := range a.Windows {
+			key := [2]string{a.ID, w.Scope}
+			want, ok := checks[key]
+			if !ok {
+				continue
+			}
+			insight := a.WindowInsights[i]
+			f := insight.ResetForecast
+			if f == nil || f.UsedPercent == nil || *f.UsedPercent != want.used ||
+				(f.DemandPercent == nil) != (want.demand == nil) || want.demand != nil && *f.DemandPercent != *want.demand ||
+				f.CoveredMS != int64(want.coverage*1000) || f.Evidence != want.evidence {
+				t.Fatalf("API allowance %s %s did not resolve to the expected forecast: %+v", a.Provider, w.Scope, f)
+			}
+			if a.MetricAccount == "" || insight.MetricWindow == "" {
+				t.Fatal("an API allowance has no opaque metric keys")
+			}
+			series[[2]string{a.MetricAccount, insight.MetricWindow}] = want
+			delete(checks, key)
+		}
+	}
+	if len(checks) != 0 {
+		t.Fatalf("%d forecast fixtures were missing in the API", len(checks))
+	}
+	for range 2 {
+		msg := r.next(t)
+		for _, secret := range []string{credential, owner, reader, peer, native, measuredID, nativeID, staleID, "private-reset-", "private-exhausted-window", "private-full-history", "private-missing-history", "private-native-omitted", "fixture@example.test", "fixture-quota-pane"} {
+			if strings.Contains(msg.Text, secret) {
+				t.Fatal("private data reached the OTLP receiver")
+			}
+		}
+		type value struct {
+			amount float64
+			unit   string
+		}
+		wantPoints := map[[3]string]value{}
+		for key, f := range series {
+			wantPoints[[3]string{key[0], key[1], "consumed"}] = value{f.used, "%"}
+			if f.demand != nil {
+				wantPoints[[3]string{key[0], key[1], "demand"}] = value{*f.demand, "%"}
+			}
+			wantPoints[[3]string{key[0], key[1], "risk"}] = value{f.risk, "1"}
+			if f.coverage > 0 {
+				wantPoints[[3]string{key[0], key[1], "coverage"}] = value{f.coverage, "s"}
+			}
+		}
+		for _, p := range msg.Gauges {
+			kind, ok := strings.CutPrefix(p.Name, "minion.usage.reset_forecast_")
+			if !ok {
+				continue
+			}
+			id := [2]string{p.Attrs["minion.usage.account"], p.Attrs["minion.usage.window"]}
+			key := [3]string{id[0], id[1], kind}
+			want, ok := wantPoints[key]
+			if !ok || p.Value != want.amount || p.Unit != want.unit || p.Attrs["minion.usage.evidence"] != series[id].evidence ||
+				len(p.Attrs) != 5 || p.Attrs["minion.usage.provider"] == "" || p.Attrs["minion.usage.scope"] == "" {
+				t.Errorf("unexpected or duplicate point for %s: %v %s with %v", p.Name, p.Value, p.Unit, p.Attrs)
+			}
+			delete(wantPoints, key)
+		}
+		if len(wantPoints) != 0 || r.wrong.Load() != 0 {
+			t.Fatalf("collector missed %d forecast points and received %d invalid requests", len(wantPoints), r.wrong.Load())
+		}
+	}
+}
+
 func usageTrendIdentity(t *testing.T, msg otlptest.MetricBatch) [2]string {
 	t.Helper()
 	for _, p := range msg.Gauges {

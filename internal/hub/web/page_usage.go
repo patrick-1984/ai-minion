@@ -156,6 +156,7 @@ type usageWindowView struct {
 	WeekPosition, WeekText, ResetIn               string
 	Rate, RateState, ForecastBasis                string
 	Forecasts                                     []usageForecastView
+	ResetForecast                                 *usageResetForecastView
 	ResetBrief                                    string
 	Measured                                      string
 	Brief, Bar                                    string
@@ -780,6 +781,11 @@ func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 		// Display only measured current values in the comparison columns.
 		card.Windows = p.windowViews(a.Windows, a.ObservedAt, a.Provider, a.WindowInsights)
 		for i, w := range a.Windows {
+			var forecast *ops.UsageResetForecast
+			if i < len(a.WindowInsights) {
+				forecast = a.WindowInsights[i].ResetForecast
+			}
+			card.Windows[i].ResetForecast = new(describeUsageResetForecast(forecast))
 			if w.ResetsAt != nil && *w.ResetsAt <= now.UnixMilli() {
 				continue
 			}

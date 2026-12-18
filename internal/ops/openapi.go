@@ -31,7 +31,9 @@ func OpenAPI() ([]byte, error) { return Default.OpenAPI() }
 //
 // The reflection follows encoding/json: JSON tags name the members, embedded
 // structs are flattened, a member with omitempty or omitzero, or of a pointer
-// type, is optional. Times are strings in date-time format, json.RawMessage
+// type, is optional by default. An explicit openapi:"required,nullable" tag
+// describes a field that is always present but may hold JSON null.
+// Times are strings in date-time format, json.RawMessage
 // and interfaces are any value. A struct type that has its own MarshalJSON is
 // described by its fields (the catalog's marshalers only keep arrays from
 // being null and write embedded members flat). The values an enumeration
@@ -364,6 +366,9 @@ func (g *apiGen) object(t reflect.Type) map[string]any {
 		if f.quoted {
 			s = map[string]any{"type": "string"}
 		}
+		if f.nullable {
+			s = map[string]any{"anyOf": []any{s, map[string]any{"type": "null"}}}
+		}
 		props[f.name] = s
 		if !f.optional {
 			required = append(required, f.name)
@@ -381,6 +386,7 @@ type apiField struct {
 	name     string
 	typ      reflect.Type
 	optional bool // omitempty, omitzero or a pointer, unless tagged openapi:"required"
+	nullable bool // nil encodes as an explicit JSON null
 	quoted   bool // the ",string" option
 }
 
@@ -428,12 +434,14 @@ func structFields(t reflect.Type) []apiField {
 				continue
 			}
 			o := strings.Split(opts, ",")
+			api := strings.Split(f.Tag.Get("openapi"), ",")
 			depthOf[name] = depth
 			optional := f.Type.Kind() == reflect.Pointer || slices.Contains(o, "omitempty") || slices.Contains(o, "omitzero")
 			best[name] = apiField{
 				name:     name,
 				typ:      f.Type,
-				optional: optional && f.Tag.Get("openapi") != "required",
+				optional: optional && !slices.Contains(api, "required"),
+				nullable: slices.Contains(api, "nullable"),
 				quoted:   slices.Contains(o, "string"),
 			}
 		}

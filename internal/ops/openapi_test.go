@@ -144,6 +144,7 @@ type apiProbe struct {
 	Count   int                 `json:"count,omitempty"`
 	Big     int64               `json:"big,string"`
 	Ptr     *apiInner           `json:"ptr"`
+	Level   *float64            `json:"level" openapi:"required,nullable"`
 	At      Timestamp           `json:"at"`
 	Raw     json.RawMessage     `json:"raw,omitempty"`
 	List    []apiInner          `json:"list"`
@@ -182,7 +183,7 @@ func TestOpenAPIReflection(t *testing.T) {
 	if !ok {
 		t.Fatalf("no schema apiProbe in %s", doc)
 	}
-	if got, want := strings.Join(s.Required, ","), "NoTag,at,big,list,name,shared"; got != want {
+	if got, want := strings.Join(s.Required, ","), "NoTag,at,big,level,list,name,shared"; got != want {
 		t.Errorf("required = %s, want %s", got, want)
 	}
 	want := map[string]map[string]any{
@@ -191,6 +192,7 @@ func TestOpenAPIReflection(t *testing.T) {
 		"count":   {"type": "integer"},
 		"big":     {"type": "string"},
 		"ptr":     {"$ref": "#/components/schemas/apiInner"},
+		"level":   {"anyOf": []any{map[string]any{"type": "number"}, map[string]any{"type": "null"}}},
 		"at":      {"type": "string", "format": "date-time"},
 		"raw":     {},
 		"list":    {"type": "array", "items": map[string]any{"$ref": "#/components/schemas/apiInner"}},
@@ -220,7 +222,7 @@ func TestOpenAPIReflection(t *testing.T) {
 	for _, p := range get["parameters"].([]any) {
 		names = append(names, p.(map[string]any)["name"].(string))
 	}
-	if got, want := strings.Join(names, ","), "NoTag,at,big,count,name,ptr.id,ptr.when,shared"; got != want {
+	if got, want := strings.Join(names, ","), "NoTag,at,big,count,level,name,ptr.id,ptr.when,shared"; got != want {
 		t.Errorf("query parameters = %s, want %s", got, want)
 	}
 	if got := get["x-minion-query-unsupported"]; !reflect.DeepEqual(got, []any{"any", "blob", "by_name", "list", "raw"}) {

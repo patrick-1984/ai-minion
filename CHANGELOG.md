@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.28
+
+- [At reset](docs/guides/usage.md#estimate-at-reset) projects where each allowance will finish at the last six hours' rate. Subscriptions, Accounts, the Hub API and configured OpenTelemetry metrics share the same calculation. Shorter histories and conditional estimates are marked.
+- Click or tap a Usage row to open its details. The original button, links, editing, text selection and bulk actions remain available. This release updates only the Hub image.
+
 ## v0.35.27
 
 - On wide screens, Subscriptions and Accounts keep an older reading's age and budget gap together on one line. This release updates only the Hub image.

@@ -86,6 +86,22 @@ type UsageForecast struct {
 	Status      string   `json:"status"`         // estimated, if_unchanged, reset, stale, early, unknown
 }
 
+// UsageResetForecast projects an allowance's usage immediately before its
+// current reset using up to six hours of comparable balance history.
+type UsageResetForecast struct {
+	Status        string   `json:"status"`             // estimated, exhausted, insufficient_history, stale, reset, unknown
+	Evidence      string   `json:"evidence,omitempty"` // measured, native_reported, if_unchanged
+	LookbackHours int      `json:"lookback_hours"`
+	From          int64    `json:"from,omitempty"`
+	To            int64    `json:"to,omitempty"`
+	CoveredMS     int64    `json:"covered_ms,omitempty"`
+	Partial       bool     `json:"partial,omitempty"`
+	UsedPoints    *float64 `json:"used_points,omitempty"`
+	UsedPercent   *float64 `json:"used_percent" openapi:"required,nullable"`
+	DemandPercent *float64 `json:"demand_percent" openapi:"required,nullable"`
+	Risk          string   `json:"risk,omitempty"` // green, red
+}
+
 // UsageLookback compares the measured change ending at the last reading
 // with an even budget for the actual interval, not a calendar hour.
 type UsageLookback struct {
@@ -125,20 +141,21 @@ type UsageNativeCheck struct {
 // UsageWindowInsight belongs to one window of an authorized account row,
 // at the same index. It is never accepted from a Worker as a measurement.
 type UsageWindowInsight struct {
-	MetricWindow        string            `json:"metric_window,omitempty"` // opaque OpenTelemetry allowance key
-	NativeCheck         *UsageNativeCheck `json:"native_check,omitempty"`
-	Reading             string            `json:"reading"` // current, older, reset, unknown
-	ExpectedUsedPercent *float64          `json:"expected_used_percent"`
-	BudgetDeltaPoints   *float64          `json:"budget_delta_points"`
-	Lookbacks           []UsageLookback   `json:"lookbacks"`
-	MeasuredAt          int64             `json:"measured_at"`
-	ResetInMS           *int64            `json:"reset_in_ms"`
-	ElapsedPercent      *float64          `json:"elapsed_percent"`
-	WeekPositionPercent *float64          `json:"week_position_percent,omitempty"`
-	PaceDeltaPercent    *float64          `json:"pace_delta_percent"`
-	Pace                string            `json:"pace"`            // too_fast, too_slow, on_target, exhausted, stale, early, unknown
-	Basis               string            `json:"basis,omitempty"` // cycle_average, recent_trend, exhausted
-	Forecasts           []UsageForecast   `json:"forecasts"`
+	MetricWindow        string              `json:"metric_window,omitempty"` // opaque OpenTelemetry allowance key
+	NativeCheck         *UsageNativeCheck   `json:"native_check,omitempty"`
+	ResetForecast       *UsageResetForecast `json:"reset_forecast,omitempty"`
+	Reading             string              `json:"reading"` // current, older, reset, unknown
+	ExpectedUsedPercent *float64            `json:"expected_used_percent"`
+	BudgetDeltaPoints   *float64            `json:"budget_delta_points"`
+	Lookbacks           []UsageLookback     `json:"lookbacks"`
+	MeasuredAt          int64               `json:"measured_at"`
+	ResetInMS           *int64              `json:"reset_in_ms"`
+	ElapsedPercent      *float64            `json:"elapsed_percent"`
+	WeekPositionPercent *float64            `json:"week_position_percent,omitempty"`
+	PaceDeltaPercent    *float64            `json:"pace_delta_percent"`
+	Pace                string              `json:"pace"`            // too_fast, too_slow, on_target, exhausted, stale, early, unknown
+	Basis               string              `json:"basis,omitempty"` // cycle_average, recent_trend, exhausted
+	Forecasts           []UsageForecast     `json:"forecasts"`
 }
 
 type UsageAccountRow struct {
