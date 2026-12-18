@@ -274,7 +274,7 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 		// Where it can never be read, unknown access is no evidence against
 		// the observation's own explicit attribution.
 		unverified := (base.Harness == "claude" || base.Harness == "codex") && base.AccountID == "" &&
-			!(read.NoProcessAccess && base.AuthMode == "unknown")
+			(!read.NoProcessAccess || base.AuthMode != "unknown")
 		conflict := (base.AuthMode == "api" || unverified) && n.AuthMode == "subscription"
 		if conflict {
 			n.AuthMode, n.AccountID, n.Provider, n.CustomEndpoint = base.AuthMode, base.AccountID, base.Provider, base.CustomEndpoint
