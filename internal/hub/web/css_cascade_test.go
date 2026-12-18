@@ -16,6 +16,7 @@ package web
 // Shared browser checks.
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -56,6 +57,8 @@ type cssRule struct {
 }
 
 var cssComment = regexp.MustCompile(`(?s)/\*.*?\*/`)
+var cssQuery = regexp.MustCompile(`^@(media|container)(?:\s+\w+)?\s*(\(.*\))$`)
+var cssWidth = regexp.MustCompile(`^\(\s*(min|max)-width:\s*(\d+)px\s*\)$`)
 
 // parseCSS reads the rules of a style sheet, with @media and @container (min-width|max-width) blocks.
 func parseCSS(t *testing.T, src string) []cssRule {
@@ -87,10 +90,22 @@ func parseCSS(t *testing.T, src string) []cssRule {
 			body := s[open+1 : end-1]
 			s = s[end:]
 			if strings.HasPrefix(head, "@media") || strings.HasPrefix(head, "@container") {
-				if m := regexp.MustCompile(`^@(media|container)\s*\(\s*(min|max)-width:\s*(\d+)px\s*\)\s*$`).FindStringSubmatch(head); m != nil {
-					v, _ := strconv.Atoi(m[3])
-					nb := b
-					switch m[1] + m[2] {
+				m := cssQuery.FindStringSubmatch(head)
+				if m == nil {
+					if strings.HasPrefix(head, "@container") {
+						t.Fatalf("the cascade evaluator does not understand %q", head)
+					}
+					continue
+				}
+				nb, supported := b, true
+				for _, condition := range strings.Split(m[2], " and ") {
+					width := cssWidth.FindStringSubmatch(condition)
+					if width == nil {
+						supported = false
+						break
+					}
+					v, _ := strconv.Atoi(width[2])
+					switch m[1] + width[1] {
 					case "mediamin":
 						nb.minW = v
 					case "mediamax":
@@ -100,10 +115,12 @@ func parseCSS(t *testing.T, src string) []cssRule {
 					case "containermax":
 						nb.cMaxW = v
 					}
+				}
+				if supported {
 					walk(body, nb)
-				} else if strings.HasPrefix(head, "@container") {
+				} else if m[1] == "container" {
 					t.Fatalf("the cascade evaluator does not understand %q", head)
-				} // another media query (colour scheme, motion, print) is not a width and is skipped
+				}
 				continue
 			}
 			if strings.HasPrefix(head, "@") {
@@ -127,6 +144,47 @@ func parseCSS(t *testing.T, src string) []cssRule {
 	}
 	walk(src, bounds{})
 	return rules
+}
+
+func TestUsageDesktopPaceTrackFitsRateAndGap(t *testing.T) {
+	css, err := staticFiles.ReadFile("static/usage.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := parseCSS(t, string(css))
+	for _, id := range []string{"usage-subscriptions", "usage-accounts"} {
+		table := el("table", "usage-table", "id", id)
+		for _, width := range []int{390, 768, 1024} {
+			if tracks := valueAt(rules, "--usage-tracks", table, nil, width); tracks != "" {
+				t.Errorf("#%s at %dpx uses desktop tracks on a narrow screen", id, width)
+			}
+		}
+		// The live stale rate needed 242px including the gap and indent at
+		// 13px. Reserve more on wide displays for longer ages and rates.
+		for _, fixture := range []struct{ width, need int }{
+			{1260, 116}, {1541, 116}, {1599, 116}, {1600, 232}, {1761, 248}, {2100, 256}, {2400, 272}, {3486, 300},
+		} {
+			value := valueAt(rules, "--usage-tracks", table, nil, fixture.width)
+			tracks := splitTop(value, ' ')
+			if len(tracks) < 6 {
+				t.Fatalf("#%s at %dpx has no Pace track in %q", id, fixture.width, value)
+			}
+			pace := strings.TrimSpace(tracks[5])
+			var capacity, minimum, share, maximum float64
+			if n, err := fmt.Sscanf(pace, "clamp(%frem, %fcqi, %frem)", &minimum, &share, &maximum); n == 3 && err == nil {
+				capacity = max(minimum*16, min(share*float64(fixture.width)/100, maximum*16))
+			} else if n, err := fmt.Sscanf(pace, "%frem", &minimum); n == 1 && err == nil {
+				capacity = minimum * 16
+			} else {
+				t.Fatalf("#%s at %dpx has an unsupported Pace track width %q", id, fixture.width, pace)
+			}
+			if fixture.width < 1600 && capacity != float64(fixture.need) {
+				t.Errorf("#%s at %dpx gives compact Pace %.1fpx, want %dpx", id, fixture.width, capacity, fixture.need)
+			} else if capacity < float64(fixture.need) {
+				t.Errorf("#%s at %dpx caps Pace at %.1fpx, need room for at least %dpx", id, fixture.width, capacity, fixture.need)
+			}
+		}
+	}
 }
 
 // splitTop splits s at sep outside parentheses, brackets and quotes.

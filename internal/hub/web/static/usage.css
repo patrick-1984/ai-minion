@@ -370,7 +370,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 /* A complete comparison row for each limit. Keep the titles on the same
    tracks so a second model never drifts into another allowance's forecast. */
 @container usage (min-width: 1260px) {
-  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(7.5rem, 9.25rem) minmax(4rem, 1fr) 3.8rem 4.3rem 5.7rem 13.75rem repeat(3, 4.2rem); }
+  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(7.5rem, 9.25rem) minmax(4rem, 1fr) 3.8rem 4.3rem 5.7rem 16.5rem repeat(3, 4.2rem); }
   #usage-subscriptions .usage-limits-cell, #usage-accounts .usage-account-usage { width: 57%; }
   #usage-subscriptions th[scope="row"], #usage-accounts th[scope="row"] { width: 15%; }
   .usage-page :is(.usage-limit, .usage-limit-titles) {
@@ -482,7 +482,8 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 .usage-history-entry [data-pace="too_slow"], .usage-lookbacks [data-pace="too_slow"] { color: var(--positive); }
 @container usage (min-width: 2100px) {
   #usage-subscriptions, #usage-accounts {
-    --usage-tracks: minmax(8rem, 11rem) minmax(7rem, 1fr) 4rem 5rem 6.3rem 14.5rem 15.5rem repeat(3, 5rem);
+    /* Leave room for the reading age and gap while the meter takes the remaining space. */
+    --usage-tracks: minmax(8rem, 11rem) minmax(4rem, 1fr) 4rem 5rem 6.3rem clamp(17rem, 12cqi, 20rem) 15.5rem repeat(3, 5rem);
   }
   #usage-subscriptions .usage-limits-cell, #usage-accounts .usage-account-usage { width: 63%; }
   .usage-past-title { display: block; }
@@ -561,8 +562,8 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 @container usage (min-width: 1541px) {
   #usage-subscriptions .usage-xl { min-width: 6rem; }
 }
-@container usage (min-width: 1541px) and (max-width: 1760px) {
-  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3.6rem, 1fr) 3.25rem 3.75rem 5.3rem 12.75rem repeat(3, 3.85rem); }
+@container usage (min-width: 1600px) and (max-width: 1760px) {
+  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3.6rem, 1fr) 3.25rem 3.75rem 5.3rem 14.5rem repeat(3, 3.85rem); }
 }
 .usage-series .copy-field { margin: 4px 0 10px; }
 .usage-series .copy-value { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
