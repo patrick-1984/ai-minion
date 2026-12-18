@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.31
+
+- A managed Claude Code session that its terminal's own start command resumes (for example a workbench pane running `bash -c "...; claude --resume <conversation>; ..."`) is now restarted on the new version after an update, like a Codex session of the same kind. Before, these sessions were reported as **Custom launch settings**. Claude restarts itself with its own restart command. If it leaves instead, the terminal's start command runs again in the same pane. Any other launch keeps today's answer.
+- A Claude Code release that the scheduled `claude update` already installed is used for this restart directly. The Worker no longer waits to install the channel's newest release itself first.
+- This release updates the Linux Worker archives and the Linux packages.
+
 ## v0.35.30
 
 - A Linux Worker now [keeps Claude Code and Codex current](docs/guides/usage.md) by itself: about every six hours it runs the vendor's own updater (`claude update`, `codex update`) for the installations it can verify. Running sessions are not touched by the install. It is on by default; the Harnesses page shows the last outcome and the next check per Worker and has the switch, and `harness_updates` is the local switch. A pinned Codex release is left alone.

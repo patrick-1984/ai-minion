@@ -1074,6 +1074,19 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 <!-- transition {"id":"subscription-monitors.codex-restart-options","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"build-restart","outcome":"refused","stay":"The update stays installed.","expect":{"promptReplayed":false},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go"],"paths":["internal/worker/agent/usage_maintenance_standalone_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestCodexRestartOptionsRefuseUntypedLaunches","via":["test"],"logs":[],"noLog":"A pure function; the test reads its result."} -->
 
+### Requirement: Restart a managed Claude Code that its pane start command resumes
+
+A managed Claude Code SHALL also be eligible for the verified native restart when its pane's own start command, a system shell -c script, resumes exactly this conversation once and the process runs below the pane through system shells in the terminal's foreground group. If Claude leaves instead of restarting in place, tmux SHALL rerun the start command in the same pane once the script has ended; otherwise nothing more happens. An installed newer release SHALL be the restart target.
+
+#### Scenario: Restart a wrapped Claude in place or through its start command
+
+- **WHEN** the scheduled updater installed a newer Claude Code and a managed, idle Claude in a wrapped pane restarts in place, leaves, names another conversation than its start command, shares the start command with a second invocation, or neither restarts nor leaves
+- **THEN** the Worker reports resumed (same pane, a new pane process when it left), launch_config for the two mismatched shapes, and uncertain without a respawn for the last
+
+[Source](../../../internal/worker/agent/usage_maintenance_respawn_linux.go) · [TestUsageMaintenanceClaudeWrappedPane](../../../internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.claude-wrapped-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-claude","outcome":"resumed","expect":{"samePane":true,"sameConversation":true,"respawnWithoutExit":false},"source":["code:internal/worker/agent/usage_maintenance_respawn_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/agent/usage_maintenance_install_linux.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go::TestUsageMaintenanceClaudeWrappedPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
 ### Requirement: Treat a quiet attached session as unattended for guarded monitor input
 
 Guarded monitor input (context clear, quota prompt, harness restart) SHALL treat a session as unattended when no client is attached or its clients sent no key input for 10 minutes, checked again in the terminal host's own command queue with the keys. A tmux that cannot compare formats SHALL keep the detached-only rule. All other evidence stays required.
