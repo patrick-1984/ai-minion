@@ -44,6 +44,8 @@ type monitorSession struct {
 	session term.Session
 	pane    term.PaneRef
 	process monitorProcess
+	// starts reads the pane's start command where the host can (tmux).
+	starts paneStartHost
 }
 
 func (e *Executor) monitorHost() (usageMonitorHost, bool) {
@@ -104,7 +106,8 @@ func locateMonitorProcess(ctx context.Context, host usageMonitorHost, workerID s
 		if requireBinding && binding != target.Binding {
 			return monitorSession{}, "changed"
 		}
-		return monitorSession{session, pane.Ref, process}, ""
+		starts, _ := host.(paneStartHost)
+		return monitorSession{session: session, pane: pane.Ref, process: process, starts: starts}, ""
 	}
 	return monitorSession{}, "unavailable"
 }
@@ -511,4 +514,9 @@ func (e *Executor) runUsageMonitor(ctx context.Context, rq Request, op ops.Op, d
 	}
 	outcome, reason := runClaudeMonitor(ctx, current.process, target, recheck)
 	return monitorOutcome(outcome, reason)
+}
+
+// paneStartHost reads a pane's start command and start directory.
+type paneStartHost interface {
+	UsageMonitorStart(context.Context, term.PaneRef) (string, string, bool)
 }

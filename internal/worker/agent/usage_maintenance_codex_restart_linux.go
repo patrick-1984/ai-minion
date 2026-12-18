@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -30,13 +29,13 @@ const (
 	// codexRestartIdle is the shortest time without lifecycle activity
 	// (a turn start or end, a session start) before a restart.
 	codexRestartIdle = 2 * time.Minute
-	// codexRestartExit bounds the wait for Codex to leave after /quit.
-	codexRestartExit = 5 * time.Second
+	// harnessRestartExit bounds the wait for Codex to leave after /quit.
+	harnessRestartExit = 5 * time.Second
 	// codexRestartConfirm bounds the wait for the resumed conversation.
 	codexRestartConfirm = 10 * time.Second
-	// codexRespawnConfirm bounds it when tmux runs the pane's start
+	// harnessRespawnConfirm bounds it when tmux runs the pane's start
 	// command again, which can prepare an environment first.
-	codexRespawnConfirm = 25 * time.Second
+	harnessRespawnConfirm = 25 * time.Second
 	// codexComposerPrompt is the prompt of Codex's editor row.
 	codexComposerPrompt = "› "
 )
@@ -241,18 +240,11 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		plan.args = append([]string{launcher, "resume", plan.conversation}, typed...)
 		plan.line = strings.Join(plan.args, " ")
 	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && paneProc.Foreground():
-		start, startDir, ok := host.UsageMonitorStart(ctx, current.pane)
-		if !ok || !sameStartCommand(start, paneProc.Args) || !codexConversationID.MatchString(plan.conversation) ||
-			!startResumesOnly(paneProc.Args[2], plan.conversation) {
+		wrapped, ok := wrappedPane(ctx, current, "codex", plan.conversation, codexResumeOf)
+		if !ok || !codexConversationID.MatchString(plan.conversation) {
 			return codexRestartPlan{}, store.HarnessState{}, restartManual
 		}
-		if startDir == "" {
-			startDir = procCwd(paneProc.PID)
-		}
-		if startDir == "" {
-			return codexRestartPlan{}, store.HarnessState{}, restartLater
-		}
-		plan.respawn, plan.start, plan.startDir = true, start, startDir
+		plan.respawn, plan.start, plan.startDir = true, wrapped.start, wrapped.dir
 		plan.args = args
 	default:
 		return codexRestartPlan{}, store.HarnessState{}, restartManual
@@ -313,156 +305,6 @@ func parseCodexResume(args []string) (string, []string, bool) {
 		}
 	}
 	return id, options, id != ""
-}
-
-// sameStartCommand: tmux reruns the pane's start command, so it must be
-// what started the running pane process: the shell's -c string itself, or
-// the same argv written as one command line.
-func sameStartCommand(start string, argv []string) bool {
-	if start == argv[2] {
-		return true
-	}
-	words, ok := shellWords(start)
-	return ok && slices.Equal(words, argv)
-}
-
-// startResumesOnly reports whether a start script runs exactly one Codex,
-// as "codex resume ... <id>" of the given conversation, and names no other
-// resume. A script with command substitution, a here-document or
-// unbalanced quotes is not read.
-func startResumesOnly(script, id string) bool {
-	commands, ok := shellCommands(script)
-	if !ok {
-		return false
-	}
-	codex, resumes := 0, 0
-	for _, words := range commands {
-		for _, w := range words {
-			if w == "resume" || w == "--resume" || strings.HasPrefix(w, "--resume=") {
-				resumes++
-			}
-		}
-		i := 0
-		for i < len(words) && (words[i] == "exec" || words[i] == "!" || words[i] == "command" || strings.Contains(words[i], "=") && !strings.HasPrefix(words[i], "-")) {
-			i++
-		}
-		if i >= len(words) || filepath.Base(words[i]) != "codex" {
-			continue
-		}
-		codex++
-		resumed, _, ok := parseCodexResume(append([]string{"codex"}, words[i+1:]...))
-		if !ok || resumed != id {
-			return false
-		}
-	}
-	return codex == 1 && resumes == 1
-}
-
-// shellWords splits one command line into words (quotes and backslashes,
-// no operators). It refuses anything it cannot read literally.
-func shellWords(line string) ([]string, bool) {
-	commands, ok := shellCommands(line)
-	if !ok || len(commands) != 1 {
-		return nil, false
-	}
-	return commands[0], true
-}
-
-// shellCommands splits a POSIX shell script into simple commands of literal
-// words. Separators: ; & | && || newline, ( ) { } and the keywords that
-// open or close a compound command. Comments are skipped. Command
-// substitution, backquotes, here-documents and unbalanced quotes refuse.
-func shellCommands(script string) ([][]string, bool) {
-	var commands [][]string
-	var words []string
-	var word strings.Builder
-	inWord := false
-	flushWord := func() {
-		if inWord {
-			words = append(words, word.String())
-			word.Reset()
-			inWord = false
-		}
-	}
-	flushCommand := func() {
-		flushWord()
-		if len(words) > 0 {
-			commands = append(commands, words)
-			words = nil
-		}
-	}
-	keywords := map[string]bool{"if": true, "then": true, "else": true, "elif": true, "fi": true, "do": true, "done": true,
-		"while": true, "until": true, "{": true, "}": true}
-	rs := []rune(script)
-	for i := 0; i < len(rs); i++ {
-		r := rs[i]
-		switch {
-		case r == '\\':
-			if i+1 >= len(rs) {
-				return nil, false
-			}
-			i++
-			if rs[i] != '\n' {
-				word.WriteRune(rs[i])
-				inWord = true
-			}
-		case r == '\'':
-			j := i + 1
-			for j < len(rs) && rs[j] != '\'' {
-				j++
-			}
-			if j >= len(rs) {
-				return nil, false
-			}
-			word.WriteString(string(rs[i+1 : j]))
-			inWord, i = true, j
-		case r == '"':
-			j := i + 1
-			for ; j < len(rs) && rs[j] != '"'; j++ {
-				switch rs[j] {
-				case '`':
-					return nil, false
-				case '$':
-					if j+1 < len(rs) && rs[j+1] == '(' {
-						return nil, false
-					}
-				case '\\':
-					if j+1 < len(rs) && strings.ContainsRune("\"\\$`", rs[j+1]) {
-						j++
-					}
-				}
-				word.WriteRune(rs[j])
-			}
-			if j >= len(rs) {
-				return nil, false
-			}
-			inWord, i = true, j
-		case r == '`' || r == '$' && i+1 < len(rs) && rs[i+1] == '(' || r == '<' && i+1 < len(rs) && rs[i+1] == '<':
-			return nil, false
-		case r == '#' && !inWord:
-			for i < len(rs) && rs[i] != '\n' {
-				i++
-			}
-			flushCommand()
-		case r == ';' || r == '&' || r == '|' || r == '\n' || r == '(' || r == ')':
-			flushCommand()
-		case r == ' ' || r == '\t':
-			flushWord()
-			if n := len(words); n > 0 && keywords[words[n-1]] && n == 1 {
-				words = nil
-			}
-		default:
-			word.WriteRune(r)
-			inWord = true
-		}
-	}
-	flushCommand()
-	for i := range commands {
-		for len(commands[i]) > 0 && keywords[commands[i][0]] {
-			commands[i] = commands[i][1:]
-		}
-	}
-	return commands, true
 }
 
 // codexIdleEvidence requires the lifecycle evidence of the same process and
@@ -554,7 +396,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	if !ok || !holds || !m.executor.monitorUnattended(ctx, original) || !host.UsageMonitorInputSupported() {
 		return result
 	}
-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < codexRestartExit+codexRestartConfirm+5*time.Second {
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < harnessRestartExit+codexRestartConfirm+5*time.Second {
 		return result
 	}
 	inst := codexHarnessInstallation(c, "")
@@ -579,7 +421,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	if reason != "" || !shared(ctx, original.session.Name) {
 		return result
 	}
-	if deadline, _ := ctx.Deadline(); plan.respawn && time.Until(deadline) < codexRestartExit+codexRespawnConfirm+5*time.Second {
+	if deadline, _ := ctx.Deadline(); plan.respawn && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirm+5*time.Second {
 		return result
 	}
 	unlock, err := m.executor.locks.Lock(ctx, PaneKey(original.pane.ID), 0)
@@ -675,7 +517,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	if plan.respawn {
 		// tmux runs the pane's own start command again in the same pane.
 		err = host.RespawnUsageMonitor(ctx, plan.shell, checked.session.HostID, checked.session.Name, plan.start, plan.startDir)
-		confirm = codexRespawnConfirm
+		confirm = harnessRespawnConfirm
 	} else {
 		err = host.ResumeUsageMonitorShell(ctx, plan.shell, checked.session.HostID, checked.session.Name, plan.line)
 	}
@@ -689,7 +531,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 // awaitCodexExit waits until the Codex process is gone and its shell is
 // the pane's foreground again.
 func (m *usageMaintenanceRun) awaitCodexExit(ctx context.Context, original monitorSession, plan codexRestartPlan) bool {
-	wait, stop := context.WithTimeout(ctx, codexRestartExit)
+	wait, stop := context.WithTimeout(ctx, harnessRestartExit)
 	defer stop()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()

@@ -53,7 +53,7 @@ func TestCodexResumeAndStartCommandParsing(t *testing.T) {
 		{"unbalanced quote", wrapped + ` "`, id, false},
 		{"variable id", `codex resume "$ID"`, id, false},
 	} {
-		if got := startResumesOnly(tc.script, tc.id); got != tc.ok {
+		if got := startResumesOnly(tc.script, "codex", tc.id, codexResumeOf); got != tc.ok {
 			t.Errorf("%s: start resumes only = %v, want %v", tc.name, got, tc.ok)
 		}
 	}

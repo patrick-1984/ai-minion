@@ -2604,6 +2604,7 @@ internal/worker/agent/usage_context_clear_other.go	runtime	worker-session-operat
 internal/worker/agent/usage_credential_boundary_test.go	test	worker-usage
 internal/worker/agent/usage_enrollment_verification_test.go	test	worker-usage
 internal/worker/agent/usage_maintenance.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_restart_linux.go	runtime	worker-session-operations
@@ -2614,6 +2615,7 @@ internal/worker/agent/usage_maintenance_install_linux.go	runtime	worker-session-
 internal/worker/agent/usage_maintenance_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_other.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_respawn_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_standalone_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_standalone_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_monitor.go	runtime	worker-session-operations

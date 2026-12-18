@@ -210,6 +210,22 @@ func accountServer(home, version string, dedicated, signedOut, stdio bool) {
 }
 
 func claudeConsole(home, version string) {
+	// A process whose arguments differ from its pane's start command: it
+	// replaces itself with a resume of another conversation.
+	if other, err := os.ReadFile(filepath.Join(home, "claude-swap.fixture")); err == nil && os.Getenv("FIXTURE_SWAPPED") == "" {
+		self, _ := os.Readlink("/proc/self/exe")
+		args := []string{os.Args[0]}
+		for i := 1; i < len(os.Args); i++ {
+			if os.Args[i] == "--resume" || os.Args[i] == "-r" {
+				i++
+				continue
+			}
+			args = append(args, os.Args[i])
+		}
+		_ = syscall.Exec(self, append(args, "--resume", strings.TrimSpace(string(other))), append(os.Environ(), "FIXTURE_SWAPPED=1"))
+		os.Exit(6)
+	}
+	record(home, "claude-start", strings.Join(os.Args[1:], " ")+" @"+version)
 	cmd := exec.Command("/usr/bin/stty", "raw", "-echo")
 	cmd.Stdin = os.Stdin
 	if cmd.Run() != nil {
@@ -248,6 +264,19 @@ func claudeConsole(home, version string) {
 		if string(draft) != "/restart" {
 			return
 		}
+		if _, err := os.Stat(filepath.Join(home, "restart-ignored.fixture")); err == nil {
+			// The restart neither happens in place nor leaves.
+			draft = nil
+			paint()
+			continue
+		}
+		if _, err := os.Stat(filepath.Join(home, "restart-exits.fixture")); err == nil {
+			// The restart leaves Claude; its launcher would start it again.
+			restore := exec.Command("/usr/bin/stty", "sane")
+			restore.Stdin = os.Stdin
+			_ = restore.Run()
+			return
+		}
 		launcher := filepath.Join(home, ".local", "bin", "claude")
 		id := conversation
 		if _, err := os.Stat(filepath.Join(home, "wrong-resume.fixture")); err == nil {
@@ -255,9 +284,13 @@ func claudeConsole(home, version string) {
 		}
 		args := []string{launcher, "--resume", id}
 		if _, err := os.Stat(filepath.Join(home, "lost-model.fixture")); os.IsNotExist(err) {
-			for _, arg := range os.Args[1:] {
-				if arg != "--continue" && arg != "-c" {
-					args = append(args, arg)
+			for i := 1; i < len(os.Args); i++ {
+				switch os.Args[i] {
+				case "--continue", "-c":
+				case "--resume", "-r":
+					i++
+				default:
+					args = append(args, os.Args[i])
 				}
 			}
 		}

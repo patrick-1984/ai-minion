@@ -208,7 +208,7 @@ func maintenanceTestTarget(t *testing.T, ex *Executor, workerID, harness, provid
 		return ops.UsageMaintenanceArgs{Target: ops.Target{WorkerID: workerID, SessionName: s.Name}, Revision: ops.NewUUIDv7(), AttemptID: ops.NewUUIDv7(),
 			Monitor: ops.UsageMonitorTarget{Name: s.Name, SessionID: ops.UsageID("hub-session", workerID, usageHostSessionID(s)),
 				Binding: p.binding(s, pane.Ref, harness), Harness: harness, AccountID: acct.ID, Provider: provider,
-				AuthMode: "subscription", ExpiresAt: time.Now().Add(45 * time.Second).UnixMilli()}}, monitorSession{s, pane.Ref, p}
+				AuthMode: "subscription", ExpiresAt: time.Now().Add(45 * time.Second).UnixMilli()}}, monitorSession{session: s, pane: pane.Ref, process: p}
 	}
 	t.Fatal("private tmux session missing")
 	return ops.UsageMaintenanceArgs{}, monitorSession{}
