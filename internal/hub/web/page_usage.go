@@ -148,6 +148,7 @@ type usageAccountCard struct {
 }
 
 type usageWindowView struct {
+	RecheckedAt, OriginalBudget                   string
 	BudgetText, Expected, ReadingNote             string
 	Lookbacks                                     []usageLookbackView
 	HasHistory                                    bool
@@ -785,17 +786,21 @@ func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 				card.LiveWindows = append(card.LiveWindows, card.Windows[i])
 			}
 		}
-		if a.Collector != nil && a.Source == "claude-usage" && a.Collector.Status == "ready" && a.Collector.LastProbe != nil &&
-			*a.Collector.LastProbe > a.ObservedAt && *a.Collector.LastProbe >= p.Rows.AsOf-ops.UsageMeterMaxAge.Milliseconds() {
-			card.Freshness = "Unchanged"
+		var older, checked bool
+		for _, w := range card.LiveWindows {
+			older = older || w.RateState == "stale"
+			checked = checked || w.RecheckedAt != ""
 		}
-		if len(card.LiveWindows) > 0 && card.Freshness == "Fresh" {
-			for _, w := range card.LiveWindows {
-				if w.RateState == "stale" {
-					card.Freshness = "Older readings"
-					break
-				}
-			}
+		switch {
+		case checked && older:
+			card.Freshness, card.StaleWhy = "Some limits rechecked", ""
+		case checked:
+			card.Freshness, card.StaleWhy = "Checked again", ""
+		case older:
+			card.Freshness = "Older readings"
+		case len(card.LiveWindows) > 0 && a.Collector != nil && a.Source == "claude-usage" && a.Collector.Status == "ready" && a.Collector.LastProbe != nil &&
+			*a.Collector.LastProbe > a.ObservedAt && *a.Collector.LastProbe >= p.Rows.AsOf-ops.UsageMeterMaxAge.Milliseconds():
+			card.Freshness = "Unchanged"
 		}
 		if len(card.LiveWindows) == 0 {
 			card.LimitNote, card.LimitHelp = usageMissingLimits(a)
@@ -836,6 +841,19 @@ func (p usagePage) windowViews(windows []ops.UsageWindow, observedAt int64, prov
 			view.RemainingPercent = p.Percent(&remaining)
 		}
 
+		// Keep the original reading in Details. For an older value only,
+		// render the separately qualified comparison supplied by the Hub.
+		if checked := insight.NativeCheck; checked != nil && insight.Reading == "older" {
+			view.RecheckedAt = p.At(checked.CheckedAt)
+			if insight.BudgetDeltaPoints != nil && insight.ExpectedUsedPercent != nil {
+				view.OriginalBudget = p.Percent(insight.ExpectedUsedPercent) + " · " + budgetText(*insight.BudgetDeltaPoints)
+			}
+			view.ReadingNote = "Checked again " + view.RecheckedAt + ". Claude returned the same amount, which may be cached. Pace and forecasts assume it was still accurate at this check."
+			insight.Pace, insight.PaceDeltaPercent = checked.Pace, checked.PaceDeltaPercent
+			insight.ExpectedUsedPercent, insight.BudgetDeltaPoints = checked.ExpectedUsedPercent, checked.BudgetDeltaPoints
+			insight.Forecasts, insight.Lookbacks = checked.Forecasts, checked.Lookbacks
+			insight.Basis, insight.Reading = "native_repeat", "rechecked"
+		}
 		switch insight.Pace {
 		case "too_fast":
 			view.Pace, view.Tone = "Ahead of pace", "warning"
@@ -1278,6 +1296,11 @@ func (a usageAccountCard) CheckTime() int64 {
 	at := a.Account.ObservedAt
 	if c := a.Account.Collector; c != nil && c.LastProbe != nil {
 		at = max(at, *c.LastProbe)
+	}
+	for _, in := range a.Account.WindowInsights {
+		if in.NativeCheck != nil {
+			at = max(at, in.NativeCheck.CheckedAt)
+		}
 	}
 	return at
 }

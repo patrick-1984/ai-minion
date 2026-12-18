@@ -36,6 +36,7 @@ type UsageLastKnownMean struct {
 // UsageBudgetSummary counts each visible subscription once. A more urgent
 // measured limit takes priority when the account reports multiple allowances.
 type UsageBudgetSummary struct {
+	Rechecked int `json:"rechecked,omitempty"`
 	Exhausted int `json:"exhausted"`
 	Ahead     int `json:"ahead"`
 	OnTarget  int `json:"on_target"`

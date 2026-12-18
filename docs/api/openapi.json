@@ -6143,6 +6143,9 @@
           "on_target": {
             "type": "integer"
           },
+          "rechecked": {
+            "type": "integer"
+          },
           "waiting": {
             "type": "integer"
           }
@@ -6587,6 +6590,9 @@
       },
       "UsageLookback": {
         "properties": {
+          "compared_at": {
+            "type": "integer"
+          },
           "hours": {
             "type": "integer"
           },
@@ -6937,6 +6943,46 @@
           "harness",
           "name",
           "session_id"
+        ],
+        "type": "object"
+      },
+      "UsageNativeCheck": {
+        "properties": {
+          "budget_delta_points": {
+            "type": "number"
+          },
+          "checked_at": {
+            "type": "integer"
+          },
+          "expected_used_percent": {
+            "type": "number"
+          },
+          "forecasts": {
+            "items": {
+              "$ref": "#/components/schemas/UsageForecast"
+            },
+            "type": "array"
+          },
+          "lookbacks": {
+            "items": {
+              "$ref": "#/components/schemas/UsageLookback"
+            },
+            "type": "array"
+          },
+          "pace": {
+            "type": "string"
+          },
+          "pace_delta_percent": {
+            "type": "number"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "checked_at",
+          "pace",
+          "worker_id"
         ],
         "type": "object"
       },
@@ -7756,6 +7802,9 @@
           },
           "measured_at": {
             "type": "integer"
+          },
+          "native_check": {
+            "$ref": "#/components/schemas/UsageNativeCheck"
           },
           "pace": {
             "type": "string"

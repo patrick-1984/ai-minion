@@ -966,6 +966,8 @@ internal/hub/hubid/util_test.go	fixture	hub-identity
 internal/hub/quota/history.go	runtime	hub-usage
 internal/hub/quota/insights.go	runtime	hub-usage
 internal/hub/quota/insights_test.go	test	hub-usage
+internal/hub/quota/native.go	runtime	hub-usage
+internal/hub/quota/native_test.go	test	hub-usage
 internal/hub/quota/worker.go	runtime	hub-usage
 internal/hub/selfupdate/docker.go	runtime	hub-updates
 internal/hub/selfupdate/replace.go	runtime	hub-updates
@@ -1133,6 +1135,7 @@ internal/hub/server/usage_maintenance.go	runtime	subscription-monitors
 internal/hub/server/usage_maintenance_test.go	test	subscription-monitors
 internal/hub/server/usage_monitor.go	runtime	subscription-monitors
 internal/hub/server/usage_monitor_test.go	test	subscription-monitors
+internal/hub/server/usage_native_check_test.go	test	hub-usage
 internal/hub/server/usage_nomination_http_test.go	test	hub-usage-readback
 internal/hub/server/usage_readback.go	runtime	hub-usage-readback
 internal/hub/server/usage_readback_delivery.go	runtime	hub-usage-readback
@@ -1269,6 +1272,7 @@ internal/hub/store/migrations/0067_rdp_pins.sql	migration	rdp-desktops
 internal/hub/store/migrations/0068_usage_maintenance.sql	migration	subscription-monitors
 internal/hub/store/migrations/0069_usage_private_prompt.sql	migration	subscription-monitors
 internal/hub/store/migrations/0070_usage_monitor_handoff.sql	migration	subscription-monitors
+internal/hub/store/migrations/0071_usage_native_checks.sql	migration	hub-usage
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
 internal/hub/store/oidc_refresh.go	runtime	hub-federation
@@ -1342,8 +1346,11 @@ internal/hub/store/usage_monitor_prompt.go	runtime	subscription-monitors
 internal/hub/store/usage_monitor_saved.go	runtime	subscription-monitors
 internal/hub/store/usage_monitor_saved_test.go	test	subscription-monitors
 internal/hub/store/usage_monitor_test.go	test	subscription-monitors
+internal/hub/store/usage_native_checks.go	runtime	hub-usage
+internal/hub/store/usage_native_checks_test.go	test	hub-usage
 internal/hub/store/usage_nominations.go	runtime	hub-usage-readback
 internal/hub/store/usage_nominations_test.go	test	hub-usage-readback
+internal/hub/store/usage_poll_order_test.go	test	hub-usage
 internal/hub/store/usage_read.go	runtime	hub-usage
 internal/hub/store/usage_readback_gate_test.go	test	hub-usage-readback
 internal/hub/store/usage_readback_r2_test.go	test	hub-usage-readback
@@ -1648,6 +1655,7 @@ internal/hub/web/usage_monitor_group.go	runtime	subscription-monitors
 internal/hub/web/usage_monitor_group_test.go	test	subscription-monitors
 internal/hub/web/usage_monitor_status.go	runtime	subscription-monitors
 internal/hub/web/usage_monitor_status_test.go	test	subscription-monitors
+internal/hub/web/usage_native_check_test.go	test	hub-usage
 internal/hub/web/usage_quota_boundary_test.go	test	hub-usage
 internal/hub/web/web.go	runtime	hub-interface-shell
 internal/hub/web/web_test.go	test	hub-interface-shell

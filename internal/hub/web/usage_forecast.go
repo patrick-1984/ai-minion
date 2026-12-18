@@ -71,7 +71,26 @@ func (v *usageWindowView) describeInsight(in ops.UsageWindowInsight) {
 		}
 	}
 	for _, h := range in.Lookbacks {
+		// After a quiet spell, the first changed measurement may have no
+		// prior measured endpoint. Use a labelled pair of native replies
+		// for that interval only. Preserve every measured comparison.
+		if h.Status == "insufficient_history" && in.Reading == "current" && in.NativeCheck != nil {
+			for _, other := range in.NativeCheck.Lookbacks {
+				if h.Hours == other.Hours && (other.Status == "reported" || other.Status == "unchanged") {
+					h = other
+					break
+				}
+			}
+		}
 		x := usageLookbackView{Hours: h.Hours, Value: "—", Info: "No comparable reading yet"}
+		if h.Status == "unchanged" {
+			v.HasHistory = true
+			x.Value = "Same"
+			x.Info = "The two checks returned the same amount. Actual consumption during that interval is unknown."
+			if h.ComparedAt > 0 && in.NativeCheck != nil {
+				x.Info += " " + usagePage{}.ShortTime(h.ComparedAt) + " – " + usagePage{}.ShortTime(in.NativeCheck.CheckedAt)
+			}
+		}
 		if h.Status == "reset_boundary" {
 			x.Info = "Earlier than this allowance"
 		}
@@ -88,10 +107,16 @@ func (v *usageWindowView) describeInsight(in ops.UsageWindowInsight) {
 			x.Rate = fmt.Sprintf("%+.1f%%", obs.PaceDeltaPercent)
 			x.Interval = usagePage{}.ShortTime(obs.From) + " – " + usagePage{}.ShortTime(obs.To)
 			x.Info = fmt.Sprintf("Last %dh · %s · %s points used vs %s budgeted · %s · %s rate", h.Hours, x.Interval, x.Spent, x.Expected, x.Text, x.Rate)
+			if h.Status == "reported" {
+				x.Info = "Reported by native checks · " + x.Info
+				x.Interval = "Native checks · " + x.Interval
+			}
 		}
 		v.Lookbacks = append(v.Lookbacks, x)
 	}
 	switch in.Basis {
+	case "native_repeat":
+		v.ForecastBasis = "If unchanged · average through the latest check"
 	case "recent_trend":
 		v.ForecastBasis = "Recent activity blended with the average since reset"
 	case "cycle_average":
@@ -108,7 +133,7 @@ func (v *usageWindowView) describeInsight(in ops.UsageWindowInsight) {
 			item.Description = "Waiting for a recent reading"
 		case "early":
 			item.Description = "Too early in this allowance"
-		case "estimated":
+		case "estimated", "if_unchanged":
 			if f.UsedPercent != nil {
 				item.Value = fmt.Sprintf("%.1f%%", *f.UsedPercent)
 				state := "Within budget"

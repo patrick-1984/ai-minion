@@ -185,6 +185,12 @@ func (s *Store) ClaimUsagePoll(ctx context.Context, workerID, owner string, now 
 	return s.ClaimUsagePollFor(ctx, workerID, owner, now, false)
 }
 
+// After a successful automatic check, let that reader take the next
+// lease first. Several Workers can report the same subscription, but each
+// reader has its own history. This allows three ordinary five-second loops
+// before failover. Refresh enters the waiting state and bypasses this hold.
+const automaticReaderGrace = 15 * time.Second
+
 // ClaimUsagePollFor only admits a Claude account on a compatible connection.
 // Its fallback paths never ask an older Worker to probe an unknown profile.
 func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, now time.Time, claude bool) (lease UsageLease, err error) {
@@ -196,6 +202,8 @@ func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, n
 		 JOIN usage_accounts a ON a.account_id=c.account_id AND a.worker_id=?1 JOIN workers w ON w.id=a.worker_id
 		 WHERE w.owner_id=?2 AND w.approval='approved' AND a.can_poll=1 AND c.preferred_session=''
 		   AND (c.preferred_worker IS NULL OR c.preferred_worker=w.id) AND c.lease_until<=?3
+		   AND (c.status<>'ready' OR c.preferred_worker IS NOT NULL OR c.active_worker IS NULL
+		       OR c.active_worker=w.id OR c.next_due<=?7)
 		   AND (c.next_due<=?3 OR (c.status='account_changed' AND c.active_worker=w.id AND c.lease_id=''
 		       AND json_extract(a.body,'$.provider')='Anthropic' AND c.last_probe>0 AND c.last_probe<=?5
 		       AND json_extract(a.body,'$.ultra_retry_at')>c.last_probe
@@ -208,7 +216,8 @@ func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, n
 		         AND (c.next_due<=?3 OR (json_extract(active.body,'$.provider')='Anthropic' AND coalesce(json_extract(active.body,'$.custom_endpoint'),0)=0)))))
 		   AND json_extract(a.body,'$.auth_mode')='subscription'
 		   ORDER BY c.requested DESC,c.next_due,c.account_id LIMIT 1`, workerID, owner, now.UnixMilli(), claude,
-			now.Add(-5*time.Minute).UnixMilli(), now.Add(-ops.UsageMeterMaxAge).UnixMilli()).Scan(&account, &provider)
+			now.Add(-5*time.Minute).UnixMilli(), now.Add(-ops.UsageMeterMaxAge).UnixMilli(),
+			now.Add(-automaticReaderGrace).UnixMilli()).Scan(&account, &provider)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil
 		}
@@ -250,10 +259,19 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 	}
 	return s.Tx(ctx, func(tx *sql.Tx) error {
 		var failures int
-		err := tx.QueryRowContext(ctx, `SELECT failures FROM usage_collectors c JOIN workers w ON w.id=c.active_worker WHERE c.account_id=? AND lease_id=? AND w.id=? AND w.owner_id=? AND w.approval='approved'`, lease.AccountID, lease.ID, lease.WorkerID, lease.OwnerID).Scan(&failures)
+		var probeAt, leaseUntil int64
+		err := tx.QueryRowContext(ctx, `SELECT failures,last_probe,lease_until FROM usage_collectors c JOIN workers w ON w.id=c.active_worker
+			WHERE c.account_id=? AND lease_id=? AND w.id=? AND w.owner_id=? AND w.approval='approved'`,
+			lease.AccountID, lease.ID, lease.WorkerID, lease.OwnerID).Scan(&failures, &probeAt, &leaseUntil)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
+		if err != nil {
+			return err
+		}
+		// The receipt dates only what the provider returned in this check.
+		// Account saving may carry an omitted window or retain an old date.
+		nativeWindows, err := nativeWindowsFromPoll(ctx, tx, lease, a, status, probeAt, leaseUntil, now.UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -273,9 +291,16 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 					// Only the saved, possibly de-duplicated provider time is
 					// visible to the monitor. Never restamp a cached measurement.
 					var observed int64
-					if err := tx.QueryRowContext(ctx, `SELECT observed_at FROM usage_accounts
-						WHERE worker_id=? AND account_id=?`, lease.WorkerID, lease.AccountID).Scan(&observed); err != nil {
+					var body string
+					if err := tx.QueryRowContext(ctx, `SELECT observed_at,body FROM usage_accounts
+						WHERE worker_id=? AND account_id=?`, lease.WorkerID, lease.AccountID).Scan(&observed, &body); err != nil {
 						return err
+					}
+					if len(nativeWindows) > 0 {
+						nativeWindows, err = acceptedUsageNativeWindows(body, nativeWindows)
+						if err != nil {
+							return err
+						}
 					}
 					v := *a
 					v.ObservedAt = observed
@@ -299,6 +324,11 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 				}
 				failures = min(8, failures+1)
 				delay = min(6*time.Hour, delay*time.Duration(1<<failures))
+			}
+		}
+		if lease.Provider == "Anthropic" && lease.ID != "" {
+			if err := writeUsageNativeCheck(ctx, tx, lease, a, probeAt, nativeWindows); err != nil {
+				return err
 			}
 		}
 		delay = max(retryAfter, delay) + time.Duration(rand.IntN(15000))*time.Millisecond

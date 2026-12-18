@@ -577,3 +577,11 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   .usage-page #usage-saved-monitors .usage-row-actions { padding-inline: 2px; }
   .usage-page .usage-monitor-policy { font-size: 12px; }
 }
+
+.usage-page .usage-rate .usage-conditional {
+  display: block; font-size: 11px; font-weight: 500; color: var(--muted);
+}
+@container usage (max-width: 1259px) {
+  .usage-page .usage-rate .usage-conditional { display: inline; }
+  .usage-page .usage-rate .usage-conditional::after { content: " · "; }
+}

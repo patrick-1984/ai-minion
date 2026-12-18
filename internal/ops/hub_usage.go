@@ -83,14 +83,17 @@ type UsageForecast struct {
 	Hours       int      `json:"hours"`
 	UsedPercent *float64 `json:"used_percent"`
 	Risk        string   `json:"risk,omitempty"` // green, amber, red
-	Status      string   `json:"status"`         // estimated, reset, stale, early, unknown
+	Status      string   `json:"status"`         // estimated, if_unchanged, reset, stale, early, unknown
 }
 
 // UsageLookback compares the measured change ending at the last reading
 // with an even budget for the actual interval, not a calendar hour.
 type UsageLookback struct {
+	// When a native check returns the same balance, expose the date of
+	// comparison without asserting a measured change in usage.
+	ComparedAt  int64                `json:"compared_at,omitempty"`
 	Hours       int                  `json:"hours"`
-	Status      string               `json:"status"` // measured, reset_boundary, insufficient_history, unknown
+	Status      string               `json:"status"` // measured, reported, unchanged, reset_boundary, insufficient_history, unknown
 	Observation *UsagePaceComparison `json:"observation,omitempty"`
 }
 
@@ -105,21 +108,36 @@ type UsagePaceComparison struct {
 	Pace              string  `json:"pace"`
 }
 
+// UsageNativeCheck describes the latest matching result of an authorized
+// native query. A repeat can be cached. Its estimates and changes in returned
+// values are not new measurements or evidence for a monitor.
+type UsageNativeCheck struct {
+	WorkerID            string          `json:"worker_id"`
+	CheckedAt           int64           `json:"checked_at"`
+	ExpectedUsedPercent *float64        `json:"expected_used_percent"`
+	BudgetDeltaPoints   *float64        `json:"budget_delta_points"`
+	PaceDeltaPercent    *float64        `json:"pace_delta_percent"`
+	Pace                string          `json:"pace"`
+	Forecasts           []UsageForecast `json:"forecasts,omitempty"`
+	Lookbacks           []UsageLookback `json:"lookbacks,omitempty"`
+}
+
 // UsageWindowInsight belongs to one window of an authorized account row,
 // at the same index. It is never accepted from a Worker as a measurement.
 type UsageWindowInsight struct {
-	Reading             string          `json:"reading"` // current, older, reset, unknown
-	ExpectedUsedPercent *float64        `json:"expected_used_percent"`
-	BudgetDeltaPoints   *float64        `json:"budget_delta_points"`
-	Lookbacks           []UsageLookback `json:"lookbacks"`
-	MeasuredAt          int64           `json:"measured_at"`
-	ResetInMS           *int64          `json:"reset_in_ms"`
-	ElapsedPercent      *float64        `json:"elapsed_percent"`
-	WeekPositionPercent *float64        `json:"week_position_percent,omitempty"`
-	PaceDeltaPercent    *float64        `json:"pace_delta_percent"`
-	Pace                string          `json:"pace"`            // too_fast, too_slow, on_target, exhausted, stale, early, unknown
-	Basis               string          `json:"basis,omitempty"` // cycle_average, recent_trend, exhausted
-	Forecasts           []UsageForecast `json:"forecasts"`
+	NativeCheck         *UsageNativeCheck `json:"native_check,omitempty"`
+	Reading             string            `json:"reading"` // current, older, reset, unknown
+	ExpectedUsedPercent *float64          `json:"expected_used_percent"`
+	BudgetDeltaPoints   *float64          `json:"budget_delta_points"`
+	Lookbacks           []UsageLookback   `json:"lookbacks"`
+	MeasuredAt          int64             `json:"measured_at"`
+	ResetInMS           *int64            `json:"reset_in_ms"`
+	ElapsedPercent      *float64          `json:"elapsed_percent"`
+	WeekPositionPercent *float64          `json:"week_position_percent,omitempty"`
+	PaceDeltaPercent    *float64          `json:"pace_delta_percent"`
+	Pace                string            `json:"pace"`            // too_fast, too_slow, on_target, exhausted, stale, early, unknown
+	Basis               string            `json:"basis,omitempty"` // cycle_average, recent_trend, exhausted
+	Forecasts           []UsageForecast   `json:"forecasts"`
 }
 
 type UsageAccountRow struct {
