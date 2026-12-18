@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"runtime"
 	"syscall"
+	"time"
 )
 
 // hideWindow starts `worker up` (detach) in a session of its own, without the
@@ -22,8 +23,9 @@ func hideWindow(cmd *exec.Cmd, detach bool) {
 // openAddress hands the address to the browser opener of the desktop:
 // xdg-open on Linux and the other Unix desktops, open on macOS. The caller
 // ([OpenAddress]) has checked that it is an http or https address, so the
-// argument never starts with a dash. The program is started and not waited
-// for.
+// argument never starts with a dash. A program that fails within
+// [openerWait] is reported with the address to open by hand; one that still
+// runs then (a browser started in its place) is not waited for.
 func openAddress(address string) error {
 	name, hint := "xdg-open", " (install the xdg-utils package)"
 	if runtime.GOOS == "darwin" {
@@ -35,8 +37,19 @@ func openAddress(address string) error {
 	}
 	cmd := exec.Command(path, address)
 	if err := cmd.Start(); err != nil {
-		return err
+		return fmt.Errorf("%s did not start (%v); open %s yourself", name, err, address)
 	}
-	go func() { _ = cmd.Wait() }()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+	select {
+	case err := <-exited:
+		if err != nil {
+			return fmt.Errorf("%s failed (%v); open %s yourself", name, err, address)
+		}
+	case <-time.After(openerWait):
+	}
 	return nil
 }
+
+// openerWait is how long openAddress waits for the exit status of the opener.
+const openerWait = 3 * time.Second

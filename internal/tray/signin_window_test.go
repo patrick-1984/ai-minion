@@ -2,12 +2,17 @@ package tray
 
 import (
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 )
 
-var errPressed = errors.New("extra button")
+var (
+	errPressed  = errors.New("extra button")
+	errCanceled = errors.New("dialog canceled")
+	errUsage    = errors.New("exit status 255: unknown option --extra-button")
+)
 
 // fakeProgress is one progress window; end is the person ending it.
 type fakeProgress struct {
@@ -19,6 +24,11 @@ type fakeProgress struct {
 	err       error
 	once      sync.Once
 	done      chan struct{}
+
+	// gate, when set, holds the first Close (the watcher's) until it is
+	// closed; inClose is closed when that Close is waiting.
+	gate, inClose chan struct{}
+	closes        int
 }
 
 func (p *fakeProgress) Text(s string) error {
@@ -37,6 +47,14 @@ func (p *fakeProgress) Complete() error {
 
 func (p *fakeProgress) Close() error {
 	p.once.Do(func() { close(p.done) })
+	p.mu.Lock()
+	p.closes++
+	first, gate := p.closes == 1, p.gate
+	p.mu.Unlock()
+	if first && gate != nil {
+		close(p.inClose)
+		<-gate
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.err
@@ -66,25 +84,41 @@ type windowFixture struct {
 	opened  []string
 	failed  []error
 	w       *ReopenWindow
+
+	clock   time.Time
+	step    time.Duration // the clock advances by step on every look
+	reject  error         // a dialog program that refuses the button ends such a window at once with it
+	openErr error         // what the opener answers
 }
 
 func newWindowFixture(t *testing.T) *windowFixture {
 	t.Helper()
-	f := &windowFixture{}
+	f := &windowFixture{clock: time.Unix(1_800_000_000, 0), step: 10 * time.Second}
 	f.w = &ReopenWindow{
 		Open: func(button bool) (Progress, error) {
 			p := &fakeProgress{button: button, done: make(chan struct{})}
 			f.mu.Lock()
 			f.windows = append(f.windows, p)
+			reject := f.reject
 			f.mu.Unlock()
+			if button && reject != nil {
+				p.end(reject)
+			}
 			return p, nil
 		},
-		Pressed: func(err error) bool { return errors.Is(err, errPressed) },
+		Pressed:  func(err error) bool { return errors.Is(err, errPressed) },
+		Canceled: func(err error) bool { return errors.Is(err, errCanceled) },
+		Now: func() time.Time {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.clock = f.clock.Add(f.step)
+			return f.clock
+		},
 		OpenAddress: func(a string) error {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.opened = append(f.opened, a)
-			return nil
+			return f.openErr
 		},
 		Failed: func(err error) {
 			f.mu.Lock()
@@ -195,7 +229,7 @@ func TestLinuxSignInWindowReopensTheAddress(t *testing.T) {
 func TestLinuxSignInWindowCloseEnds(t *testing.T) {
 	f := newWindowFixture(t)
 	f.w.Text("Sign in at https://minion.example/r\n\nOpen this address:\n\nhttps://minion.example/r\n")
-	f.last().end(errors.New("canceled"))
+	f.last().end(errCanceled)
 	waitFor(t, "the end of the window", func() bool {
 		select {
 		case <-f.w.Done():
@@ -230,5 +264,112 @@ func TestLinuxSignInWindowFirstTextAndAfterClose(t *testing.T) {
 	f.w.Text("Confirmation code: 123456\n\nWaiting for approval.")
 	if f.count() != 1 {
 		t.Errorf("%d windows after the person closed the window; want no new one", f.count())
+	}
+}
+
+func signInWaiting() string {
+	return "Sign in at https://minion.example/r\n\nOpen this address:\n\nhttps://minion.example/r\n"
+}
+
+func isDone(w *ReopenWindow) bool {
+	select {
+	case <-w.Done():
+		return true
+	default:
+		return false
+	}
+}
+
+// A dialog program that refuses --extra-button ends that window at once: the
+// sign-in window goes on without the button (its first line has the
+// address) and is not taken for closed, also when the program reports the
+// refusal as a cancel.
+func TestLinuxSignInWindowFallsBackWithoutTheButton(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		step time.Duration
+	}{
+		{"usage error", errUsage, 10 * time.Second},
+		{"immediate cancel", errCanceled, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWindowFixture(t)
+			f.reject, f.step = tc.err, tc.step
+			text := signInWaiting()
+			f.w.Text(text)
+			waitFor(t, "the window without the button", func() bool { return f.count() == 2 })
+			if f.windows[0].button != true || f.last().button || f.last().lastText() != text {
+				t.Fatalf("windows: first button %v, second button %v text %q", f.windows[0].button, f.last().button, f.last().lastText())
+			}
+			if SignInAddress(f.last().lastText()) == "" || isDone(f.w) {
+				t.Fatalf("address shown: %q, ended: %v; want the address and a window that goes on", f.last().lastText(), isDone(f.w))
+			}
+			f.w.Text("Code: ABCD at https://minion.example/d\n\nhttps://minion.example/d\n")
+			if f.count() != 2 || f.last().button {
+				t.Errorf("a later address asked for the button again: %d windows", f.count())
+			}
+			if len(f.openedAddresses()) != 0 {
+				t.Errorf("opened %v without a press", f.openedAddresses())
+			}
+		})
+	}
+}
+
+// The person's Close and "Open in browser" on a window that a status refresh
+// replaces at the same moment are handled before the window is replaced:
+// Close still ends the sign-in window, the press still opens the address.
+// The watcher of the window is held inside Close, so Text runs first.
+func TestLinuxSignInWindowRefreshNeverUndoesTheAction(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		err     error
+		windows int
+		ended   bool
+		opened  int
+	}{
+		{"close", errCanceled, 1, true, 0},
+		{"open in browser", errPressed, 2, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newWindowFixture(t)
+			f.w.Text(signInWaiting())
+			first := f.last()
+			first.mu.Lock()
+			first.gate, first.inClose = make(chan struct{}), make(chan struct{})
+			first.mu.Unlock()
+			first.end(tc.err)
+			<-first.inClose // the watcher waits inside Close
+			f.w.Text("Confirmation code: 123456\n\nWaiting for approval.")
+			if f.count() != tc.windows || isDone(f.w) != tc.ended || len(f.openedAddresses()) != tc.opened {
+				t.Fatalf("after the refresh: %d windows, ended %v, opened %v", f.count(), isDone(f.w), f.openedAddresses())
+			}
+			close(first.gate)
+			time.Sleep(50 * time.Millisecond) // the watcher finds the action handled
+			if f.count() != tc.windows || isDone(f.w) != tc.ended || len(f.openedAddresses()) != tc.opened {
+				t.Fatalf("after the watcher: %d windows, ended %v, opened %v", f.count(), isDone(f.w), f.openedAddresses())
+			}
+			if tc.opened == 1 && f.openedAddresses()[0] != "https://minion.example/r" {
+				t.Errorf("opened %v, want the address the person saw", f.openedAddresses())
+			}
+		})
+	}
+}
+
+// An opener that fails puts the address to open by hand on the first line of
+// the same window; no other window opens.
+func TestLinuxSignInWindowShowsOpenerFailure(t *testing.T) {
+	f := newWindowFixture(t)
+	f.openErr = errors.New("xdg-open failed (exit status 3); open https://minion.example/r yourself")
+	f.w.Text(signInWaiting())
+	f.last().end(errPressed)
+	waitFor(t, "the hint", func() bool {
+		return f.count() == 2 && strings.HasPrefix(f.last().lastText(), "The browser did not open: xdg-open failed")
+	})
+	if first := strings.SplitN(f.last().lastText(), "\n", 2)[0]; !strings.Contains(first, "https://minion.example/r") {
+		t.Errorf("first line %q has no address", first)
+	}
+	if len(f.failed) != 0 || isDone(f.w) {
+		t.Errorf("failure dialogs %v, ended %v", f.failed, isDone(f.w))
 	}
 }

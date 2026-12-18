@@ -89,3 +89,21 @@ func TestOpenAddressUsesXdgOpen(t *testing.T) {
 		t.Errorf("without xdg-open: %v, want the package named", err)
 	}
 }
+
+// An xdg-open that exits with an error is reported with the address to open
+// by hand (the sign-in window shows it on its first line).
+func TestOpenAddressReportsOpenerFailure(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("xdg-open is the opener of Linux")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "xdg-open"), []byte("#!/bin/sh\nexit 3\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	addr := "https://minion.example/register"
+	err := OpenAddress(addr)
+	if err == nil || !strings.Contains(err.Error(), "exit status 3") || !strings.Contains(err.Error(), "open "+addr+" yourself") {
+		t.Fatalf("OpenAddress with a failing xdg-open: %v", err)
+	}
+}

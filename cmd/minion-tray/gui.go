@@ -68,6 +68,7 @@ func (dialogs) SignIn() (tray.Window, bool) {
 				return zenity.Progress(opts...)
 			},
 			Pressed:     func(err error) bool { return errors.Is(err, zenity.ErrExtraButton) },
+			Canceled:    func(err error) bool { return errors.Is(err, zenity.ErrCanceled) },
 			OpenAddress: tray.OpenAddress,
 			Failed:      zenityError,
 		}
