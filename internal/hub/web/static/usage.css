@@ -104,12 +104,17 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 .usage-table tbody th { font-weight: 600; }
 
 .usage-table tbody tr:hover { background: var(--row-hover); }
-.usage-page:not(:has(#usage-batch:not([hidden]))) .usage-table tbody tr:has(button[data-control="details"]) { cursor: pointer; }
+.usage-page .usage-table tbody tr:has(button[data-control="details"]) { cursor: pointer; }
 .usage-table [popover] { cursor: auto; }
 .usage-table tbody tr:focus-visible { outline-offset: -3px; }
 .usage-table .usage-numeric { text-align: end; font-variant-numeric: tabular-nums; }
-.usage-table .usage-choice { width: 1%; padding-inline: 8px; text-align: center; }
-.usage-table .usage-choice input { width: 16px; height: 16px; margin: 2px; vertical-align: middle; }
+.usage-table .usage-choice { width: 1%; padding-inline: 8px; text-align: center; cursor: pointer; }
+.usage-table .usage-choice input { width: 16px; height: 16px; margin: 2px; vertical-align: middle; cursor: pointer; }
+/* The whole cell toggles its checkbox (usage.js). Give touch a larger box. */
+@media (pointer: coarse) {
+  .usage-table .usage-choice { min-width: 44px; padding-inline: 6px; }
+  .usage-table .usage-choice input { width: 20px; height: 20px; }
+}
 .usage-table small { font-size: 12px; font-weight: 500; }
 .usage-table .badge { white-space: normal; }
 .usage-primary, .usage-identity, .usage-dim { display: block; min-width: 0; }
@@ -130,8 +135,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 .usage-page .usage-auto-inline .usage-check { min-height: 24px; cursor: pointer; font-weight: 500; }
 .usage-page .usage-auto-inline input { margin: 0; width: 16px; height: 16px; flex-shrink: 0; }
 .usage-page .usage-auto-inline.htmx-request { opacity: .7; }
-.usage-page #usage-accounts tbody tr:has(.usage-choice input:checked),
-.usage-page #usage-session-rows tbody tr:has(.usage-choice input:checked) { background: var(--selected); }
+.usage-page :is(#usage-subscriptions, #usage-accounts, #usage-session-rows) tbody tr:has(.usage-choice input:checked) { background: var(--selected); }
 .usage-page .usage-details::backdrop { background: rgb(0 10 18 / .32); }
 .usage-page .usage-table :is(.usage-dim, .usage-identity) { line-height: 1.3; }
 .usage-page .usage-table .usage-actions :is(.usage-check, .usage-details) { white-space: normal; }
@@ -349,7 +353,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 @container usage (min-width: 601px) and (max-width: 879px) {
   #usage-subscriptions .usage-limits-cell { width: 40%; }
   #usage-subscriptions th[scope="row"] { width: 27%; }
-  #usage-subscriptions thead th:nth-child(2) { min-width: 5.3rem; }
+  #usage-subscriptions thead .usage-harness-head { min-width: 5.3rem; }
 }
 @container usage (min-width: 880px) and (max-width: 1370px) {
   #usage-subscriptions .usage-extra { display: none; }
@@ -435,6 +439,17 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   #usage-accounts .usage-account-checked { display: none; }
   #usage-accounts .usage-checked-below { display: block; }
 }
+/* The bucket checkbox column takes its room from Last checked: on these
+   widths the time moves below the harness (Subscriptions) or the access
+   (Accounts). */
+@container usage (min-width: 1260px) and (max-width: 1760px) {
+  #usage-subscriptions:has(td.usage-choice) .usage-subscription-checked,
+  #usage-accounts:has(td.usage-choice) .usage-account-checked { display: none; }
+  :is(#usage-subscriptions, #usage-accounts):has(td.usage-choice) .usage-checked-below { display: block; }
+}
+@container usage (min-width: 871px) and (max-width: 1259px) {
+  .usage-page #usage-accounts:has(td.usage-choice) th[scope="row"] { width: calc(23% - 2.25rem); }
+}
 @container usage (min-width: 1260px) and (max-width: 1359px) {
   #usage-subscriptions, #usage-accounts { --usage-comparison-width: 67%; }
   #usage-subscriptions { --usage-account-width: 10.5%; }
@@ -462,7 +477,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   .usage-page :is(#usage-accounts, #usage-subscriptions) .usage-forecast { font-size: 11px; }
   .usage-page :is(#usage-accounts, #usage-subscriptions) .usage-rate { font-size: 11px; }
   .usage-page :is(#usage-accounts, #usage-subscriptions) .usage-limit-meta { font-size: 11px; }
-  .usage-page #usage-subscriptions th:nth-child(5) { min-width: 5.7rem; }
+  .usage-page #usage-subscriptions th.usage-subscription-checked { min-width: 5.7rem; }
 }
 @container usage (max-width: 820px) {
   .usage-limit .usage-forecast { align-items: baseline; gap: 2px; }
@@ -479,6 +494,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   .usage-page :is(#usage-subscriptions, #usage-accounts) tbody tr + tr { border-top: 1px solid var(--border); }
   .usage-page :is(#usage-subscriptions, #usage-accounts) tbody :is(td, th) { min-width: 0; border: 0; width: auto; }
   .usage-page :is(#usage-subscriptions, #usage-accounts) tbody th[scope="row"] { grid-row: 1; grid-column: 2; }
+  .usage-page :is(#usage-subscriptions, #usage-accounts) tbody td.usage-choice { grid-row: 1; grid-column: 1; min-width: 2.75rem; padding-inline: 4px 8px; }
   .usage-page :is(#usage-subscriptions, #usage-accounts) tbody td.usage-actions { grid-row: 1; grid-column: 3; }
   .usage-page :is(#usage-subscriptions, #usage-accounts) tbody td:is(.usage-limits-cell, .usage-account-usage) { grid-row: 2; grid-column: 1 / -1; width: auto; }
 

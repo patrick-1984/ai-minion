@@ -71,8 +71,9 @@
     <section aria-labelledby="subscriptions-h">
       <div class="usage-heading"><h2 id="subscriptions-h">Subscription accounts</h2><button class="btn btn-secondary usage-compact" type="button" data-usage-reset-sort="usage-subscriptions" hidden>Use saved order</button></div>
       {{if $p.Accounts}}
+      {{if $p.Private}}<div class="usage-assignment">{{template "usage_selection_bar" $p}}</div>{{end}}
       <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-subscriptions" data-sortable>
-        <thead><tr><th scope="col" data-sort="text">Account</th><th scope="col" class="usage-secondary" data-sort="text">Harness</th><th scope="col" class="usage-extra" data-sort="text">Worker ID</th><th scope="col" class="usage-xl" data-sort="text">Plan</th><th scope="col" class="usage-secondary usage-subscription-checked" data-sort="number">Last checked</th><th scope="col" class="usage-allowance-head">{{template "usage_limit_headers"}}</th><th scope="col">Details</th></tr></thead>
+        <thead><tr>{{if $p.Private}}<th scope="col" class="usage-choice" data-usage-choice>{{template "usage_select_all"}}</th>{{end}}<th scope="col" data-sort="text">Account</th><th scope="col" class="usage-secondary usage-harness-head" data-sort="text">Harness</th><th scope="col" class="usage-extra" data-sort="text">Worker ID</th><th scope="col" class="usage-xl" data-sort="text">Plan</th><th scope="col" class="usage-secondary usage-subscription-checked" data-sort="number">Last checked</th><th scope="col" class="usage-allowance-head">{{template "usage_limit_headers"}}</th><th scope="col">Details</th></tr></thead>
         <tbody>{{range $p.Accounts}}{{template "usage_subscription_row" .}}{{end}}</tbody>
       </table></div>
       {{else}}<p class="muted">No subscription accounts match these filters.</p>{{end}}
@@ -186,11 +187,12 @@
 
 {{define "usage_subscription_row"}}
 <tr data-key="subscription-{{.Account.ID}}" tabindex="-1">
+  {{if .Display}}<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="{{.Account.ID}}" form="usage-selected" aria-label="Select {{.Account.Provider}} {{or .Account.NativeLabel "Account unknown"}}" data-control="select-bucket"></td>{{end}}
   <th scope="row" data-sort-value="{{or .Account.Alias .Account.NativeLabel .Account.Provider}}">{{template "usage_account_identity" .}}</th>
-  <td class="usage-secondary">{{.SourceLabel}}<span class="usage-worker-inline">{{template "usage_source_worker" .}}</span></td>
+  <td class="usage-secondary">{{.SourceLabel}}{{if .Display}}<small class="usage-dim usage-checked-below">{{.ShortTime}} · {{.Freshness}}</small>{{end}}<span class="usage-worker-inline">{{template "usage_source_worker" .}}</span></td>
   <td class="usage-extra" data-sort-value="{{.Account.WorkerShortID}}">{{template "usage_source_worker" .}}</td>
   <td class="usage-xl"><span class="usage-identity"{{with .Account.PlanDetail}} title="{{.}}"{{end}}>{{or .Account.PlanLabel .Account.Plan "Unknown"}}</span></td>
-  <td class="usage-secondary" data-sort-value="{{.CheckTime}}">{{.ShortTime}}<small class="usage-dim">{{.Freshness}}</small></td>
+  <td class="usage-secondary usage-subscription-checked" data-sort-value="{{.CheckTime}}">{{.ShortTime}}<small class="usage-dim">{{.Freshness}}</small></td>
   <td class="usage-limits-cell">{{template "usage_inline_limits" .}}<small class="usage-mobile-identity">{{.Freshness}}</small></td>
   <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="subscription-details-{{.Account.ID}}">Details<span class="sr-only"> for {{.Account.Provider}} {{or .Account.NativeLabel "account"}}</span></button>
     {{template "usage_account_editor" .}}
@@ -367,11 +369,11 @@
   {{if $p.Accounts}}
   {{if $p.Private}}{{template "usage_assignment" $p}}{{end}}
   <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-accounts" data-sortable>
-    <thead><tr>{{if $p.Private}}<th scope="col" class="usage-choice" data-usage-choice hidden>{{template "usage_select_all"}}</th>{{end}}<th scope="col" data-sort="text">Account</th><th scope="col" class="usage-account-mode" data-sort="text">Access</th><th scope="col" class="usage-allowance-head">{{template "usage_limit_headers"}}</th><th scope="col" class="usage-secondary" data-sort="text">Worker ID</th><th scope="col" class="usage-wide usage-account-checked" data-sort="number">Last checked</th>{{if $p.Private}}<th scope="col" class="usage-wide" data-sort="text">Bucket</th>{{end}}<th scope="col">Details</th></tr></thead>
+    <thead><tr>{{if $p.Private}}<th scope="col" class="usage-choice" data-usage-choice>{{template "usage_select_all"}}</th>{{end}}<th scope="col" data-sort="text">Account</th><th scope="col" class="usage-account-mode" data-sort="text">Access</th><th scope="col" class="usage-allowance-head">{{template "usage_limit_headers"}}</th><th scope="col" class="usage-secondary" data-sort="text">Worker ID</th><th scope="col" class="usage-wide usage-account-checked" data-sort="number">Last checked</th>{{if $p.Private}}<th scope="col" class="usage-wide" data-sort="text">Bucket</th>{{end}}<th scope="col">Details</th></tr></thead>
     <tbody>{{range $p.Accounts}}
       {{$card := .}}{{$a := .Account}}
       <tr data-key="account-{{$a.ID}}" tabindex="-1">
-        {{if $p.Private}}<td class="usage-choice" data-usage-choice hidden><input type="checkbox" name="member" value="{{$a.ID}}" form="usage-selected" aria-label="Select {{$a.Provider}} {{$p.NativeAccount $a.NativeLabel}}" data-control="select-bucket"></td>{{end}}
+        {{if $p.Private}}<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="{{$a.ID}}" form="usage-selected" aria-label="Select {{$a.Provider}} {{$p.NativeAccount $a.NativeLabel}}" data-control="select-bucket"></td>{{end}}
         <th scope="row" data-sort-value="{{or $a.Alias $a.NativeLabel $a.Provider}}">{{template "usage_account_identity" $card}}</th>
         <td class="usage-account-mode">{{if $a.CustomEndpoint}}Custom endpoint{{else}}{{$p.Access $a.AuthMode}}{{end}}<small class="usage-dim">{{$card.Freshness}}</small><small class="usage-dim usage-checked-below">{{$card.ShortTime}}</small><span class="usage-worker-inline">{{template "usage_source_worker" $card}}</span></td>
         <td class="usage-account-usage"><small class="usage-mobile-identity">{{$p.Access $a.AuthMode}} · {{$card.Freshness}}</small>{{if or $card.LiveWindows $card.LimitNote}}{{template "usage_inline_limits" $card}}{{else if $a.Totals}}<span class="usage-primary">{{if $a.Totals.LiveCostUSD}}{{$p.Dollars $a.Totals.LiveCostUSD}}{{else if $a.Totals.LiveEstimatedCostUSD}}{{$p.Dollars $a.Totals.LiveEstimatedCostUSD}} est.{{else}}Unknown cost{{end}}</span><small class="usage-dim">{{$a.Totals.LiveSessions}} running</small>{{else}}Unavailable{{end}}</td>
@@ -544,9 +546,9 @@
   {{if $p.Rows.Sessions}}
   {{if $p.Private}}{{template "usage_assignment" $p}}{{end}}
   <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-session-rows" data-sortable>
-    <thead><tr>{{if $p.Private}}<th scope="col" class="usage-choice" data-usage-choice hidden>{{template "usage_select_all"}}</th>{{end}}<th scope="col" data-sort="text">Session</th><th scope="col" class="usage-secondary" data-sort="text">Harness and account</th><th scope="col" class="usage-secondary" data-sort="text">Access</th><th scope="col" class="usage-wide" data-sort="number">Last seen</th><th scope="col" class="usage-extra usage-numeric" data-sort="number">Input tokens</th><th scope="col" class="usage-extra usage-numeric" data-sort="number">Output tokens</th>{{if $p.Private}}<th scope="col" class="usage-wide" data-sort="text">Bucket</th>{{end}}<th scope="col">Details</th></tr></thead>
+    <thead><tr>{{if $p.Private}}<th scope="col" class="usage-choice" data-usage-choice>{{template "usage_select_all"}}</th>{{end}}<th scope="col" data-sort="text">Session</th><th scope="col" class="usage-secondary" data-sort="text">Harness and account</th><th scope="col" class="usage-secondary" data-sort="text">Access</th><th scope="col" class="usage-wide" data-sort="number">Last seen</th><th scope="col" class="usage-extra usage-numeric" data-sort="number">Input tokens</th><th scope="col" class="usage-extra usage-numeric" data-sort="number">Output tokens</th>{{if $p.Private}}<th scope="col" class="usage-wide" data-sort="text">Bucket</th>{{end}}<th scope="col">Details</th></tr></thead>
     <tbody>{{range $p.Rows.Sessions}}<tr data-key="usage-session-{{.ID}}" tabindex="-1">
-      {{if $p.Private}}<td class="usage-choice" data-usage-choice hidden><input type="checkbox" name="member" value="{{.ID}}" form="usage-selected" aria-label="Select {{.Name}} from {{$p.WorkerName .WorkerID}}" data-control="select-bucket"></td>{{end}}
+      {{if $p.Private}}<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="{{.ID}}" form="usage-selected" aria-label="Select {{.Name}} from {{$p.WorkerName .WorkerID}}" data-control="select-bucket"></td>{{end}}
       <th scope="row"><span class="usage-primary">{{.Name}}</span><small class="usage-dim">{{$p.WorkerName .WorkerID}}{{if .StoppedAt}} · Ended{{end}}</small><span class="usage-mobile-identity">{{$p.Harness .Harness}}<span class="usage-identity">{{$p.NativeAccount .NativeLabel}}</span></span></th>
       <td class="usage-secondary"><span class="usage-primary">{{$p.Harness .Harness}}{{if .Version}} <small>{{.Version}}</small>{{end}}</span><span class="usage-identity">{{$p.NativeAccount .NativeLabel}}</span></td>
       <td class="usage-secondary">{{if .CustomEndpoint}}Custom endpoint{{else}}{{$p.Access .AuthMode}}{{end}}</td>
@@ -881,12 +883,10 @@
 </label>
 {{end}}
 
-{{define "usage_select_all"}}<input type="checkbox" data-usage-select-all aria-label="Select all rows on this page">{{end}}
+{{define "usage_select_all"}}<input type="checkbox" id="usage-select-all" data-usage-select-all aria-label="Select all rows on this page">{{end}}
 
-{{define "usage_assignment"}}
-<div class="usage-assignment">
-  <button type="button" class="btn btn-secondary usage-compact" id="usage-batch-open" aria-expanded="false" aria-controls="usage-batch" hidden>Move to bucket</button>
-  <div class="usage-batch notice notice-info" id="usage-batch" hidden>
+{{define "usage_selection_bar"}}
+<div class="usage-batch notice notice-info" id="usage-batch" hidden>
   <h3>Move to bucket</h3>
   <form id="usage-selected" class="usage-fields" method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">
     {{template "usage_form_state" .}}
@@ -898,7 +898,12 @@
     <button type="submit" class="btn" id="usage-batch-submit" disabled>Move selected rows</button>
     <button type="button" class="btn btn-secondary" id="usage-batch-cancel">Cancel</button>
   </form>
-  </div>
+</div>
+{{end}}
+
+{{define "usage_assignment"}}
+<div class="usage-assignment">
+  {{template "usage_selection_bar" .}}
   <details class="usage-move-all" data-usage-protect>
     <summary>Move in bulk</summary>
     <p class="help">These moves apply across every page and bucket, including previously assigned members.</p>
@@ -931,7 +936,7 @@
 <section aria-labelledby="buckets-h">
   <h2 id="buckets-h">Your token buckets</h2>
   {{if $p.Private}}
-  <p class="muted">A session or provider account can belong to one of your buckets. Use Move to bucket in Sessions or Accounts to assign rows. A bucket can be published as one slot per kind.</p>
+  <p class="muted">A session or provider account can belong to one of your buckets. Tick rows in Subscriptions, Accounts or Sessions to move them to a bucket. A bucket can be published as one slot per kind.</p>
   <form class="usage-fields usage-create-bucket" method="post" action="/usage/bucket" hx-post="/usage/bucket" hx-target="#usage-result" hx-disabled-elt="find button">
     {{template "usage_form_state" $p}}
     <input type="hidden" name="action" value="save">
