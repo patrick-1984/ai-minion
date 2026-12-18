@@ -221,21 +221,11 @@ func (s *Store) ReassignWorker(ctx context.Context, p ReassignParams) (ReassignR
 			return err
 		}
 		newName := RenameWorkerOwner(w.Name, oldSlug, newSlug)
-		// The reassignment ends the Worker's desktop grants (a trigger on
-		// its enrollment generation): their end goes to the withdrawal list
-		// before the commit, so a restored older copy cannot revive them.
-		ended, err := rdpDesktopGrantsEnded(ctx, tx, p.WorkerID, p.AtMS)
-		if err != nil {
-			return fmt.Errorf("store: read desktop grants: %w", err)
-		}
 		if _, err := tx.ExecContext(ctx, `UPDATE workers SET owner_id = ?, name = ? WHERE id = ?`, p.NewOwnerID, newName, p.WorkerID); err != nil {
 			if nameCollision(err) {
 				return ErrWorkerNameTaken
 			}
 			return fmt.Errorf("store: reassign worker: %w", err)
-		}
-		if err := s.appendWithdrawals(ended...); err != nil {
-			return err
 		}
 		res = ReassignResult{Worker: w, PreviousOwnerID: w.OwnerID}
 		res.Worker.OwnerID, res.Worker.Name = p.NewOwnerID, newName

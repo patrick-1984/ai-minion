@@ -96,5 +96,48 @@ BEGIN
            n.ms, 'system', 'rdp.grant.end', g.desktop_id, 'success', '', g.id, 'cause=source_changed'
     FROM rdp_desktop_grants g, grant_audit_now n
     WHERE g.source_worker_id = NEW.id;
+    INSERT OR IGNORE INTO rdp_grant_ends (grant_id, ended_at)
+    SELECT g.id, n.ms FROM rdp_desktop_grants g, grant_audit_now n WHERE g.source_worker_id = NEW.id;
     DELETE FROM rdp_desktop_grants WHERE source_worker_id = NEW.id;
+END;
+
+-- Grant ends that a trigger wrote and the withdrawal list does not hold yet.
+-- Every store transaction writes their lines to the list before it commits
+-- (Store.Tx) and removes them here, so the end is on disk before the change
+-- that caused it is acknowledged.
+CREATE TABLE rdp_grant_ends (
+    grant_id TEXT    NOT NULL PRIMARY KEY,
+    ended_at INTEGER NOT NULL
+) WITHOUT ROWID;
+
+-- The receipt of every save key: the desktop it saved and, for a live save,
+-- the live desktop (lease) it was taken from. It outlives the desktop, so a
+-- key whose desktop was deleted cannot save again.
+CREATE TABLE rdp_desktop_keys (
+    owner_id   TEXT NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    save_key   TEXT NOT NULL,
+    desktop_id TEXT NOT NULL,
+    save_lease TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (owner_id, save_key)
+) WITHOUT ROWID;
+
+-- A desktop Worker's name is reserved for its owner: an enrolled Worker
+-- cannot take it (enrollment then tries the next name) or be renamed or
+-- reassigned to it, and a desktop cannot take an enrolled Worker's name.
+-- The message is the unique-name violation the Worker code already handles.
+CREATE TRIGGER rdp_desktop_name_reserved_insert BEFORE INSERT ON workers
+WHEN EXISTS (SELECT 1 FROM rdp_desktops WHERE owner_id = NEW.owner_id AND name = NEW.name)
+BEGIN
+    SELECT RAISE(ABORT, 'UNIQUE constraint failed: workers.owner_id, workers.name');
+END;
+CREATE TRIGGER rdp_desktop_name_reserved_update BEFORE UPDATE OF name, owner_id ON workers
+WHEN (NEW.name <> OLD.name OR NEW.owner_id <> OLD.owner_id)
+ AND EXISTS (SELECT 1 FROM rdp_desktops WHERE owner_id = NEW.owner_id AND name = NEW.name)
+BEGIN
+    SELECT RAISE(ABORT, 'UNIQUE constraint failed: workers.owner_id, workers.name');
+END;
+CREATE TRIGGER rdp_desktop_name_free BEFORE INSERT ON rdp_desktops
+WHEN EXISTS (SELECT 1 FROM workers WHERE owner_id = NEW.owner_id AND name = NEW.name)
+BEGIN
+    SELECT RAISE(ABORT, 'UNIQUE constraint failed: rdp_desktops.owner_id, rdp_desktops.name');
 END;
