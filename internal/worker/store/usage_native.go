@@ -180,6 +180,29 @@ func (s *Store) NativeUsage(ctx context.Context, report *ops.UsageReport, after 
 // NativeUsageWithClaudeScopes rechecks retained readings against the current
 // process, active profile and exact subscription before adding any window.
 func (s *Store) NativeUsageWithClaudeScopes(ctx context.Context, report *ops.UsageReport, after int64, scopes map[string]string) error {
+	return s.NativeUsageWith(ctx, report, after, NativeUsageRead{ClaudeScopes: scopes})
+}
+
+// NativeUsageRead says what the Worker could verify about its live sessions
+// when it merges the retained native observations into a report. The zero
+// value is the rule of a platform that reads the access of a session's own
+// process (Linux).
+type NativeUsageRead struct {
+	// ClaudeScopes are the verified quota scopes per host session id.
+	ClaudeScopes map[string]string
+	// NoProcessAccess is true on a platform whose Worker can never read the
+	// access (environment and settings) of a session's process, so a
+	// session there has no independently verified account by construction.
+	// An explicitly attributed subscription observation then keeps its
+	// account while the session's access is unknown; observed API access
+	// and a different verified account still win.
+	NoProcessAccess bool
+}
+
+// NativeUsageWith is [Store.NativeUsageWithClaudeScopes] with the platform's
+// process-access capability.
+func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, after int64, read NativeUsageRead) error {
+	scopes := read.ClaudeScopes
 	wanted := make(map[string]int, len(report.Sessions))
 	names := make([]string, 0, len(report.Sessions))
 	for i, row := range report.Sessions {
@@ -246,7 +269,12 @@ func (s *Store) NativeUsageWithClaudeScopes(ctx context.Context, report *ops.Usa
 		// the profile's subscription, whatever the status line (which knows
 		// only the profile's login) says. The subscription account of that
 		// observation is dropped with it.
-		unverified := (base.Harness == "claude" || base.Harness == "codex") && base.AccountID == ""
+		// Where process access can be read, a harness session without a
+		// verified account cannot take a subscription from an exporter.
+		// Where it can never be read, unknown access is no evidence against
+		// the observation's own explicit attribution.
+		unverified := (base.Harness == "claude" || base.Harness == "codex") && base.AccountID == "" &&
+			!(read.NoProcessAccess && base.AuthMode == "unknown")
 		conflict := (base.AuthMode == "api" || unverified) && n.AuthMode == "subscription"
 		if conflict {
 			n.AuthMode, n.AccountID, n.Provider, n.CustomEndpoint = base.AuthMode, base.AccountID, base.Provider, base.CustomEndpoint

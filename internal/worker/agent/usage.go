@@ -128,9 +128,9 @@ func (e *Executor) registerUsage(reg usageRegistration) {
 		}
 		if a.AccountID == "" && a.Monitor == nil {
 			if scoped, ok := reg.(interface {
-				NativeUsageWithClaudeScopes(context.Context, *ops.UsageReport, int64, map[string]string) error
+				NativeUsageWith(context.Context, *ops.UsageReport, int64, store.NativeUsageRead) error
 			}); ok {
-				err = scoped.NativeUsageWithClaudeScopes(ctx, &r, a.AfterEvent, quotaScopes)
+				err = scoped.NativeUsageWith(ctx, &r, a.AfterEvent, store.NativeUsageRead{ClaudeScopes: quotaScopes, NoProcessAccess: !processAccessReadable()})
 			} else {
 				err = reg.NativeUsage(ctx, &r, a.AfterEvent)
 			}

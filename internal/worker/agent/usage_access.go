@@ -42,6 +42,11 @@ type usageProcessSettings struct {
 // settings path of a verified process. Tests replace it.
 var processAccess = readProcessAccess
 
+// processAccessReadable is the platform capability behind processAccess: false
+// where no session's process access can ever be read (the non-unix adapter).
+// Tests replace it.
+var processAccessReadable = platformProcessAccess
+
 var claudeProviderEnv = []string{"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY"}
 
 // managedSettingsFiles lists the machine-wide managed settings file and its

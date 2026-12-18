@@ -2577,6 +2577,7 @@ internal/worker/agent/usage_native_test.go	test	worker-usage
 internal/worker/agent/usage_probe_other.go	runtime	worker-linux-profiles
 internal/worker/agent/usage_probe_unix.go	runtime	worker-linux-profiles
 internal/worker/agent/usage_probe_unix_test.go	test	worker-linux-profiles
+internal/worker/agent/usage_process_access_test.go	test	worker-usage
 internal/worker/agent/usage_profiles_linux.go	runtime	worker-linux-profiles
 internal/worker/agent/usage_profiles_linux_test.go	test	worker-linux-profiles
 internal/worker/agent/usage_profiles_other.go	runtime	worker-linux-profiles
@@ -2584,6 +2585,7 @@ internal/worker/agent/usage_r3_test.go	test	worker-usage
 internal/worker/agent/usage_round3_test.go	test	worker-usage
 internal/worker/agent/usage_snapshot_test.go	test	worker-usage
 internal/worker/agent/usage_test.go	test	worker-usage
+internal/worker/agent/usage_windows_test.go	test	worker-usage
 internal/worker/agent/watch.go	runtime	worker-session-retention
 internal/worker/agentdetect/agents.go	runtime	worker-agent-detection
 internal/worker/agentdetect/background.go	runtime	worker-agent-detection
@@ -3017,6 +3019,7 @@ internal/worker/store/share_revision_test.go	test	worker-policy
 internal/worker/store/share_test.go	test	worker-policy
 internal/worker/store/statedir_other.go	runtime	worker-runtime
 internal/worker/store/statedir_windows.go	runtime	worker-runtime
+internal/worker/store/upgrade_v03515_test.go	test	worker-runtime
 internal/worker/store/usage.go	runtime	worker-usage
 internal/worker/store/usage_access_account.go	runtime	worker-usage
 internal/worker/store/usage_intent.go	runtime	worker-usage
@@ -3025,6 +3028,7 @@ internal/worker/store/usage_maintenance.go	runtime	worker-session-operations
 internal/worker/store/usage_maintenance_test.go	test	worker-session-operations
 internal/worker/store/usage_migration_verification_test.go	test	worker-usage
 internal/worker/store/usage_native.go	runtime	worker-usage
+internal/worker/store/usage_native_access_test.go	test	worker-usage
 internal/worker/store/usage_native_limits_test.go	test	worker-usage
 internal/worker/store/usage_native_test.go	test	worker-usage
 internal/worker/store/usage_test.go	test	worker-usage
