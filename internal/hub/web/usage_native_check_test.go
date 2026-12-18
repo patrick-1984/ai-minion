@@ -88,3 +88,31 @@ func TestUsageReactivatedBalanceKeepsReportedHistory(t *testing.T) {
 		t.Fatal(current)
 	}
 }
+
+func TestUsageQueryStartDoesNotRedateCheck(t *testing.T) {
+	now := time.Date(2026, time.August, 5, 10, 15, 0, 0, time.UTC)
+	at := now.UnixMilli()
+	last := now.Add(-6 * time.Minute).UnixMilli()
+	begin := now.Add(-20 * time.Second).UnixMilli()
+	w := ops.UsageWindow{Scope: "general", Period: "rolling", DurationMS: new((168 * time.Hour).Milliseconds()),
+		ResetsAt: new(now.Add(84 * time.Hour).UnixMilli()), UsedPercent: new(57.5)}
+	row := ops.UsageAccountRow{WorkerID: "first", UsageAccount: ops.UsageAccount{
+		ID: "one", Provider: "Anthropic", AuthMode: "subscription", Plan: "ultra", TimeSource: "worker_measured", Source: "claude-usage",
+		ObservedAt: now.Add(-3 * time.Hour).UnixMilli(), Windows: []ops.UsageWindow{w},
+	}, Collector: &ops.UsageCollector{Status: "querying", ActiveWorker: "first", LastProbe: &begin}}
+	raw := row.UsageAccount
+	raw.ObservedAt = last
+	in := quota.Insight(w, row.ObservedAt, at, quota.Trend{})
+	in.NativeCheck = quota.MatchNative(row.UsageAccount, w, quota.RecordNative(nil, raw, last), at)
+	row.WindowInsights = []ops.UsageWindowInsight{in}
+	page := usagePage{Rows: ops.UsageListResult{AsOf: at, Accounts: []ops.UsageAccountRow{row}}}
+	card := page.accountCard(row)
+	page.Accounts = []usageAccountCard{card}
+	if card.CheckTime() != last || card.ShortTime() != page.ShortTime(last) || page.LastChecked() == nil || *page.LastChecked() != last {
+		t.Fatalf("the in-progress query redated the previous reply: %s", card.ShortTime())
+	}
+	if card.Freshness != "Checked again" || card.LiveWindows[0].RecheckedAt != page.At(last) ||
+		card.LiveWindows[0].Measured != page.At(row.ObservedAt) || *row.Collector.LastProbe != begin {
+		t.Fatal("lost the original measurement, completed check or newer pending attempt")
+	}
+}

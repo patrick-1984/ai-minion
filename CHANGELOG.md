@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.24
+
+- [Usage](docs/guides/usage.md#read-your-budget-at-a-glance) keeps a recent conditional estimate in both the API and dashboard while the same reader waits for the next eligible check or runs it. Refresh cannot extend the estimate's lifetime.
+- Accounts distinguishes the last observation, last native reply and new query attempt. The release changes only the Hub image.
+
 ## v0.35.23
 
 - [Usage](docs/guides/usage.md#read-your-budget-at-a-glance) now distinguishes an older Claude balance returned again from a limit omitted by the latest check. **If unchanged** shows a conditional pace and forecast while preserving the original measurement time.

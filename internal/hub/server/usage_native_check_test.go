@@ -319,3 +319,173 @@ func TestUsageHTTPNativeCheckFollowsAuthorizedWorker(t *testing.T) {
 		}
 	}
 }
+
+func TestUsageHTTPRefreshRetainsPreviousCheck(t *testing.T) {
+	d, _ := startUsageHTTPHub(t)
+	owner := d.user("bob")
+	bob, _ := d.login("bob")
+	worker := d.enrol("Fixture allowance refresh", owner, store.WorkerKindPrivate)
+	legacyLink := d.connectReadbackWorker(worker, owner, nil, false, nil)
+	id := ops.UsageID("manual refresh retained native check")
+	checked := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	measured, prior := checked.Add(-30*time.Minute), checked.Add(-time.Hour)
+	reset := checked.Add(84 * time.Hour)
+	discovered := prior.Add(-time.Minute)
+	nativeCheckSave(t, d, worker, owner, discovered, nativeCheckFixtureAccount(id, discovered, "claude-account"), true)
+	nativeCheckRun(t, d, worker, owner, id, prior, nativeCheckQuota("general", reset, 50))
+	weekly := nativeCheckQuota("general", reset, 57.5)
+	nativeCheckRun(t, d, worker, owner, id, measured, weekly, nativeCheckQuota("model Fable", reset, 23))
+	nativeCheckRun(t, d, worker, owner, id, checked, weekly)
+
+	query := "section=accounts&worker_id=" + worker
+	before := nativeCheckAccountRow(t, nativeCheckRead(t, d, bob, query), id)
+	previous := before.limit(t, "general")
+	if previous.Native == nil || previous.Native.CheckedAt != checked.UnixMilli() || previous.Reading != "older" ||
+		previous.MeasuredAt != measured.UnixMilli() || before.Collector == nil || before.Collector.NextDue == nil ||
+		*before.Collector.NextDue <= time.Now().UnixMilli() || before.Collector.Status != "ready" {
+		t.Fatalf("fixture lacked a current repeat in cooldown: %+v / %+v", previous, before.Collector)
+	}
+	if omitted := before.limit(t, "model Fable"); omitted.Native != nil || omitted.MeasuredAt != measured.UnixMilli() {
+		t.Fatalf("fixture accidentally confirmed the omitted model: %+v", omitted)
+	}
+	overviewQuery := "section=overview&worker_id=" + worker
+	previousOverview := nativeCheckRead(t, d, bob, overviewQuery).Overview
+	if previousOverview == nil || previousOverview.Budget == nil || previousOverview.Budget.Rechecked != 1 ||
+		len(previousOverview.Groups) != 2 || previousOverview.Groups[0].LatestKnown == nil {
+		t.Fatalf("fixture lacked checked and historical overview data: %+v", previousOverview)
+	}
+	allowanceHTML := func(path, prefix string) (string, string) {
+		t.Helper()
+		body := d.page(path, bob)
+		_, row, found := strings.Cut(body, `data-key="`+prefix+id+`"`)
+		row, _, closed := strings.Cut(row, "</tr>")
+		if !found || !closed {
+			t.Fatalf("%s did not render the checked account", path)
+		}
+		return html.UnescapeString(row), body
+	}
+	checkViews := func() {
+		t.Helper()
+		for _, v := range []struct{ path, prefix string }{{"/usage?worker=" + worker, "subscription-"}, {"/usage?view=accounts&worker=" + worker, "account-"}} {
+			row, body := allowanceHTML(v.path, v.prefix)
+			for _, want := range []string{"Checked again", "If unchanged", "15% too fast", "7.5 pts ahead", `data-risk="amber"`, "Fable · Weekly"} {
+				if !strings.Contains(row, want) {
+					t.Errorf("%s omitted %q from the checked account row", v.path, want)
+				}
+			}
+			for _, li := range strings.Split(row, `<li class="usage-limit">`)[1:] {
+				limit, _, _ := strings.Cut(li, "</li>")
+				if strings.Contains(limit, "Fable · Weekly") && strings.Contains(limit, "If unchanged") {
+					t.Errorf("%s attributed the general check to Fable", v.path)
+				}
+			}
+			if v.prefix == "account-" && (!strings.Contains(row, "Last native reply") || !strings.Contains(row, "Last query attempt") ||
+				!strings.Contains(row, "Last collector measurement") || strings.Contains(row, "Last successful query")) {
+				t.Error("Accounts must distinguish the measurement, reply and attempt")
+			}
+			if v.prefix == "subscription-" && (!strings.Contains(body, `data-level="rechecked"><b>1</b> checked again`) || !strings.Contains(body, "Last known")) {
+				t.Error("Subscriptions lost the checked count or historical mean")
+			}
+		}
+	}
+	checkViews()
+
+	// This is the owner form's actual route and filtered view. The approved old
+	// link advertises no usage operation, so no inventory or provider call is possible.
+	form := "for_user=" + owner + "&view=overview&filter_worker=" + worker
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, d.hc.base+"/usage/refresh", strings.NewReader(form))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range bob {
+		req.Header.Set(key, value)
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("HX-Request", "true")
+	response, err := d.hc.c.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt strings.Builder
+	err = response.Write(&receipt)
+	_ = response.Body.Close()
+	if err != nil || response.StatusCode != http.StatusOK || response.Header.Get("X-Usage-Refresh") != "ready" ||
+		!strings.Contains(receipt.String(), "1 waiting for their next eligible check") {
+		t.Fatalf("expected eligible refresh held by cooldown: %v / %s", err, receipt.String())
+	}
+
+	after := nativeCheckAccountRow(t, nativeCheckRead(t, d, bob, query), id)
+	current := after.limit(t, "general")
+	if current.Native == nil {
+		t.Error("Refresh discarded the prior confirmed native check during cooldown")
+	} else {
+		got, want := current.Native, previous.Native
+		if got.CheckedAt != want.CheckedAt || got.WorkerID != want.WorkerID || got.Pace != want.Pace ||
+			!reflect.DeepEqual(got.BudgetDeltaPoints, want.BudgetDeltaPoints) || !reflect.DeepEqual(got.PaceDeltaPercent, want.PaceDeltaPercent) ||
+			!reflect.DeepEqual(got.ExpectedUsedPercent, want.ExpectedUsedPercent) || !reflect.DeepEqual(got.Lookbacks, want.Lookbacks) ||
+			len(got.Forecasts) != len(want.Forecasts) {
+			t.Errorf("Refresh changed the earlier native check or its conditional figures: %+v / %+v", want, got)
+		}
+		for i, f := range got.Forecasts {
+			if i >= len(want.Forecasts) {
+				break
+			}
+			old := want.Forecasts[i]
+			// Projections advance with the page clock, even though their source is fixed.
+			if f.Hours != old.Hours || f.Status != old.Status || f.Risk != old.Risk || f.UsedPercent == nil || old.UsedPercent == nil ||
+				*f.UsedPercent < *old.UsedPercent-0.02 || *f.UsedPercent > *old.UsedPercent+0.02 {
+				t.Errorf("Refresh changed the %dh forecast: %+v / %+v", old.Hours, old, f)
+			}
+		}
+	}
+	if after.ObservedAt != before.ObservedAt || current.MeasuredAt != previous.MeasuredAt || current.Reading != previous.Reading ||
+		!reflect.DeepEqual(current.Lookbacks, previous.Lookbacks) || !reflect.DeepEqual(current.Forecasts, previous.Forecasts) {
+		t.Error("Refresh overwrote the measured reading or its history")
+	}
+	if omitted := after.limit(t, "model Fable"); omitted.Native != nil || omitted.MeasuredAt != measured.UnixMilli() {
+		t.Errorf("Refresh confirmed the omitted model: %+v", omitted)
+	}
+	if c := after.Collector; c == nil || c.NextDue == nil || *c.NextDue < checked.Add(5*time.Minute).UnixMilli() ||
+		c.ActiveWorker != before.Collector.ActiveWorker || c.PreferredWorker != before.Collector.PreferredWorker ||
+		!reflect.DeepEqual(c.LastProbe, before.Collector.LastProbe) || !reflect.DeepEqual(c.LastSuccess, before.Collector.LastSuccess) {
+		t.Errorf("Refresh extended the observation, skipped cooldown or changed source: %+v", c)
+	}
+	if lease, err := d.st.ClaimUsagePollFor(t.Context(), worker, owner, checked.Add(4*time.Minute), true); err != nil || lease.ID != "" {
+		t.Errorf("Refresh permitted an early native lease: %+v / %v", lease, err)
+	}
+	if n := legacyLink.opened(); n != 0 {
+		t.Errorf("Refresh opened %d unexpected streams to a Worker without usage support", n)
+	}
+	overview := nativeCheckRead(t, d, bob, overviewQuery).Overview
+	if overview == nil || !reflect.DeepEqual(overview.Budget, previousOverview.Budget) || !reflect.DeepEqual(overview.Groups, previousOverview.Groups) {
+		t.Errorf("Refresh changed the checked count or historical averages: %+v", overview)
+	}
+	checkViews()
+	d.user("separate-viewer")
+	viewer, _ := d.login("separate-viewer")
+	if leaked := nativeCheckRead(t, d, viewer, query, id, worker); len(leaked.Rows) != 0 {
+		t.Error("Refresh exposed the checked account to a different owner")
+	}
+	if after.Collector == nil || after.Collector.NextDue == nil {
+		t.Fatal("Refresh did not leave a native check scheduled")
+	}
+	// The store clock now advances to the next deadline, while the HTTP
+	// view is still at wall time. A future lease cannot qualify a check
+	// before its start. The store test covers the actual in-flight interval.
+	due := time.UnixMilli(*after.Collector.NextDue).Add(time.Second)
+	replacement, err := d.st.ClaimUsagePollFor(t.Context(), worker, owner, due, true)
+	if err != nil || replacement.ID == "" || replacement.AccountID != id {
+		t.Fatalf("next eligible native check was not claimable: %+v / %v", replacement, err)
+	}
+	during := nativeCheckAccountRow(t, nativeCheckRead(t, d, bob, query), id).limit(t, "general")
+	if during.Native != nil || during.MeasuredAt != measured.UnixMilli() {
+		t.Errorf("a future lease qualified a check before its start: %+v", during)
+	}
+	if err := d.st.CompleteUsagePoll(t.Context(), replacement, nil, "unavailable", 0, due); err != nil {
+		t.Fatal(err)
+	}
+	failed := nativeCheckAccountRow(t, nativeCheckRead(t, d, bob, query), id).limit(t, "general")
+	if failed.Native != nil || failed.MeasuredAt != measured.UnixMilli() {
+		t.Errorf("an unavailable replacement restored the old check or erased the reading: %+v", failed)
+	}
+}

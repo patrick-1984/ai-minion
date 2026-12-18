@@ -86,7 +86,7 @@ func (s usageNativeCheckSource) match(a ops.UsageAccount, w ops.UsageWindow, now
 	return check
 }
 
-func readUsageNativeChecks(ctx context.Context, db usageQuerier, bind []any, accounts []ops.UsageAccountRow) (map[string]usageNativeCheckSource, error) {
+func readUsageNativeChecks(ctx context.Context, db usageQuerier, bind []any, accounts []ops.UsageAccountRow, asOf int64) (map[string]usageNativeCheckSource, error) {
 	var ids []string
 	for _, a := range accounts {
 		if a.Provider == "Anthropic" && a.AuthMode == "subscription" && len(a.Windows) > 0 {
@@ -100,15 +100,23 @@ func readUsageNativeChecks(ctx context.Context, db usageQuerier, bind []any, acc
 	if err != nil {
 		return nil, err
 	}
+	// Refresh can queue a future query without changing the last probe.
+	// During a new same-reader lease, keep the previous receipt only until
+	// that lease ends. The source and lease triggers remove a receipt on
+	// a handoff or replacement. MatchNative still checks its original age.
 	rows, err := db.QueryContext(ctx, usageVisible+`SELECT n.account_id,n.worker_id,n.windows FROM json_each(?) selected
 		JOIN usage_collectors c ON c.account_id=selected.value
 		JOIN visible v ON v.id=c.active_worker
-		JOIN usage_native_checks n ON n.account_id=c.account_id AND n.worker_id=v.id AND n.probe_at=c.last_probe
+		JOIN usage_native_checks n ON n.account_id=c.account_id AND n.worker_id=v.id
 		JOIN usage_accounts a ON a.worker_id=n.worker_id AND a.account_id=n.account_id AND a.can_poll=1
-		WHERE c.status IN ('ready','passive') AND c.lease_id='' AND c.preferred_session=''
+		WHERE n.probe_at>0 AND c.preferred_session=''
+		AND ((c.lease_id='' AND n.probe_at=c.last_probe
+		      AND (c.status IN ('ready','passive') OR (c.status='waiting' AND c.requested=1)))
+		  OR (c.status='querying' AND c.lease_id<>'' AND n.probe_at<c.last_probe
+		      AND c.last_probe<=? AND c.lease_until>?))
 		AND (c.preferred_worker IS NULL OR c.preferred_worker=v.id)
 		AND json_extract(a.body,'$.provider')='Anthropic' AND json_extract(a.body,'$.auth_mode')='subscription'
-		AND coalesce(json_extract(a.body,'$.plan'),'')=n.plan`, append(slices.Clone(bind), string(encoded))...)
+		AND coalesce(json_extract(a.body,'$.plan'),'')=n.plan`, append(slices.Clone(bind), string(encoded), asOf, asOf)...)
 	if err != nil {
 		return nil, err
 	}
