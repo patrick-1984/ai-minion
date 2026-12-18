@@ -324,7 +324,12 @@
         <div><dt>Access</dt><dd>{{if $a.CustomEndpoint}}Custom endpoint{{else}}{{$p.Access $a.AuthMode}}{{end}}</dd></div>
         {{if $a.Plan}}<div><dt>Native plan</dt><dd>{{$a.Plan}}</dd></div>{{end}}
         {{if and (eq $a.AuthMode "api") $a.KeyHint}}<div><dt>Credential hint</dt><dd><code>{{$a.KeyHint}}</code></dd></div>{{end}}
+        {{with $card.LastNativeReply}}
+        <div><dt>Last observed</dt><dd>{{$card.Observed}}</dd></div>
+        <div><dt>Last native reply</dt><dd>{{$p.CheckedMs .}}</dd></div>
+        {{else}}
         <div><dt>{{if eq $card.Freshness "Login only"}}Login observed{{else}}Last observed{{end}}</dt><dd>{{$card.Freshness}} · {{$card.Observed}}</dd></div>
+        {{end}}
         {{with $card.StaleWhy}}<div><dt>Why this reading is older</dt><dd>{{.}}</dd></div>{{end}}
         <div><dt>Source</dt><dd>{{$p.WorkerName $a.WorkerID}} · {{$a.Source}}</dd></div>
         {{with $p.WorkerOwner $a.WorkerID}}<div><dt>Hub owner</dt><dd>{{.}}</dd></div>{{end}}
@@ -364,7 +369,7 @@
         <summary>Collector · {{$p.CollectorSummary $a}}</summary>
         <dl class="usage-facts">
           <div><dt>Active Worker</dt><dd>{{$p.WorkerName $a.Collector.ActiveWorker}}</dd></div>
-          <div><dt>{{if eq $a.Collector.Mode "passive_events"}}Last native observation{{else}}Last successful query{{end}}</dt><dd>{{$p.Time $a.Collector.LastSuccess}}</dd></div>
+          <div><dt>{{if eq $a.Collector.Mode "passive_events"}}Last native observation{{else if eq $a.Provider "Anthropic"}}Last collector measurement{{else}}Last successful query{{end}}</dt><dd>{{$p.Time $a.Collector.LastSuccess}}</dd></div>
           {{if ne $a.Collector.Mode "passive_events"}}{{with $a.Collector.LastProbe}}<div><dt>Last query attempt</dt><dd>{{$p.Time .}}</dd></div>{{end}}<div><dt>Next eligible query</dt><dd>{{$p.Time $a.Collector.NextDue}}</dd></div>{{end}}
         </dl>
         {{if $p.Private}}

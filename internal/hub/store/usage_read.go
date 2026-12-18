@@ -163,7 +163,7 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 		if err := mergeWorkerLimits(ctx, db, bind, all, now); err != nil {
 			return out, err
 		}
-		checks, err := readUsageNativeChecks(ctx, db, bind, all)
+		checks, err := readUsageNativeChecks(ctx, db, bind, all, out.AsOf)
 		if err != nil {
 			return out, err
 		}
@@ -416,7 +416,7 @@ page:
 		if err := addAccountTotals(ctx, db, visible, bucketOwner, args, out.Accounts); err != nil {
 			return out, err
 		}
-		checks, readErr := readUsageNativeChecks(ctx, db, bind, out.Accounts)
+		checks, readErr := readUsageNativeChecks(ctx, db, bind, out.Accounts, out.AsOf)
 		if readErr != nil {
 			return out, readErr
 		}

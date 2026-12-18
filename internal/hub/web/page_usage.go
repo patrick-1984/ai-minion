@@ -1292,15 +1292,22 @@ func (p usagePage) ShortTime(ms int64) string {
 	return time.UnixMilli(ms).In(usageZone).Format("2 Jan 15:04 MST")
 }
 
-func (a usageAccountCard) CheckTime() int64 {
-	at := a.Account.ObservedAt
-	if c := a.Account.Collector; c != nil && c.LastProbe != nil {
-		at = max(at, *c.LastProbe)
-	}
+func (a usageAccountCard) LastNativeReply() int64 {
+	var at int64
 	for _, in := range a.Account.WindowInsights {
 		if in.NativeCheck != nil {
 			at = max(at, in.NativeCheck.CheckedAt)
 		}
+	}
+	return at
+}
+
+func (a usageAccountCard) CheckTime() int64 {
+	// An in-flight query has only an attempt time. Keep that separate in
+	// collector details until the Worker has actually answered.
+	at := max(a.Account.ObservedAt, a.LastNativeReply())
+	if c := a.Account.Collector; c != nil && c.LastProbe != nil && c.Status != "querying" {
+		at = max(at, *c.LastProbe)
 	}
 	return at
 }

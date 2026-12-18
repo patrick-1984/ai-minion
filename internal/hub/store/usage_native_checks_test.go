@@ -307,3 +307,188 @@ func TestUsageCodexInventoryPreservesClaudeChecks(t *testing.T) {
 	refresh(claudeLogout, true, []ops.UsageHarness{claudeSignedOut}, []ops.UsageSession{unrelated})
 	assertClaudeCheck(claudeLogout, false)
 }
+
+func TestUsageQueuedCheckPreservesRecentEvidence(t *testing.T) {
+	s := openTest(t)
+	now, account, session := nativeCheckAccountFixture()
+	owner := "usage-queued-observer"
+	worker := ops.WorkerInfo{ID: monitorWorker(t, s, owner, 1), OwnerID: owner, Online: true}
+	workers := []ops.WorkerInfo{worker}
+	seedNativeCheckAccount(t, s, worker, now, account, session)
+	weekly := account.Windows[1]
+	const week = 7 * 24 * time.Hour
+	firstAt, measuredAt, checkedAt := now.Add(time.Minute), now.Add(26*time.Minute), now.Add(61*time.Minute)
+	for _, sample := range []struct {
+		at   time.Time
+		used float64
+	}{{firstAt, 45}, {measuredAt, 50}, {checkedAt, 50}} {
+		lease := claimNativeCheck(t, s, worker, account.ID, sample.at)
+		reply := account
+		weekly.UsedPercent = new(sample.used)
+		reply.Windows, reply.ObservedAt = []ops.UsageWindow{weekly}, sample.at.UnixMilli()
+		if err := s.CompleteUsagePoll(t.Context(), lease, &reply, "ready", 0, sample.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, _, ready := readInsightWindow(t, s, worker, checkedAt, account.ID, week)
+	if ready.NativeCheck == nil || ready.NativeCheck.CheckedAt != checkedAt.UnixMilli() ||
+		ready.MeasuredAt != measuredAt.UnixMilli() || len(ready.NativeCheck.Lookbacks) == 0 {
+		t.Fatalf("fixture missing a repeated result for an older measurement: %+v", ready)
+	}
+	prior := ready.NativeCheck.Lookbacks[0]
+	if prior.Status != "reported" || prior.Observation == nil || prior.Observation.From != firstAt.UnixMilli() ||
+		prior.Observation.To != checkedAt.UnixMilli() || prior.Observation.UsedPoints != 5 {
+		t.Fatalf("fixture missing a reported comparison: %+v", prior)
+	}
+	queued, err := s.SetUsageCollector(t.Context(), workers, ops.UsageCollectorSetArgs{AccountID: account.ID, Start: true, KeepSource: true})
+	if err != nil || queued.Status != "waiting" || queued.ActiveWorker != worker.ID || queued.PreferredWorker != "" || queued.NextDue == nil {
+		t.Fatalf("same-source Refresh did not queue the automatic collector: %+v, %v", queued, err)
+	}
+	verify := func(at time.Time, status string, probe int64) {
+		t.Helper()
+		row, _, in := readInsightWindow(t, s, worker, at, account.ID, week)
+		if row.Collector == nil || row.Collector.Status != status ||
+			row.Collector.LastProbe == nil || *row.Collector.LastProbe != probe ||
+			row.Collector.LastSuccess == nil || *row.Collector.LastSuccess != measuredAt.UnixMilli() {
+			t.Fatalf("collector timing changed after %s: %+v", status, row.Collector)
+		}
+		if in.NativeCheck == nil || in.NativeCheck.WorkerID != worker.ID || in.NativeCheck.CheckedAt != checkedAt.UnixMilli() {
+			t.Errorf("%s hid or advanced the still-eligible native check: %+v", status, in.NativeCheck)
+			return
+		}
+		if in.MeasuredAt != measuredAt.UnixMilli() || row.ObservedAt != measuredAt.UnixMilli() || in.Reading != "older" || in.Pace != "stale" ||
+			len(in.NativeCheck.Lookbacks) == 0 || in.NativeCheck.Lookbacks[0].Status != prior.Status ||
+			in.NativeCheck.Lookbacks[0].Observation == nil || *in.NativeCheck.Lookbacks[0].Observation != *prior.Observation {
+			t.Fatalf("%s changed the measurement or previous comparison: %+v", status, in)
+		}
+		overview, err := s.ReadUsage(t.Context(), workers, owner, ops.UsageListArgs{Section: "overview"}, at)
+		if err != nil || overview.Overview == nil || overview.Overview.Budget == nil || overview.Overview.Budget.Rechecked != 1 {
+			t.Fatalf("%s omitted the retained check from the overview: %+v, %v", status, overview.Overview, err)
+		}
+	}
+	verify(checkedAt.Add(time.Minute), "waiting", checkedAt.UnixMilli())
+	verify(checkedAt.Add(ops.UsageMeterMaxAge), "waiting", checkedAt.UnixMilli())
+	_, _, expired := readInsightWindow(t, s, worker, checkedAt.Add(ops.UsageMeterMaxAge+time.Millisecond), account.ID, week)
+	if expired.NativeCheck != nil || expired.MeasuredAt != measuredAt.UnixMilli() {
+		t.Fatalf("queued Refresh extended the original check validity: %+v", expired)
+	}
+	probeAt := time.UnixMilli(*queued.NextDue)
+	claimNativeCheck(t, s, worker, account.ID, probeAt)
+	verify(probeAt.Add(time.Second), "querying", probeAt.UnixMilli())
+}
+
+func TestUsageQueuedCheckInvalidation(t *testing.T) {
+	for _, invalidation := range []string{
+		"failed", "successful omission", "expired lease", "lost lease", "replaced lease", "changed source", "preferred Worker",
+		"preferred session", "ownership", "Worker filter", "Worker scope",
+	} {
+		t.Run(invalidation, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			now, account, session := nativeCheckAccountFixture()
+			aOwner, bOwner := "usage-queued-a", "usage-queued-b"
+			a := ops.WorkerInfo{ID: monitorWorker(t, s, aOwner, 1), OwnerID: aOwner, Online: true}
+			b := ops.WorkerInfo{ID: monitorWorker(t, s, bOwner, 2), OwnerID: bOwner, Online: true}
+			workers := []ops.WorkerInfo{a, b}
+			seedNativeCheckAccount(t, s, a, now, account, session)
+			seedNativeCheckAccount(t, s, b, now.Add(time.Minute), account, session)
+			checkedAt := now.Add(26 * time.Minute)
+			initial := claimNativeCheck(t, s, a, account.ID, checkedAt)
+			account.ObservedAt = checkedAt.UnixMilli()
+			if err := s.CompleteUsagePoll(ctx, initial, &account, "ready", 0, checkedAt); err != nil {
+				t.Fatal(err)
+			}
+			read := func(workers []ops.WorkerInfo, filter string, at time.Time, present bool) {
+				t.Helper()
+				out, err := s.ReadUsage(ctx, workers, bOwner, ops.UsageListArgs{Section: "accounts", WorkerID: filter}, at)
+				if err != nil || len(out.Accounts) != 1 || len(out.Accounts[0].WindowInsights) != len(account.Windows) {
+					t.Fatalf("read fixture allowances: %+v, %v", out.Accounts, err)
+				}
+				for _, in := range out.Accounts[0].WindowInsights {
+					if (in.NativeCheck != nil) != present || present && in.NativeCheck.CheckedAt != checkedAt.UnixMilli() {
+						t.Fatalf("expected check present=%t at %s: %+v", present, at.Sub(checkedAt), in.NativeCheck)
+					}
+				}
+			}
+			read(workers, "", checkedAt, true)
+			queued, err := s.SetUsageCollector(ctx, workers, ops.UsageCollectorSetArgs{AccountID: account.ID, Start: true, KeepSource: true})
+			if err != nil || queued.Status != "waiting" || queued.NextDue == nil {
+				t.Fatalf("queue same-source check: %+v, %v", queued, err)
+			}
+			probe := time.UnixMilli(*queued.NextDue)
+			readAt, filter := checkedAt.Add(time.Minute), ""
+			switch invalidation {
+			case "failed":
+				lease := claimNativeCheck(t, s, a, account.ID, probe)
+				readAt = probe.Add(time.Second)
+				if err := s.CompleteUsagePoll(ctx, lease, nil, "unavailable", 0, readAt); err != nil {
+					t.Fatal(err)
+				}
+			case "successful omission":
+				lease := claimNativeCheck(t, s, a, account.ID, probe)
+				readAt = probe.Add(time.Second)
+				reply := account
+				reply.Windows, reply.ObservedAt = account.Windows[:1], readAt.UnixMilli()
+				if err := s.CompleteUsagePoll(ctx, lease, &reply, "ready", 0, readAt); err != nil {
+					t.Fatal(err)
+				}
+				waiting, err := s.SetUsageCollector(ctx, workers, ops.UsageCollectorSetArgs{AccountID: account.ID, Start: true, KeepSource: true})
+				if err != nil || waiting.Status != "waiting" {
+					t.Fatalf("requeue after partial success: %+v, %v", waiting, err)
+				}
+				_, _, omitted := readInsightWindow(t, s, a, readAt, account.ID, 7*24*time.Hour)
+				_, _, returned := readInsightWindow(t, s, a, readAt, account.ID, 5*time.Hour)
+				if omitted.NativeCheck != nil || omitted.MeasuredAt != now.UnixMilli() ||
+					returned.NativeCheck == nil || returned.NativeCheck.CheckedAt != readAt.UnixMilli() {
+					t.Fatalf("requeue did not distinguish returned and omitted allowances: %+v / %+v", returned, omitted)
+				}
+				return
+			case "expired lease":
+				claimNativeCheck(t, s, a, account.ID, probe)
+				readAt = probe.Add(time.Minute)
+			case "lost lease":
+				claimNativeCheck(t, s, a, account.ID, probe)
+				if _, err := s.db.ExecContext(ctx, `UPDATE usage_collectors SET lease_id='' WHERE account_id=?`, account.ID); err != nil {
+					t.Fatal(err)
+				}
+				readAt = probe.Add(time.Second)
+			case "replaced lease":
+				old := claimNativeCheck(t, s, a, account.ID, probe)
+				replacementAt := probe.Add(5 * time.Minute)
+				claimNativeCheck(t, s, a, account.ID, replacementAt)
+				readAt = replacementAt.Add(time.Second)
+				account.ObservedAt = readAt.UnixMilli()
+				if err := s.CompleteUsagePoll(ctx, old, &account, "ready", 0, readAt); !errors.Is(err, ErrNotFound) {
+					t.Fatalf("superseded lease was accepted: %v", err)
+				}
+			case "changed source":
+				claimNativeCheck(t, s, b, account.ID, probe)
+				readAt = probe.Add(time.Second)
+			case "preferred Worker", "preferred session":
+				preference := ops.UsageCollectorSetArgs{AccountID: account.ID, WorkerID: b.ID}
+				if invalidation == "preferred session" {
+					preference.WorkerID, preference.SessionID = a.ID, ops.UsageID("hub-session", a.ID, session.ID)
+				}
+				if _, err := s.SetUsageCollector(ctx, workers, preference); err != nil {
+					t.Fatal(err)
+				}
+				read(workers, "", readAt, false)
+				if _, err := s.SetUsageCollector(ctx, workers, ops.UsageCollectorSetArgs{AccountID: account.ID, Start: true}); err != nil {
+					t.Fatal(err)
+				}
+			case "ownership":
+				if _, err := s.db.ExecContext(ctx, `UPDATE workers SET owner_id=? WHERE id=?`, bOwner, a.ID); err != nil {
+					t.Fatal(err)
+				}
+			case "Worker filter":
+				filter = b.ID
+			case "Worker scope":
+				workers = workers[1:]
+			}
+			if readAt.Sub(checkedAt) > ops.UsageMeterMaxAge {
+				t.Fatal("invalidation test accidentally relied on time expiry")
+			}
+			read(workers, filter, readAt, false)
+		})
+	}
+}
