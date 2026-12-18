@@ -101,6 +101,7 @@ Choose the component that owns the decision. For example, an app-install request
 ### Usage and account readback
 
 - [Hub Usage Monitoring](specs/hub-usage/spec.md) — The Hub collects authorized Worker metadata and presents session activity, account observations and quota windows.
+- [Harness updates](specs/harness-updates/spec.md) — A Linux Worker keeps the Claude Code and Codex installations of its own user current with the vendors' updaters on a schedule; the owner switches it per Worker and sees each outcome.
 - [Subscription monitors](specs/subscription-monitors/spec.md) — Owners can mark ordinary sessions, read private authentication warnings and request guarded refreshes when a supported subscription is stale.
 - [Hub Usage Sharing and Readback](specs/hub-usage-readback/spec.md) — Owners select aggregate meters for their own Workers or, when authorized, for a Hub-wide audience.
 - [Worker Usage Collection and Native Integration](specs/worker-usage/spec.md) — The Worker reports approved session and account metadata independently of console sharing.
