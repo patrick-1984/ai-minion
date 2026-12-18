@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.35.30
+
+- A Linux Worker now [keeps Claude Code and Codex current](docs/guides/usage.md) by itself: about every six hours it runs the vendor's own updater (`claude update`, `codex update`) for the installations it can verify. Running sessions are not touched by the install. It is on by default; the Harnesses page shows the last outcome and the next check per Worker and has the switch, and `harness_updates` is the local switch. A pinned Codex release is left alone.
+- A managed Codex session is restarted on the new version when it is idle with an empty editor: Codex leaves with its own quit command and resumes the same conversation, either from the interactive shell that started it or by running the pane's own start command again when that command resumes this conversation. Any other launch keeps running and updates at its next start; the monitor says so.
+- Guarded input to a monitored session (usage checks, **Keep context small**, restarts after an update) no longer requires a detached terminal. A session with a terminal client attached qualifies once nobody has typed in it for 10 minutes. Before, a session that always had a terminal open was never cleared or restarted.
+- This release updates the Hub image, the Linux Worker archives and the Linux packages.
+
 ## v0.35.29
 
 - [At reset](docs/guides/usage.md#estimate-at-reset) no longer stays blank when an allowance has a current balance and no reading six hours back. The Hub then uses the reading nearest to six hours, shorter or longer, and otherwise the average since the allowance started. Details and the API field `basis` name what was used. 
