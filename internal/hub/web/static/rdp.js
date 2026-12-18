@@ -23,6 +23,7 @@
     unavailable: 'The Hub could not reach the RDP server. Check the address and whether RDP is running.',
     unsupported: 'This Hub or RDP server does not support the requested operation.',
     unsupported_op: 'This Hub does not support RDP Desktops. Update the Hub to a version with RDP support.',
+    source_changed: 'This Worker changed since you chose it (reassigned, re-enrolled or disabled). Choose it again.',
     writer_busy: 'The desktop is busy. Check the latest view before sending again.',
   };
   const trustMessages = {
@@ -179,6 +180,11 @@
   let accessVersion = 0;
   let accessBusy = false;
   let accessShown = '';
+  // The enrollment generation of every Worker that can receive access
+  // (rdp_list sources), and the one the selected Worker had when chosen.
+  let sources = new Map();
+  let accessEpoch = null;
+  let accessPair = '';
   let focused = false;
   // One idempotency key per save until it is confirmed: a retry after a lost
   // answer returns the same desktop Worker.
@@ -310,6 +316,7 @@
       desktops = Array.isArray(list.desktops) ? list.desktops : [];
       trusted = Array.isArray(list.trusted) ? list.trusted : [];
       saved = Array.isArray(list.saved) ? list.saved : [];
+      sources = new Map((Array.isArray(list.sources) ? list.sources : []).map((x) => [x.worker_id, x.epoch]));
       canConnect = Boolean(list.can_connect);
       renderSaved();
       if (el('access-dialog').open) renderAccess();
@@ -355,6 +362,15 @@
 
   function stopSignedOut(error) {
     dropPendingSaved();
+    // Nothing of the saved desktops stays on a signed-out page.
+    el('signin-password').value = '';
+    signInTarget = null;
+    for (const dialog of ['signin-dialog', 'access-dialog']) {
+      if (el(dialog).open) el(dialog).close();
+    }
+    saved = [];
+    sources = new Map();
+    renderSaved();
     signInEnded = true;
     clearTimeout(listTimer);
     ++listVersion;
@@ -761,11 +777,16 @@
       return row;
     });
     el('grants').replaceChildren(...(rows.length ? rows : [make('li', 'No Workers have access.')]));
-    const previous = accessShown === accessTarget ? el('access-worker').value : '';
+    let previous = accessShown === accessTarget ? el('access-worker').value : '';
     accessShown = accessTarget;
+    // A Worker whose enrollment changed since it was chosen is chosen again.
+    if (previous && accessEpoch !== null && sources.get(previous) !== accessEpoch) {
+      previous = '';
+      report(failureText.source_changed, 'danger', el('access-result'));
+    }
     const options = workers.map((worker) => {
       const entry = option(worker.id, workerLabel(worker));
-      entry.disabled = worker.online && !worker.features?.includes('rdp.forward.v1');
+      entry.disabled = !sources.has(worker.id) || worker.online && !worker.features?.includes('rdp.forward.v1');
       return entry;
     });
     const available = options.some((entry) => !entry.disabled);
@@ -774,6 +795,11 @@
     el('access-worker').replaceChildren(placeholder, ...options);
     el('access-worker').value = options.some((entry) => entry.value === previous && !entry.disabled) ? previous : '';
     el('access-fields').disabled = accessBusy || !available || !item;
+    // The level follows the selected pair's grant: a new selection, a grant
+    // that ended or was revoked (also from another browser) starts again at
+    // View with clipboard off.
+    const pair = JSON.stringify([accessTarget, el('access-worker').value, grantValue(item, el('access-worker').value)]);
+    if (pair !== accessPair) resetAccessLevel();
   }
 
   // The access level shown for the selected pair: its current grant, or View
@@ -785,13 +811,18 @@
   }
 
   function resetAccessLevel() {
-    el('access-level').value = grantValue(accessItem(), el('access-worker').value);
+    const worker = el('access-worker').value;
+    el('access-level').value = grantValue(accessItem(), worker);
+    accessEpoch = worker && sources.has(worker) ? sources.get(worker) : null;
+    accessPair = JSON.stringify([accessTarget, worker, grantValue(accessItem(), worker)]);
   }
 
   async function openAccess(id) {
     accessTarget = id;
     el('access-worker').value = '';
     el('access-level').value = 'view';
+    accessEpoch = null;
+    accessPair = '';
     const version = ++accessVersion;
     renderAccess();
     el('access-fields').disabled = true;
@@ -816,11 +847,17 @@
     el('access-fields').disabled = true;
     report('Applying desktop access…', 'neutral', el('access-result'));
     try {
-      const response = await call('rdp_manage', {action: 'grant', desktop_worker_id: accessTarget, worker_id: workerID, access,
-        clipboard_read: clipboard.includes('read'), clipboard_write: clipboard.includes('write')});
+      const args = {action: 'grant', desktop_worker_id: accessTarget, worker_id: workerID, access,
+        clipboard_read: clipboard.includes('read'), clipboard_write: clipboard.includes('write')};
+      if (access !== 'remove') args.worker_epoch = accessEpoch;
+      const response = await call('rdp_manage', args);
       rememberSaved(response.saved);
       if (version === accessVersion) report(access === 'remove' ? 'Worker access revoked.' : 'Worker access saved.', 'positive', el('access-result'));
     } catch (error) {
+      if (error.code === 'source_changed') {
+        el('access-worker').value = '';
+        resetAccessLevel();
+      }
       if (version === accessVersion) report(error.code === 'network' ? 'The Hub did not confirm the change. Check the access list.' : error.message, 'danger', el('access-result'));
     } finally {
       accessBusy = false;

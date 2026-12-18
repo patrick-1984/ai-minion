@@ -28,11 +28,14 @@ type rdpHandshake struct {
 }
 
 type rdpChallenge struct {
-	owner   rdpOwner
-	before  store.RDPPin
-	peer    ops.RDPPeer
-	route   string
-	expires time.Time
+	// savedID and savedRevision bind a review of a saved desktop to its
+	// definition generation; empty for an unsaved desktop.
+	savedID, savedRevision string
+	owner                  rdpOwner
+	before                 store.RDPPin
+	peer                   ops.RDPPeer
+	route                  string
+	expires                time.Time
 }
 
 // A destination is a host and TCP port, never a URL, a proxy or command.
@@ -138,6 +141,11 @@ func (s *rdpBroker) manage(ctx context.Context, o rdpOwner, x ops.RDPManageArgs)
 		case "inspect":
 			res, err := s.preview(ctx, o, addr)
 			s.noteAttempt(x.DesktopWorkerID, res.State, err)
+			if err == nil && x.DesktopWorkerID != "" {
+				if err := s.bindReview(ctx, o, x.DesktopWorkerID, res.Peer.Challenge); err != nil {
+					return ops.RDPManageResult{}, err
+				}
+			}
 			return res, err
 		case "connect":
 			res, err := s.open(ctx, o, x)
@@ -162,8 +170,7 @@ func (s *rdpBroker) manage(ctx context.Context, o rdpOwner, x ops.RDPManageArgs)
 			if d.saved != nil {
 				// A saved desktop's lease belongs to its definition:
 				// disconnecting it pauses the desktop Worker.
-				x.DesktopWorkerID = d.saved.id
-				if _, err := s.lifecycle(ctx, o, ops.RDPManageArgs{Action: "pause", DesktopWorkerID: d.saved.id}); err != nil {
+				if _, err := s.lifecycleOf(ctx, o, ops.RDPManageArgs{Action: "pause", DesktopWorkerID: d.saved.id}, d); err != nil {
 					return empty, err
 				}
 				return ops.RDPManageResult{State: "disconnected"}, nil
@@ -243,12 +250,30 @@ func (s *rdpBroker) preview(ctx context.Context, o rdpOwner, addr string) (ops.R
 	return ops.RDPManageResult{State: state, Peer: &p}, nil
 }
 
+// bindReview ties a review to the saved desktop's current definition
+// generation: a pause, delete or edit after it makes the review stale.
+func (s *rdpBroker) bindReview(ctx context.Context, o rdpOwner, id, challenge string) error {
+	row, err := s.savedRow(ctx, o, id)
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	c, ok := s.challenges[challenge]
+	if !ok {
+		return rdpError("challenge_expired")
+	}
+	c.savedID, c.savedRevision = row.ID, row.Revision
+	s.challenges[challenge] = c
+	return nil
+}
+
 func (s *rdpBroker) take(o rdpOwner, a ops.RDPManageArgs) (rdpChallenge, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expireChallenges()
 	c, ok := s.challenges[a.Challenge]
-	if !ok || c.owner != o || c.peer.Address != a.Address || c.peer.Fingerprint != a.Fingerprint {
+	if !ok || c.owner != o || c.peer.Address != a.Address || c.peer.Fingerprint != a.Fingerprint || c.savedID != a.DesktopWorkerID {
 		return rdpChallenge{}, rdpError("challenge_expired")
 	}
 	if !c.peer.Pinned && (c.before.Fingerprint != "" || !c.peer.Verified) && !a.Confirm {
@@ -267,6 +292,13 @@ func (s *rdpBroker) take(o rdpOwner, a ops.RDPManageArgs) (rdpChallenge, error) 
 }
 
 func (s *rdpBroker) pin(ctx context.Context, o rdpOwner, before, after store.RDPPin) (store.RDPPin, error) {
+	return s.pinIf(ctx, o, before, after, nil)
+}
+
+// pinIf is pin; guard, when set, is checked under the lifecycle fence right
+// before the trust change (an opening that a pause or delete withdrew changes
+// no trust).
+func (s *rdpBroker) pinIf(ctx context.Context, o rdpOwner, before, after store.RDPPin, guard func() bool) (store.RDPPin, error) {
 	action := "rdp.trust"
 	if after.Fingerprint == "" {
 		action = "rdp.untrust"
@@ -275,6 +307,10 @@ func (s *rdpBroker) pin(ctx context.Context, o rdpOwner, before, after store.RDP
 	// step of the lifecycle fence: a live save or a sign-in that publishes
 	// after it sees the new pin, one before it is collected here.
 	s.life.Lock()
+	if guard != nil && !guard() {
+		s.life.Unlock()
+		return store.RDPPin{}, rdpDenied()
+	}
 	pin, err := s.db.ChangeRDPPin(ctx, o.user, o.session, before, after, func(tx store.Execer) error {
 		return s.audit.RecordTx(ctx, tx, audit.Event{Actor: o.user, Action: action, Target: ops.UsageID("rdp-server", o.user, before.Address), Outcome: "success"})
 	})
@@ -369,6 +405,15 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 	if err != nil {
 		return empty, err
 	}
+	if saved != nil && c.savedRevision != saved.revision {
+		s.mu.Lock()
+		s.opening[o]--
+		if s.opening[o] == 0 {
+			delete(s.opening, o)
+		}
+		s.mu.Unlock()
+		return empty, rdpError("challenge_expired")
+	}
 	defer func() {
 		s.mu.Lock()
 		s.opening[o]--
@@ -381,17 +426,39 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	var slot *rdpSlot
-	if saved != nil {
-		// One cancellable opening attempt per saved desktop: pause and
-		// delete cancel it.
+	savedCurrent := func() bool {
+		if saved == nil {
+			return true
+		}
+		ok, err := s.db.RDPDesktopCurrent(ctx, saved.id, saved.revision, saved.authority)
+		return err == nil && ok
+	}
+	ownSlot := func() bool {
 		s.mu.Lock()
-		if _, busy := s.slots[saved.id]; busy {
-			s.mu.Unlock()
+		defer s.mu.Unlock()
+		return saved == nil || s.slots[saved.id] == slot
+	}
+	if saved != nil {
+		// One cancellable opening attempt per saved desktop, installed
+		// under the lifecycle fence while the definition is current: a
+		// pause or delete either sees and cancels it or came first and
+		// refuses it here.
+		s.life.Lock()
+		current := savedCurrent()
+		s.mu.Lock()
+		_, busy := s.slots[saved.id]
+		if current && !busy {
+			slot = &rdpSlot{cancel: cancel}
+			s.slots[saved.id] = slot
+		}
+		s.mu.Unlock()
+		s.life.Unlock()
+		if busy {
 			return empty, rdpError("busy")
 		}
-		slot = &rdpSlot{cancel: cancel}
-		s.slots[saved.id] = slot
-		s.mu.Unlock()
+		if !current {
+			return empty, rdpDenied()
+		}
 		defer func() {
 			s.mu.Lock()
 			if s.slots[saved.id] == slot {
@@ -400,15 +467,11 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 			s.mu.Unlock()
 		}()
 	}
-	savedCurrent := func() bool {
-		if saved == nil {
-			return true
-		}
-		ok, err := s.db.RDPDesktopCurrent(ctx, saved.id, saved.revision, saved.authority)
-		return err == nil && ok
-	}
 	s.trust.Lock()
-	pin, err := s.pin(ctx, o, c.before, store.RDPPin{Address: a.Address, Fingerprint: c.peer.Fingerprint, Security: c.peer.Security})
+	// The trust change happens only while this opening is still the
+	// desktop's current one (checked under the fence).
+	pin, err := s.pinIf(ctx, o, c.before, store.RDPPin{Address: a.Address, Fingerprint: c.peer.Fingerprint, Security: c.peer.Security},
+		func() bool { return ctx.Err() == nil && ownSlot() && savedCurrent() })
 	if err == nil {
 		s.handshakes[id] = rdpHandshake{owner: o, pin: pin, cancel: cancel}
 	}
@@ -460,10 +523,7 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 	// owner authority, the certificate pin and the owner session must all
 	// still be the ones this opening started with.
 	s.life.Lock()
-	s.mu.Lock()
-	ownSlot := saved == nil || s.slots[saved.id] == slot
-	s.mu.Unlock()
-	if !ownSlot || !savedCurrent() || ctx.Err() != nil {
+	if !ownSlot() || !savedCurrent() || ctx.Err() != nil {
 		// Paused, deleted or its owner's authority ended while opening.
 		s.life.Unlock()
 		proc.Close()
@@ -484,12 +544,22 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 		return empty, rdpError("disconnected")
 	}
 	if saved != nil {
-		// A new sign-in replaces the saved desktop's previous lease. Its
-		// grants are durable and apply to the new lease at once.
+		// A new sign-in replaces the saved desktop's previous lease in one
+		// step: the old lease closes and leaves the list as the new one is
+		// published, so no call can be admitted on both. Its grants are
+		// durable and apply to the new lease at once.
 		for _, old := range s.desktops {
 			if old.saved != nil && old.saved.id == saved.id {
 				replaced = append(replaced, old)
 			}
+		}
+		for _, old := range replaced {
+			old.mu.Lock()
+			old.closed = true
+			clear(old.shares)
+			old.mu.Unlock()
+			delete(s.desktops, old.id)
+			s.displaced[old] = true
 		}
 		delete(s.status, saved.id)
 	}
@@ -497,7 +567,7 @@ func (s *rdpBroker) open(ctx context.Context, o rdpOwner, a ops.RDPManageArgs) (
 	s.mu.Unlock()
 	s.life.Unlock()
 	for _, old := range replaced {
-		s.retire(old)
+		s.closeDisplaced(old)
 	}
 	go func() {
 		select {

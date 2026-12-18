@@ -4662,6 +4662,12 @@
             },
             "type": "array"
           },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/RDPSourceWorker"
+            },
+            "type": "array"
+          },
           "trusted": {
             "items": {
               "$ref": "#/components/schemas/RDPPeer"
@@ -4726,6 +4732,9 @@
             "type": "string"
           },
           "width": {
+            "type": "integer"
+          },
+          "worker_epoch": {
             "type": "integer"
           },
           "worker_id": {
@@ -5001,6 +5010,21 @@
         "required": [
           "access",
           "clipboard",
+          "worker_id"
+        ],
+        "type": "object"
+      },
+      "RDPSourceWorker": {
+        "properties": {
+          "epoch": {
+            "type": "integer"
+          },
+          "worker_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "epoch",
           "worker_id"
         ],
         "type": "object"

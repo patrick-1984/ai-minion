@@ -3,11 +3,13 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/auth/session"
 	"github.com/patrick-1984/ai-minion/internal/hub/store"
+	"github.com/patrick-1984/ai-minion/internal/identity"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/testutil/hubstore"
@@ -109,6 +111,20 @@ func TestRDPDesktopWorkerRoutingRefusals(t *testing.T) {
 	}
 	if rows, _ := d.st.RDPDesktops(context.Background(), rootID); len(rows) != 1 || rows[0].OwnerID != rootID {
 		t.Fatal("a refused operation changed the desktop")
+	}
+
+	// Round 2, finding 9: an enrolled Worker cannot take the desktop's name,
+	// and a textual target naming the desktop never routes to a Worker.
+	idKey, err := identity.GenerateKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := d.st.InsertWorker(context.Background(), nil, store.WorkerRow{ID: store.NewID(), Pub: idKey.Public(), Name: res.Saved.WorkerName,
+		OwnerID: rootID, Kind: store.WorkerKindPrivate, CreatedAt: 1}); !errors.Is(err, store.ErrWorkerNameTaken) {
+		t.Fatalf("an enrolled Worker took the desktop's name: %v", err)
+	}
+	if r := call(ops.OpSendText, map[string]any{"target": res.Saved.WorkerName + ":main", "text": "hello", "request_id": ops.NewUUIDv7()}, root); r.err.Code != string(proto.CodeUnsupportedOp) {
+		t.Fatalf("a textual desktop target = %d %s", r.code, r.body)
 	}
 
 	// A foreign administrator: no desktop in its list, an unknown Worker to it.

@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
 	"strings"
 
@@ -18,6 +19,8 @@ import (
 type DesktopGuard interface {
 	// DesktopOwner reports whether id names a saved desktop, and its owner.
 	DesktopOwner(ctx context.Context, id string) (owner string, ok bool, err error)
+	// DesktopNamed reports whether owner has a saved desktop called name.
+	DesktopNamed(ctx context.Context, owner, name string) (bool, error)
 }
 
 // DesktopLister lists the desktop Workers the principal may see in
@@ -72,6 +75,39 @@ func (r *Registry) desktopRefusal(ctx context.Context, op ops.Op, args any, requ
 			return internalError()
 		}
 		if ok && owner == p.UserID {
+			return errDesktopWorker()
+		}
+	}
+	return nil
+}
+
+// desktopTargetRefusal answers a textual target ("worker-name:session") whose
+// Worker name is one of the caller's own saved desktops with unsupported_op,
+// before the name is resolved against the enrolled Workers. Same rule of
+// discovery as desktopRefusal.
+func (r *Registry) desktopTargetRefusal(ctx context.Context, op ops.Op, obj rawObject, p authz.Principal) error {
+	g, _ := r.desktops()
+	if g == nil || op.Scope != ops.ScopeWorker || p.UserID == "" || p.Kind != authz.KindBrowserSession || p.ActorID != "" {
+		return nil
+	}
+	for _, name := range targetMembers(op.Args) {
+		raw, ok := obj[name]
+		if !ok {
+			continue
+		}
+		var s string
+		if json.Unmarshal(raw, &s) != nil {
+			continue
+		}
+		h, err := ops.ParseHumanTarget(s)
+		if err != nil {
+			continue
+		}
+		named, err := g.DesktopNamed(ctx, p.UserID, h.WorkerName)
+		if err != nil {
+			return internalError()
+		}
+		if named {
 			return errDesktopWorker()
 		}
 	}
