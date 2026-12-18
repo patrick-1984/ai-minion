@@ -181,6 +181,16 @@ The Worker checks all of this again right before it types, while it holds its lo
 
 Clearing needs a Linux Worker with tmux 3.1 or later that announces the capability. For an older Worker, Windows, Android or a Codex session, Details says that the context cannot be cleared automatically and the Hub sends nothing. Each attempt and its outcome are recorded in the Hub audit log as `usage_monitor.context_clear`, without any session content.
 
+## Keep Claude Code and Codex current on every Linux Worker
+
+A Linux Worker keeps the Claude Code and Codex installations of its own user current with the vendors' own updaters (`claude update`, `codex update`). It checks every 6 hours, spread by up to 30 minutes, and the first check runs a few minutes after the Worker starts. No session has to be monitored, idle or detached: the updaters install the new release beside the running ones, and running sessions keep their version.
+
+- **On by default.** Turn it off on the Worker with `minion worker config set harness_updates off` (the local veto), or per Worker on the Hub's **Harnesses** page (**Turn off**, one click). The Worker's owner or an administrator can switch it on the Hub.
+- **What runs.** Only the standard installation of the Worker's own user: the native Claude Code launcher in `~/.local/bin` linked into its versions directory, the standalone Codex in the profile's `packages/standalone` with its launcher in `~/.local/bin`, or the official npm package in `~/.local` or `~/.npm-global`. The Worker runs the launcher it resolved itself with a minimal environment, no input and a 10-minute limit, and keeps only the exit status. It skips, and says why, an installation of another user or root, a host-managed or policy-restricted installation (update settings, proxy or certificate variables), a launcher it cannot verify and a Codex whose managed background server the updater would restart.
+- **Where to see it.** The **Harnesses** page shows per Worker and harness what the last check did ("Updated 0.178.0 to 0.179.0", "Up to date", "Update failed (exit 1); retried at the next check", "Skipped: installation managed by the host or a policy") and when the next check runs. A failed or timed-out update is retried at the next check, not before. A Worker that predates this shows "Automatic harness updates need a newer Linux Worker".
+- **Running sessions.** A session that is not a managed monitor is never typed into: it uses the new version when you next start the harness. A managed monitor with **Keep harness updated** is restarted when it is idle (below).
+- Antigravity is not included: it documents no update command that runs unattended.
+
 ## Automatically update a monitored harness
 
 **Keep harness updated** saves a separate preference on a managed session. A check mark means the Worker has been asked to handle updates. Any error appears alongside the session, with the current version and explanation in **Details**.
@@ -196,7 +206,7 @@ The Hub checks for a newer stable release independently of subscription usage. I
 | Harness | Automatic behavior |
 | --- | --- |
 | Claude Code | A supported native user installation follows its configured stable or latest channel. A verified foreground job under a waiting shell can preserve the model and effort settings. A separate owned profile and a supported user-local `XDG_DATA_HOME` are allowed. The Worker checks the installed binary against the SHA-256 from the official HTTPS release manifest. A wrapper that launches the same verified native executable can be compatible. A custom script in place of the canonical native launcher remains under its installer’s control. A safe native `/restart` requires a supported plan, Claude Code 2.1.288 or later, the native restart offer, a verified idle and detached session, the current empty editor and the exact conversation. It checks the resulting running release, identity and policy. |
-| Codex, ordinary interactive session | Supported user-local npm and signed standalone installations can update the package. The current conversation stays open on its existing version. The **installed** state explicitly reports the pending restart. Restart at a convenient time and select the new session if necessary. |
+| Codex, ordinary interactive session | The Worker installs the update with `codex update` whatever the state of the sessions. A managed Codex started from an interactive shell (not by a script) is then restarted when it is idle: in a detached single-pane session that allows ordinary input, with an empty editor and lifecycle evidence of the same conversation, Codex receives `/quit` and the shell starts the same launcher with `resume <conversation>` and the accepted options (model, sandbox, approval, simple `-c` preferences). The Worker confirms the new process, version and conversation. If the conversation cannot be established, a client is attached or the session is busy, nothing is typed and **installed** stays until you restart Codex. |
 | Codex, dedicated subscription monitor | The Worker can restart its own account reader, verify the expected login and newer version and retain the same monitor. No conversation or shared Codex daemon is restarted. |
 
 ### Multiple profiles sharing one installation
@@ -205,7 +215,7 @@ A Linux workbench may give each session its own home and subscription while link
 
 After a capable Worker reconnects and supplies a complete session report, eligible previously blocked update checks get an earlier retry subject to a five-minute minimum interval. Keep the existing checkbox selected. You do not need to stop or reselect a verified session. A result with uncertain effects stays on hold.
 
-For compatible shared native Claude and signed standalone Codex layouts, the Worker stages a verified release beside the running one and preserves older resources. It never forces a sibling to restart. An interrupted download can keep one size-bounded, private, non-executable partial file. A later authorized attempt rechecks the digest and response range and verifies the entire artifact before activation. A changed channel, pin, unverified launcher, custom route or conflicting policy can prevent activation.
+For compatible shared native Claude layouts, the Worker stages a verified release beside the running one and preserves older resources; Codex is installed with its own updater (above). It never forces a sibling to restart. An interrupted download can keep one size-bounded, private, non-executable partial file. A later authorized attempt rechecks the digest and response range and verifies the entire artifact before activation. A changed channel, pin, unverified launcher, custom route or conflicting policy can prevent activation.
 
 **Installed** means the newer executable is selected on disk. A native Claude conversation can adopt it only if the Worker can verify the exact empty foreground editor, native restart action, login and resumed conversation. An ordinary Codex terminal uses the newer installation on its next normal launch. Its separate quota reader cannot prove that the terminal is safe to restart. **Running** refers to the version actually in use.
 
@@ -217,7 +227,7 @@ On Linux, tmux panes started by the packaged per-user `minion-worker@.service` a
 
 **Installation not verified** means the package or launcher could not be verified. Use the original installer for a custom launcher. **Host-managed session** or **Updates controlled by policy** means the host or administrator controls maintenance. **Custom launch settings** means the command or profile cannot safely be reproduced.
 
-An attached client, another consumer of the installation, a managed update policy, a draft, an open question or insufficient identity evidence can block maintenance or delay a restart. Check **Details** for the last result, running version and available version. An installed package alone does not establish a successful restart. An uncertain change pauses further maintenance. Check the actual session and release before disabling and re-enabling the option. A newer CLI does not guarantee access to a model.
+An attached client, a draft, an open question or insufficient identity evidence delays a restart; it does not delay the Codex install. A managed update policy blocks maintenance. Check **Details** for the last result, running version and available version. An installed package alone does not establish a successful restart. An uncertain change pauses further maintenance. Check the actual session and release before disabling and re-enabling the option. A newer CLI does not guarantee access to a model.
 
 ## Show a bucket to everyone on this Hub (shared buckets)
 
