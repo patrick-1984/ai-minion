@@ -59,16 +59,25 @@ func sameMaintenanceSession(job MonitorJob, row ops.UsageSession) bool {
 
 // ClaimUsageMaintenance serializes this Worker and excludes its selected
 // pane from quota actions until the attempt finishes. No transaction spans
-// an RPC. An expired dispatch is never silently repeated after a restart.
+// an RPC. An expired dispatch is never silently repeated after a restart:
+// it becomes "uncertain" and is checked again later like every unconfirmed
+// restart (see maintenanceRetry: the Worker's receipt keeps that check from
+// typing a second time).
 func (s *Store) ClaimUsageMaintenance(ctx context.Context, now time.Time) (job MonitorJob, err error) {
 	at := now.UnixMilli()
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `UPDATE usage_monitors
 			SET update_status=CASE update_sent WHEN 1 THEN 'uncertain' ELSE 'pending' END,update_reason='',
-			next_update=CASE update_sent WHEN 1 THEN 0 ELSE ? END,
+			next_update=CASE update_sent WHEN 1 THEN ? ELSE ? END,
 			update_attempt='',update_until=0,update_sent=0
-			WHERE auto_update=1 AND update_attempt<>'' AND update_until<=?`, at, at)
+			WHERE auto_update=1 AND update_attempt<>'' AND update_until<=?`, now.Add(maintenanceRetry("uncertain")).UnixMilli(), at, at)
 		if e != nil {
+			return e
+		}
+		// An unconfirmed restart recorded by an earlier release has no next
+		// check: plan one, so that it is looked at again like the others.
+		if _, e = tx.ExecContext(ctx, `UPDATE usage_monitors SET next_update=?
+			WHERE auto_update=1 AND update_status='uncertain' AND next_update=0 AND update_attempt=''`, at); e != nil {
 			return e
 		}
 		job, e = scanMonitor(tx.QueryRowContext(ctx, `SELECT `+monitorColumns+` FROM usage_monitors m
@@ -143,13 +152,24 @@ func (s *Store) DispatchMaintenance(ctx context.Context, j MonitorJob, now time.
 	return ok, err
 }
 
+// maintenanceRetry is when a result is looked at again; zero holds the
+// selection.
+//
+// "uncertain" is checked again: a restart may have been typed and was not
+// confirmed in time, or its answer was lost. The next request is not a
+// second restart. The Worker keeps a receipt of the restart per selection
+// and never types on the strength of an unconfirmed one: a later attempt
+// only looks at the pane and answers "resumed" (the restarted process is
+// verified), goes on as "installed" (the process of the receipt verifiably
+// still runs the old release, so nothing happened), or stays "uncertain". A
+// Worker without that rule answers "uncertain" each time and types nothing.
 func maintenanceRetry(status string) time.Duration {
 	switch status {
 	case "current", "resumed", "unsupported":
 		return 6 * time.Hour
-	case "offline", "busy", "not_shared", "signed_out", "installed":
+	case "offline", "busy", "not_shared", "signed_out", "installed", "uncertain":
 		return 15 * time.Minute
-	case "uncertain", "changed":
+	case "changed":
 		return 0
 	default:
 		return time.Hour

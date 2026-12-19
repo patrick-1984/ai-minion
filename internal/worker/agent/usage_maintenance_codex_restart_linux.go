@@ -584,6 +584,19 @@ func (m *usageMaintenanceRun) waiting(result ops.UsageMaintenanceResult, reason 
 	return result
 }
 
+// codexPlaceholders are the texts Codex shows, dimmed, in an empty editor.
+var codexPlaceholders = []string{
+	"Ask Codex to do anything",
+	"Explain this codebase",
+	"Summarize recent commits",
+	"Implement {feature}",
+	"Find and fix a bug in @filename",
+	"Write tests for @filename",
+	"Improve documentation in @filename",
+	"Run /review on my current changes",
+	"Use /skills to list available skills",
+}
+
 // codexMonitorComposer accepts only Codex's empty editor: the cursor right
 // after the prompt on its row, with nothing after it but a dimmed
 // placeholder. Any draft refuses.
@@ -598,7 +611,12 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 	if !ok || c.Col != start {
 		return monitorComposer{}, false
 	}
+	// placeholder: the editor row shows only dimmed text. Codex draws its
+	// placeholder only while the whole editor is empty, so no further row
+	// can belong to a draft.
+	placeholder := false
 	if text := strings.TrimRight(rest, " "); text != "" {
+		placeholder = slices.Contains(codexPlaceholders, text)
 		end := start + utf8.RuneCountInString(text)
 		covered := start
 		for _, span := range screen.Spans {
@@ -619,20 +637,27 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 	}
 	// The editor's further rows (a multiline draft) must be empty up to
 	// the rule or footer hint below it; without one, refuse.
-	footer := false
+	footer, hint, first := false, false, true
 	for i := c.Row + 1; i < len(screen.Lines) && i <= c.Row+4; i++ {
 		row := strings.TrimSpace(screen.Lines[i])
 		if row == "" {
 			continue
 		}
-		// Codex draws a rule under the editor; older layouts show the
-		// hint directly.
-		if strings.Trim(row, "─") == "" {
-			footer = true
+		if first {
+			// Codex draws a rule under the editor. Any other text directly
+			// under the editor row is a draft's next row.
+			first = false
+			footer = strings.Trim(row, "─") == ""
+			if i == c.Row+1 && !footer {
+				placeholder = false
+			}
 		}
-		break
+		hint = hint || strings.Contains(row, "? for shortcuts")
 	}
-	if !footer {
+	// Without the rule (a layout with the status row and the hint only) the
+	// editor qualifies by one of Codex's own placeholders, an empty row
+	// under it and the hint.
+	if !footer && (!placeholder || !hint) {
 		return monitorComposer{}, false
 	}
 	return monitorComposer{cursor: *c, digest: ops.UsageID("codex-monitor-composer", screen.Lines...), row: strings.TrimRight(line, " ")}, true
@@ -733,7 +758,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	}
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
 		Running: result.RunningVersion, Available: result.AvailableVersion, Install: c.installID(), Pane: maintenancePane(current),
-		Conversation: plan.native, Executable: ops.UsageID("codex-restart-launch", plan.args...), StartedAt: time.Now().UnixNano()}
+		Conversation: plan.native, Executable: ops.UsageID("codex-restart-launch", plan.args...), StartedAt: time.Now().UnixNano(), Rearmed: m.rearmed()}
 	if !m.save(ctx, next) {
 		return result
 	}

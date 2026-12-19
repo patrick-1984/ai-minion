@@ -280,6 +280,104 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	if quits, _ := os.ReadFile(filepath.Join(home, "quit.fixture")); strings.Count(string(quits), "\n") != 2 {
 		t.Fatalf("/quit was typed %d times", strings.Count(string(quits), "\n"))
 	}
+
+	// A restart that was typed and whose confirmation was lost: the receipt
+	// still says "restarting" and the Hub still names the process that
+	// quit. A later attempt on a fresh receipt only waits. Once the receipt
+	// is old enough it recognises the restarted process from what the
+	// receipt kept and types nothing: with lifecycle evidence of the new
+	// process (codex-restart) and without any (codex-quiet).
+	quits := func() int {
+		raw, _ := os.ReadFile(filepath.Join(home, "quit.fixture"))
+		return strings.Count(string(raw), "\n")
+	}
+	savedLate := restartLateAfter
+	t.Cleanup(func() { restartLateAfter = savedLate })
+	for name, confirmed := range map[string]string{"codex-restart": got.Binding, "codex-quiet": idle.Binding} {
+		a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+		if err != nil || receipt.Phase != "resumed" || receipt.NewBinding != confirmed || receipt.OldBinding == confirmed {
+			t.Fatalf("%s: receipt after the restart = %+v, %v", name, receipt, err)
+		}
+		lost := receipt
+		lost.Phase, lost.NewBinding = "restarting", ""
+		if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, receipt, lost); err != nil || !ok {
+			t.Fatalf("%s: rewind the receipt: %v", name, err)
+		}
+		a.Revision, a.Monitor.Binding = lost.Revision, lost.OldBinding
+		restartLateAfter = time.Hour
+		if fresh := maintenanceAfterInstall(t, ex, owner, a); fresh.Status != "uncertain" {
+			t.Fatalf("%s: attempt on a fresh receipt = %+v", name, fresh)
+		}
+		restartLateAfter = 0
+		a.AttemptID = ops.NewUUIDv7()
+		late := maintenanceAfterInstall(t, ex, owner, a)
+		if late.Status != "resumed" || late.Binding != confirmed || late.RunningVersion != available || quits() != 2 {
+			t.Fatalf("%s: late confirmation = %+v, /quit typed %d times", name, late, quits())
+		}
+		if settled, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID); err != nil ||
+			settled.Phase != "resumed" || settled.NewBinding != confirmed || settled.Attempt != a.AttemptID {
+			t.Fatalf("%s: receipt after the late confirmation = %+v, %v", name, settled, err)
+		}
+	}
+	// Another command line than the restart was to start is not that
+	// restart: the receipt stays as it is.
+	a, _ = maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-quiet")
+	receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := receipt
+	other.Phase, other.NewBinding, other.Executable = "restarting", "", ops.UsageID("codex-restart-launch", launcher, "resume", codexRestartConversation, "--search")
+	if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, receipt, other); err != nil || !ok {
+		t.Fatalf("rewind the receipt: %v", err)
+	}
+	a.Revision, a.Monitor.Binding, a.AttemptID = other.Revision, other.OldBinding, ops.NewUUIDv7()
+	if late := maintenanceAfterInstall(t, ex, owner, a); late.Status != "uncertain" || quits() != 2 {
+		t.Fatalf("another command line was confirmed late: %+v", late)
+	}
+
+	// A "restarting" receipt whose process is still there on the old
+	// release: Codex never left. The receipt goes back to "installed" and
+	// the ordinary flow decides anew (here: this Codex cannot be restarted,
+	// the update waits for its next start); the late look types nothing.
+	a, stays := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-unknown")
+	earlier, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, detail := readCodexMaintenance(t.Context(), stays, earlier)
+	if detail != "" {
+		t.Fatalf("fixture installation: %s", detail)
+	}
+	stuck := store.UsageMaintenanceReceipt{Revision: a.Revision, Attempt: ops.NewUUIDv7(), Phase: "restarting", OldBinding: a.Monitor.Binding,
+		Running: running, Available: available, Install: c.installID(), Pane: maintenancePane(stays), Conversation: native,
+		Executable: ops.UsageID("codex-restart-launch", launcher, "resume", codexRestartConversation), StartedAt: time.Now().Add(-time.Hour).UnixNano()}
+	if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, earlier, stuck); err != nil || !ok {
+		t.Fatalf("record the unconfirmed restart: %v", err)
+	}
+	restartLateAfter = 2 * time.Minute
+	again := withoutWait(maintenanceAfterInstall(t, ex, owner, a))
+	settled, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+	if err != nil || again.Status != "installed" || again.RunningVersion != running || settled.Phase == "restarting" || !settled.Rearmed || quits() != 2 {
+		t.Fatalf("a restart that never happened = %+v, receipt %+v, /quit typed %d times, %v", again, settled, quits(), err)
+	}
+	// That happens once per selection. A second unconfirmed restart of it
+	// (the receipt carries the mark on) is only observed, attempt after
+	// attempt: the receipt stays and nothing is decided anew.
+	second := settled
+	second.Phase, second.Attempt, second.StartedAt = "restarting", ops.NewUUIDv7(), time.Now().Add(-time.Hour).UnixNano()
+	if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, settled, second); err != nil || !ok {
+		t.Fatalf("record the second unconfirmed restart: %v", err)
+	}
+	for range 3 {
+		a.AttemptID = ops.NewUUIDv7()
+		observed := maintenanceAfterInstall(t, ex, owner, a)
+		kept, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+		if err != nil || observed.Status != "uncertain" || kept != second || quits() != 2 {
+			t.Fatalf("a second restart that never happened = %+v, receipt %+v, /quit typed %d times, %v", observed, kept, quits(), err)
+		}
+	}
 }
 
 // maintenanceTestWait is the waiting reason of the last call that went
@@ -320,6 +418,38 @@ func TestCodexMonitorComposerRefusesMultilineDraft(t *testing.T) {
 	real.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
 	if _, ok := codexMonitorComposer(real); !ok {
 		t.Fatal("the empty editor of the current layout was refused")
+	}
+	// The layout without a rule under the editor (measured on Codex 0.178
+	// with a new conversation): the dimmed placeholder shows that the whole
+	// editor is empty; the same rows without a placeholder do not.
+	bare := screen("  Local  ^x b cycle", "› Ask Codex to do anything", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
+	bare.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+	if _, ok := codexMonitorComposer(bare); !ok {
+		t.Fatal("the empty editor of the layout without a rule was refused")
+	}
+	bare.Spans = nil
+	if _, ok := codexMonitorComposer(bare); ok {
+		t.Fatal("text in the editor that is not the placeholder was accepted")
+	}
+	if _, ok := codexMonitorComposer(screen("  Local  ^x b cycle", "› ", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")); ok {
+		t.Fatal("an editor without placeholder and without rule was accepted")
+	}
+	// Dimmed text that is not a placeholder of Codex (an unfocused editor
+	// can dim a draft), a row directly under the editor, or no hint: refused.
+	dimmed := screen("  Local  ^x b cycle", "› rm -rf build && make all", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
+	dimmed.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 27, Dim: true}}
+	if _, ok := codexMonitorComposer(dimmed); ok {
+		t.Fatal("a dimmed draft was accepted as a placeholder")
+	}
+	multi := screen("  Local", "› Ask Codex to do anything", "  and a second row", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
+	multi.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+	if _, ok := codexMonitorComposer(multi); ok {
+		t.Fatal("a row directly under the editor was accepted")
+	}
+	nohint := screen("  Local", "› Ask Codex to do anything", "", "  GPT low · ~/code · name", "")
+	nohint.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+	if _, ok := codexMonitorComposer(nohint); ok {
+		t.Fatal("a layout without the hint was accepted")
 	}
 	draft := screen(rule, "› ", "  second line of a draft", rule, "  ? for shortcuts")
 	if _, ok := codexMonitorComposer(draft); ok {

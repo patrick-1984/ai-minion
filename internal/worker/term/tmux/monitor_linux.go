@@ -182,8 +182,26 @@ func (h *Host) ConfirmUsageMonitorIdle(ctx context.Context, pane term.PaneRef, s
 // its empty composer and the built-in update offer runs in the same tmux
 // command queue as the keys, with no intervening Worker write or pane lookup.
 func (h *Host) RestartUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string, offerRow int, offer string) error {
+	if offer == "" || hasControl(offer) || offerRow == cursor.Row || offerRow < 0 {
+		return term.ErrPaneChanged
+	}
+	return h.harnessCommand(ctx, pane, sid, cursor, row, fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(offer)), offerRow+1), "/restart")
+}
+
+// ExitUsageMonitor types Claude Code's fixed local exit command. It has the
+// guards of [Host.RestartUsageMonitor] without the restart offer, which is
+// not on the screen: the same pane process, the exact empty editor row and
+// cursor, an unattended single-pane session, all checked in the tmux command
+// queue that sends the keys. A refusal sends nothing.
+func (h *Host) ExitUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string) error {
+	return h.harnessCommand(ctx, pane, sid, cursor, row, "", "/exit")
+}
+
+// harnessCommand sends one fixed command and Enter under the composer
+// predicate and an optional further condition.
+func (h *Host) harnessCommand(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row, also, command string) error {
 	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) ||
-		offer == "" || hasControl(offer) || offerRow == cursor.Row || offerRow < 0 || checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
+		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 || command != "/restart" && command != "/exit" {
 		return term.ErrPaneChanged
 	}
 	tgt, err := h.paneTarget(pane)
@@ -203,10 +221,13 @@ func (h *Host) RestartUsageMonitor(ctx context.Context, pane term.PaneRef, sid s
 		return err
 	}
 	composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
-	offerMatch := fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(offer)), offerRow+1)
-	predicate := "#{==:" + composer + offerMatch + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
+	want := "111"
+	if also != "" {
+		want = "1111"
+	}
+	predicate := "#{==:" + composer + also + "#{==:#{window_panes},1}#{==:#{session_windows},1}," + want + "}"
 	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
-		"send-keys -t "+quoted+" -l /restart ; send-keys -t "+quoted+" Enter ; display-message -p "+okToken,
+		"send-keys -t "+quoted+" -l "+command+" ; send-keys -t "+quoted+" Enter ; display-message -p "+okToken,
 		"display-message -p "+refusedToken)
 	if lines := strings.Fields(string(out)); len(lines) > 0 {
 		switch lines[len(lines)-1] {
@@ -431,22 +452,35 @@ func (h *Host) RespawnUsageMonitorAs(ctx context.Context, pane term.PaneRef, sid
 	return h.respawnUsageMonitor(ctx, pane, sid, name, command, dir, replacement)
 }
 
-func (h *Host) respawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name, command, dir string, replacement []string) error {
+// CheckRespawnUsageMonitor reports whether RespawnUsageMonitor (replacement
+// nil) or RespawnUsageMonitorAs would refuse these values as such: a start
+// directory, a name or a start command it cannot hand to tmux literally. It
+// changes nothing. A caller that is about to make the harness leave asks
+// first, so that the respawn cannot be refused afterwards for its input.
+func (h *Host) CheckRespawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name, command, dir string, replacement []string) error {
+	_, _, _, err := h.respawnCommand(ctx, pane, sid, name, command, dir, replacement)
+	return err
+}
+
+// respawnCommand validates the values of a respawn and returns the pane
+// target, its quoted form and the respawn-pane command.
+func (h *Host) respawnCommand(ctx context.Context, pane term.PaneRef, sid, name, command, dir string, replacement []string) (string, string, string, error) {
+	fail := func(err error) (string, string, string, error) { return "", "", "", err }
 	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || command == "" ||
 		dir == "" || !strings.HasPrefix(dir, "/") || checkPaneID(pane.ID) != nil || pane.PID <= 0 || pane.Command == "" || hasControl(pane.Command) {
-		return term.ErrPaneChanged
+		return fail(term.ErrPaneChanged)
 	}
 	tgt, err := h.paneTarget(pane)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	quoted, err := quoteCommandArg(tgt)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	quotedDir, err := quoteCommandArg(dir)
 	if err != nil {
-		return term.ErrPaneChanged
+		return fail(term.ErrPaneChanged)
 	}
 	run := ""
 	if len(replacement) > 0 {
@@ -454,11 +488,23 @@ func (h *Host) respawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, 
 		for _, word := range replacement {
 			// Never the bare pane-id form: every word is quoted.
 			if word == "" || strings.ContainsAny(word, "'\x00\n\r") || hasControl(word) {
-				return term.ErrPaneChanged
+				return fail(term.ErrPaneChanged)
 			}
 			run += " '" + word + "'"
 		}
 	}
+	return tgt, quoted, "respawn-pane -k -t " + quoted + " -c " + quotedDir + run, nil
+}
+
+func (h *Host) respawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name, command, dir string, replacement []string) error {
+	tgt, _, respawn, err := h.respawnCommand(ctx, pane, sid, name, command, dir, replacement)
+	if err != nil {
+		return err
+	}
+	return h.respawnChecked(ctx, pane, sid, name, command, tgt, respawn)
+}
+
+func (h *Host) respawnChecked(ctx context.Context, pane term.PaneRef, sid, name, command, tgt, respawn string) error {
 	conditions := []string{
 		fmt.Sprintf("#{==:#{pane_pid},%d}", pane.PID),
 		// The terminal's foreground is the pane's own shell, not a program
@@ -479,7 +525,7 @@ func (h *Host) respawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, 
 		return err
 	}
 	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
-		"respawn-pane -k -t "+quoted+" -c "+quotedDir+run+" ; display-message -p "+okToken,
+		respawn+" ; display-message -p "+okToken,
 		"display-message -p "+refusedToken)
 	if lines := strings.Fields(string(out)); len(lines) > 0 {
 		switch lines[len(lines)-1] {

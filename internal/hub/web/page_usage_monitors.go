@@ -552,7 +552,7 @@ func (m usageMonitorView) MaintenanceLabel() string {
 	case "changed":
 		return "Maintenance paused after a session or account change"
 	case "uncertain":
-		return "Maintenance paused until the running session can be verified"
+		return "Restart not confirmed yet; checking again"
 	case "failed":
 		return "Last maintenance attempt failed"
 	default:

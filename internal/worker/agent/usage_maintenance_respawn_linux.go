@@ -91,6 +91,27 @@ func wrappedPane(ctx context.Context, current monitorSession, command, id string
 		argv0: paneProc.Args[0], script: paneProc.Args[2], asWords: start != paneProc.Args[2] && split && slices.Equal(words, paneProc.Args)}, ""
 }
 
+// startInvocation returns the words of the one harness invocation of a start
+// script, command first.
+func startInvocation(script, command string) ([]string, bool) {
+	commands, ok := shellCommands(script)
+	if !ok {
+		return nil, false
+	}
+	var found []string
+	for _, words := range commands {
+		i := commandWord(words)
+		if i >= len(words) || filepath.Base(words[i]) != command {
+			continue
+		}
+		if found != nil {
+			return nil, false
+		}
+		found = append([]string{command}, words[i+1:]...)
+	}
+	return found, found != nil
+}
+
 // startResumeID reads the one conversation a start script resumes, when the
 // script has the accepted shape for that conversation (startResumesOnly).
 func startResumeID(script, command string, resumeOf func([]string) (string, bool)) (string, bool) {

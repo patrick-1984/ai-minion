@@ -452,14 +452,31 @@ func maintenanceForegroundLineage(ctx context.Context, current monitorSession) [
 
 type claudeMaintenanceArgs struct {
 	model, effort, resume, settings string
-	continueRecent                  bool
+	// permissionMode is the mode the process was started in. Claude Code's
+	// own /restart adds it (with --model and --effort) when it starts itself
+	// again. It says nothing about the mode now: the person changes that in
+	// the session, and every restart reads it from the screen.
+	permissionMode string
+	continueRecent bool
 }
+
+// claudeLaunchPermissionModes are the start modes a maintained launch may
+// name. The CLI also knows bypassPermissions, dontAsk and plan: a launch
+// that names one of those stays unsupported, as the screen check
+// (claudePermissionMode) refuses a session in one of them. A start command
+// that named one would put a respawned session back into it, whatever the
+// person had chosen since.
+var claudeLaunchPermissionModes = []string{"default", "manual", "acceptEdits", "auto"}
+
+// claudeLaunchArgsLimit is the program and each of the five value options
+// once: --model, --effort, --resume, --settings, --permission-mode.
+const claudeLaunchArgsLimit = 11
 
 var claudeMaintenanceModel = regexp.MustCompile(`^(?:default|opus|sonnet|haiku|fable|opusplan|claude-(?:opus|sonnet|haiku|fable)-[0-9]+(?:[.-][0-9]+){0,3})(?:\[1m\])?$`)
 
 func parseClaudeMaintenanceArgs(args []string) (claudeMaintenanceArgs, bool) {
 	var launch claudeMaintenanceArgs
-	if len(args) > 9 || agentdetect.ProcessHarness(args) != "claude" {
+	if len(args) > claudeLaunchArgsLimit || agentdetect.ProcessHarness(args) != "claude" {
 		return launch, false
 	}
 	for i := 1; i < len(args); i++ {
@@ -498,6 +515,11 @@ func parseClaudeMaintenanceArgs(args []string) (claudeMaintenanceArgs, bool) {
 				return launch, false
 			}
 			launch.settings = value
+		case "--permission-mode":
+			if launch.permissionMode != "" || !slices.Contains(claudeLaunchPermissionModes, value) {
+				return launch, false
+			}
+			launch.permissionMode = value
 		default:
 			return launch, false
 		}
@@ -909,9 +931,11 @@ func (m *claudeMaintenanceProcess) readPolicy(raw []byte) bool {
 			return false
 		}
 	}
-	if m.launch.model != "" || m.launch.effort != "" {
-		policy = append(policy, "model="+m.launch.model, "effort="+m.launch.effort)
-	}
+	// The model, the effort and the start permission mode are not part of
+	// the policy: Claude Code's own /restart adds them to its command line
+	// (with the values of the session, which the person may have changed),
+	// so they differ before and after a restart that changed nothing else.
+	// Everything a settings file or the environment decides stays above.
 	if m.launch.settings != "" {
 		policy = append(policy, m.launch.settings, m.startupSettings)
 	}
