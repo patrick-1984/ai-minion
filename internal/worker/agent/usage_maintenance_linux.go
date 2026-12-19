@@ -498,9 +498,22 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	// person chose: the exit is sent only when the status row tells both
 	// and the start command can name them.
 	var keeps claudeStartOptions
-	held := wrapped.id
-	if target.respawn != "" {
-		held = target.respawn
+	// The held conversation by its plain id. Every restart resumes it by
+	// that id, Claude Code's own /restart included, so it must be known and
+	// (below) have something to resume. The evidence names it only as a
+	// digest: the id comes from the start command, the process's own
+	// arguments or Claude Code's record of this process, whichever the
+	// digest confirms.
+	held := ""
+	recorded, _ := claudeRegistered(current.process)
+	for _, id := range []string{target.respawn, recorded.SessionID, wrapped.id, fresh.launch.resume} {
+		if id != "" && ops.UsageID("claude-state-session", m.grant, id) == target.conversation {
+			held = id
+			break
+		}
+	}
+	if held == "" {
+		return m.waiting(result, "wait_conversation")
 	}
 	if offer == "" {
 		var ok bool
@@ -566,12 +579,13 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		result.Status, result.Detail = "unsupported", maintenanceLaunchConfig
 		return result
 	}
-	// Whenever Claude Code may leave (a wrapped pane, an exit), the new
-	// start resumes the conversation by its id. A conversation that was
-	// never used has nothing to resume: Claude Code would end with "No
-	// conversation found" and leave the terminal at a shell.
+	// Every restart resumes the conversation by its id: Claude Code's own
+	// /restart, a respawn by tmux and a line typed into the shell alike. A
+	// conversation that was never used has nothing to resume: Claude Code
+	// would end with "No conversation found" and leave the terminal at a
+	// shell. So nothing is typed before its transcript is seen.
 	resumable := func(install claudeMaintenanceProcess) bool {
-		return !isWrapped && !typed || claudeTranscript(install.profile, install.cwd, held)
+		return claudeTranscript(install.profile, install.cwd, held)
 	}
 	if !resumable(fresh) {
 		return m.waiting(result, "wait_unused")
@@ -684,10 +698,23 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		release()
 		return m.claudeRestartRefused(ctx, result)
 	}
-	if offer == "" {
-		err = exits.ExitUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row)
-	} else {
+	// Where the keys rest on the session allowing ordinary input, that was
+	// decided for a session of this name: the terminal host sends them only
+	// while the session still has it, in the same command queue.
+	name := ""
+	if target.unobserved || typed {
+		name = current.session.Name
+	}
+	named, names := m.host.(claudeNamedRestartHost)
+	switch {
+	case offer == "":
+		err = exits.ExitUsageMonitor(ctx, current.pane, current.session.HostID, name, composer.cursor, composer.row)
+	case name == "":
 		err = m.host.RestartUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row, offerRow, offer)
+	case names:
+		err = named.RestartUsageMonitorNamed(ctx, current.pane, current.session.HostID, name, composer.cursor, composer.row, offerRow, offer)
+	default:
+		err = term.ErrPaneChanged
 	}
 	release()
 	if err != nil {
@@ -731,7 +758,14 @@ func sameClaudeMode(a, b string) bool {
 // claudeExitHost types Claude Code's own exit command under the guards of
 // the restart keys.
 type claudeExitHost interface {
-	ExitUsageMonitor(context.Context, term.PaneRef, string, ops.Cursor, string) error
+	// The name, when not empty, is the session name the keys are bound to.
+	ExitUsageMonitor(context.Context, term.PaneRef, string, string, ops.Cursor, string) error
+}
+
+// claudeNamedRestartHost sends the restart keys only to a session that
+// still has the given name.
+type claudeNamedRestartHost interface {
+	RestartUsageMonitorNamed(context.Context, term.PaneRef, string, string, ops.Cursor, string, int, string) error
 }
 
 // restartLateAfter is how old a "restarting" receipt of an earlier attempt

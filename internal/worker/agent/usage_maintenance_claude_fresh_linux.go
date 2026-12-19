@@ -8,12 +8,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
-	"github.com/patrick-1984/ai-minion/internal/worker/keep"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
 
@@ -179,19 +179,38 @@ func claudeProjectDir(cwd string) string {
 // the terminal at its shell. The file must be a regular, non-empty file of
 // the Worker's user.
 func claudeTranscript(profile, cwd, id string) bool {
-	if !filepath.IsAbs(profile) || !filepath.IsAbs(cwd) || !keep.ValidConversation(id) {
+	if !filepath.IsAbs(profile) || filepath.Clean(profile) != profile || !filepath.IsAbs(cwd) || len(id) != 36 || !nativeConversationID(id) {
 		return false
 	}
-	dir := filepath.Join(filepath.Clean(profile), "projects", claudeProjectDir(filepath.Clean(cwd)))
-	if info, err := os.Lstat(dir); err != nil || !info.IsDir() {
+	// From the profile directory down, each component is opened by its
+	// name relative to the one before and is never a link: neither the
+	// projects directory, nor the directory of this working directory, nor
+	// the file can lead elsewhere. The answer is read from the opened file.
+	const directory = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	at, err := unix.Open(profile, directory, 0)
+	if err != nil {
 		return false
 	}
-	info, err := os.Lstat(filepath.Join(dir, id+".jsonl"))
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+	defer func() { _ = unix.Close(at) }()
+	for _, name := range []string{"projects", claudeProjectDir(filepath.Clean(cwd))} {
+		next, err := unix.Openat(at, name, directory, 0)
+		if err != nil {
+			return false
+		}
+		_ = unix.Close(at)
+		at = next
+	}
+	fd, err := unix.Openat(at, id+".jsonl", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		// Also a file its owner cannot read.
 		return false
 	}
-	owner, ok := info.Sys().(*syscall.Stat_t)
-	return ok && int(owner.Uid) == os.Geteuid()
+	defer func() { _ = unix.Close(fd) }()
+	var info unix.Stat_t
+	if unix.Fstat(fd, &info) != nil {
+		return false
+	}
+	return info.Mode&unix.S_IFMT == unix.S_IFREG && int(info.Uid) == os.Geteuid() && info.Mode&0o400 != 0 && info.Size > 0
 }
 
 // finishFreshClaude follows Claude Code's exit command in a pane that was

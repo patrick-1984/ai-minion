@@ -62,6 +62,104 @@ func TestClaudeTranscriptOfAConversation(t *testing.T) {
 	if claudeTranscript(profile, cwd, id) {
 		t.Fatal("a linked transcript counts")
 	}
+	// A file its owner cannot read.
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	maintenanceTestWrite(t, path, []byte("{}\n"), 0o600)
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	if os.Geteuid() != 0 && claudeTranscript(profile, cwd, id) {
+		t.Fatal("an unreadable transcript counts")
+	}
+	if err := os.Chmod(path, 0o200); err != nil {
+		t.Fatal(err)
+	}
+	if claudeTranscript(profile, cwd, id) {
+		t.Fatal("a transcript without read permission for its owner counts")
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !claudeTranscript(profile, cwd, id) {
+		t.Fatal("the transcript is not found any more")
+	}
+	// No component may be a link: not the directory of the working
+	// directory, not the projects directory, not the profile.
+	project := filepath.Join(profile, "projects", claudeProjectDir(cwd))
+	for name, link := range map[string]string{"project directory": project, "projects directory": filepath.Join(profile, "projects"), "profile": profile} {
+		moved := link + ".real"
+		if err := os.Rename(link, moved); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(moved, link); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatalf("%s: fixture: the linked path does not lead to the transcript: %v", name, err)
+		}
+		if claudeTranscript(profile, cwd, id) {
+			t.Errorf("a transcript behind a linked %s counts", name)
+		}
+		if err := os.Remove(link); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(moved, link); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !claudeTranscript(profile, cwd, id) {
+		t.Fatal("the transcript is not found any more")
+	}
+}
+
+// What a start script must show before its harness may be made to leave:
+// the typed line repeats everything the script gave the harness, the exec of
+// the login shell is reached whenever the harness has left, and the harness
+// cannot run a second time.
+func TestFreshStartScriptShapes(t *testing.T) {
+	for script, want := range map[string]bool{
+		// The workbench form and its plain relatives.
+		`wb-session --wait-ready claude && bash -lic 'claude --model opus'; exec bash -l`: true,
+		`cd /srv/work && claude; exec bash -l`:                                            true,
+		"cd /srv/work\nbash -lic 'claude'\nexec bash -l":                                  true,
+		`test -r /etc/profile && { cd /srv/work; bash -lic 'claude'; }; exec bash -l`:     true,
+		`if test -d /srv/work; then cd /srv/work; fi; bash -lic 'claude'; exec bash -l`:   true,
+		`( cd /srv/work && bash -lic 'claude' ); exec bash -l`:                            true,
+		// The shell is reached only when the command before it failed, or
+		// only when it succeeded.
+		`bash -lic 'claude' || exec bash -l`: false,
+		`bash -lic 'claude' && exec bash -l`: false,
+		`claude || exec bash -l`:             false,
+		// The script may end before its last command.
+		`bash -lic 'claude' && exit; exec bash -l`:           false,
+		`bash -lic 'claude'; exit 0; exec bash -l`:           false,
+		`bash -lic 'claude'; exec true; exec bash -l`:        false,
+		`{ bash -lic 'claude'; exec bash -l; }`:              false,
+		`( bash -lic 'claude'; exec bash -l )`:               false,
+		`if true; then bash -lic 'claude'; exec bash -l; fi`: false,
+		// The harness may run again.
+		`while true; do bash -lic 'claude'; done; exec bash -l`:   false,
+		`until false; do claude; done; exec bash -l`:              false,
+		`for i in 1 2; do bash -lic 'claude'; done; exec bash -l`: false,
+		// Something the typed line would not repeat.
+		`CLAUDE_CONFIG_DIR=/srv/profile bash -lic 'claude'; exec bash -l`:     false,
+		`env CLAUDE_CONFIG_DIR=/srv/profile bash -lic 'claude'; exec bash -l`: false,
+		`command bash -lic 'claude'; exec bash -l`:                            false,
+		`CLAUDE_CONFIG_DIR=/srv/profile claude; exec bash -l`:                 false,
+		`env -u HOME claude; exec bash -l`:                                    false,
+		`nice bash -lic 'claude --model opus'; exec bash -l`:                  false,
+	} {
+		if _, _, ok := freshStartInvocation(script, "claude"); ok != want {
+			t.Errorf("fresh start %q = %v, want %v", script, ok, want)
+		}
+	}
+	// The earlier exec that only replaces the script by itself in a clean
+	// environment (the tests' own form) stands before the harness.
+	if _, _, ok := freshStartInvocation(`test -n "$CLEAN" || exec env -i CLEAN=1 /bin/bash -c "$BASH_EXECUTION_STRING"; cd /srv && bash -lic 'claude'; exec /bin/bash -l`, "claude"); !ok {
+		t.Error("an exec before the harness refused the script")
+	}
 }
 
 // The command line for the login shell of a fresh-start pane.
@@ -121,6 +219,14 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 		{"other_model", "installed", "wait_start_model", ""},
 		{"unregistered", "installed", "wait_conversation", ""},
 		{"twice", "installed", "wait_start_shape", ""},
+		// The shell is reached only when Claude Code failed.
+		{"shell_on_failure", "installed", "wait_start_shape", ""},
+		// A profile given to the nested shell only.
+		{"one_shot_profile", "installed", "wait_start_shape", ""},
+		// The session is renamed between the decision and the keys.
+		{"renamed", "installed", "", ""},
+		// With the offer: the conversation was never used.
+		{"offer_unused", "installed", "wait_unused", ""},
 		{"stays", "uncertain", "", "/exit\n"},
 		{"busy_shell", "uncertain", "", "/exit\n"},
 	} {
@@ -164,11 +270,11 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 			maintenanceTestWrite(t, filepath.Join(home, "claude-transcripts.fixture"), nil, 0o600)
 			maintenanceTestWrite(t, filepath.Join(home, ".bash_profile"), []byte("if [ -f \"$HOME/busy-login.fixture\" ]; then sleep 30; fi\n"), 0o600)
 			transcript := filepath.Join(profile, "projects", claudeProjectDir(home), thread+".jsonl")
-			if tc.name != "unused" {
+			if tc.name != "unused" && tc.name != "offer_unused" {
 				// The conversation was used: Claude Code kept a transcript.
 				maintenanceTestWrite(t, transcript, []byte("{}\n"), 0o600)
 			}
-			if tc.name == "offer" {
+			if tc.name == "offer" || tc.name == "offer_unused" {
 				maintenanceTestWrite(t, filepath.Join(home, "offer.fixture"), nil, 0o600)
 			}
 			if tc.name == "stays" {
@@ -192,6 +298,12 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 				body += ` || ` + body
 			}
 			end := "; exec /bin/bash -l"
+			switch tc.name {
+			case "shell_on_failure":
+				end = " || exec /bin/bash -l"
+			case "one_shot_profile":
+				body = "CLAUDE_CONFIG_DIR=" + profile + " " + body
+			}
 			script := `test -n "$CLEAN" || exec env -i CLEAN=1 HOME=` + home + ` PATH=/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; ` +
 				`cd ` + home + ` && : prepared claude && ` + body + end
 			pane := srv.NewSession("maintenance", "/bin/bash", "-c", script)
@@ -238,6 +350,13 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 				if err := state.SaveShare(store.ShareSelection{Mode: store.ShareSelect}); err != nil {
 					t.Fatal(err)
 				}
+			case "renamed":
+				// Ordinary input was allowed for a session of this name.
+				host.beforeRestart = func() {
+					if out, err := srv.Tmux("rename-session", "-t", pane, "another"); err != nil {
+						t.Errorf("rename: %v: %s", err, out)
+					}
+				}
 			case "busy_shell":
 				// The login shell the script leaves starts a program.
 				maintenanceTestWrite(t, filepath.Join(home, "busy-login.fixture"), nil, 0o600)
@@ -280,6 +399,12 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 			got := maintenanceTestCall(t, ex, owner, a)
 			close(stop)
 			<-done
+			if tc.name == "renamed" {
+				if out, err := srv.Tmux("rename-session", "-t", "=another:", "maintenance"); err != nil {
+					t.Fatalf("the session was not renamed before the keys: %v: %s", err, out)
+				}
+				srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
+			}
 			starts := func() []string {
 				raw, _ := os.ReadFile(filepath.Join(home, "claude-start.fixture"))
 				var lines []string
