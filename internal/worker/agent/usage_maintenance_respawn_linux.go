@@ -399,3 +399,69 @@ func paneStartFinished(ctx context.Context, plan paneRespawn) bool {
 	detector := usageDetector.Snapshot(usageProcTimeout)
 	return detector.ForegroundPID(ctx, plan.pane.PID, "claude") <= 0 && detector.ForegroundPID(ctx, plan.pane.PID, "codex") <= 0
 }
+
+// freshStartInvocation reads a start script that started the harness
+// without a conversation: it ends in "exec <system shell>" and runs the
+// harness exactly once, directly or as the whole content of one nested
+// "<system shell> -lic '<command>'" (-lc, -ic, -c). It returns that
+// invocation's words and the shell the script execs. A nested string with
+// more than one command, an expansion, a redirection or quoting is not
+// read; nor is any other nested string naming the harness.
+func freshStartInvocation(script, command string) ([]string, string, bool) {
+	commands, ok := shellCommands(script)
+	if !ok || len(commands) == 0 || !execsShell(commands[len(commands)-1]) {
+		return nil, "", false
+	}
+	var found [][]string
+	for _, words := range commands {
+		i := commandWord(words)
+		if i >= len(words) {
+			continue
+		}
+		if filepath.Base(words[i]) == command {
+			found = append(found, words[i:])
+			continue
+		}
+		if inner, nested := nestedShellString(words[i:]); nested && strings.Contains(inner, command) {
+			if strings.ContainsAny(inner, "$`\\\"'();&|<>*?[]{}~#!\n\t") {
+				return nil, "", false
+			}
+			cmds, ok := shellCommands(inner)
+			if !ok || len(cmds) != 1 || commandWord(cmds[0]) != 0 || filepath.Base(cmds[0][0]) != command {
+				return nil, "", false
+			}
+			found = append(found, cmds[0])
+			continue
+		}
+		for _, w := range words {
+			if strings.ContainsAny(w, " \t\n;&|") && strings.Contains(w, command) {
+				return nil, "", false
+			}
+		}
+	}
+	if len(found) != 1 {
+		return nil, "", false
+	}
+	return found[0], filepath.Base(commands[len(commands)-1][1]), true
+}
+
+// nestedShellString returns the command string of "<system shell>
+// -<l|i|c...> '<string>'" with exactly one -c and nothing after the string.
+func nestedShellString(words []string) (string, bool) {
+	if len(words) < 3 {
+		return "", false
+	}
+	switch filepath.Base(words[0]) {
+	case "bash", "sh", "dash", "zsh":
+	default:
+		return "", false
+	}
+	cs := 0
+	for _, option := range words[1 : len(words)-1] {
+		if len(option) < 2 || option[0] != '-' || strings.Trim(option[1:], "lic") != "" {
+			return "", false
+		}
+		cs += strings.Count(option, "c")
+	}
+	return words[len(words)-1], cs == 1
+}

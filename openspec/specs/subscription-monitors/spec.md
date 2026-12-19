@@ -1027,7 +1027,7 @@ The maintenance of a managed Codex monitor SHALL ask for the vendor's updater (`
 
 ### Requirement: Restart an idle managed Codex on the installed version
 
-A managed Codex on an older release SHALL be restarted only when provably idle in an unattended, shared, single-pane session with an empty editor and lifecycle evidence of the same conversation, under the store write lock. It leaves with /quit; an interactive shell resumes the conversation with the verified launcher, or tmux reruns the pane start command that resumes exactly this conversation once. Other launches update at their next start.
+A managed Codex on an older release SHALL be restarted only when provably idle in an unattended, shared, single-pane session with an empty editor and lifecycle evidence of the same conversation, under the store write lock. It leaves with /quit; a shell resumes the conversation (an interactive shell with the verified launcher, or the login shell a fresh start script execs with that script's own invocation), or tmux reruns a start command that resumes it.
 
 #### Scenario: Resume the same conversation on the new version
 
@@ -1064,6 +1064,15 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
 
 <!-- transition {"id":"subscription-monitors.codex-restart-guarded","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"restart-codex","outcome":"refused","stay":"The update stays installed for the next start or pass.","expect":{"quitTyped":0},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped","via":["test"],"logs":[],"noLog":"The fixture records every typed line; the test reads it."} -->
+
+#### Scenario: Resume a Codex that its start script started fresh
+
+- **WHEN** the pane's start script ran Codex once without a conversation, directly or through a nested login shell, and ends in exec of a login shell, and the idle Codex holds exactly one conversation that the lifecycle evidence confirms
+- **THEN** after /quit the login shell runs the script's invocation with resume and that conversation, through the user's own shell setup, and the Worker confirms it; a prompt, two invocations or a nested string with two commands type nothing, and a Codex that does not leave or a busy shell get no further keys
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexFreshStartPane](../../../internal/worker/agent/usage_maintenance_codex_fresh_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-fresh-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-codex","outcome":"resumed","guard":"the start script started Codex fresh","expect":{"sameConversation":true,"typedThroughUserShell":true,"keysAfterFailedExit":0},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_respawn_linux.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_fresh_linux_test.go::TestUsageMaintenanceCodexFreshStartPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
 
 #### Scenario: Accept only launch options that can be typed unchanged
 

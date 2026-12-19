@@ -427,8 +427,8 @@ func codexConsole(home, profile, version string) {
 	}
 	record(home, "codex-start", strings.Join(os.Args[1:], " ")+" @"+version)
 	id := conversation
-	if len(os.Args) > 2 && os.Args[1] == "resume" {
-		for _, arg := range os.Args[2:] {
+	if at := slices.Index(os.Args, "resume"); at > 0 {
+		for _, arg := range os.Args[at+1:] {
 			if len(arg) == 36 && strings.Count(arg, "-") == 4 {
 				id = arg
 			}
