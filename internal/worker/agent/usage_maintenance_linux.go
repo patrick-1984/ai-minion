@@ -445,8 +445,11 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	// tmux runs the start command again. Any other pane waits for the offer.
 	exits, leaves := m.host.(claudeExitHost)
 	if offer == "" {
-		if _, respawns := current.starts.(paneRespawnHost); !isWrapped || !leaves || !respawns {
+		if !isWrapped {
 			return m.waiting(result, "wait_offer")
+		}
+		if _, respawns := current.starts.(paneRespawnHost); !leaves || !respawns {
+			return m.waiting(result, "wait_terminal")
 		}
 	}
 	mode := claudePermissionMode(view, composer.cursor.Row)
@@ -469,7 +472,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		return known && sameClaudeMode(started, mode)
 	}
 	if offer == "" && !startsInMode(fresh) {
-		return m.waiting(result, "wait_offer")
+		return m.waiting(result, "wait_start_mode")
 	}
 	// Claude Code's own /restart keeps the model and the effort of the
 	// session by naming them on its new command line. A start by tmux has
@@ -484,11 +487,22 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if offer == "" {
 		var ok bool
 		if keeps, ok = claudeStatusOptions(view, composer.cursor.Row); !ok {
-			return m.waiting(result, "wait_offer")
+			return m.waiting(result, "wait_status_row")
 		}
 		words, ok := wrapped.restarting("claude", held, keeps, claudeResumeOf)
-		if _, replaces := current.starts.(paneReplaceHost); !ok || words != nil && !replaces {
-			return m.waiting(result, "wait_offer")
+		if !ok {
+			// The start command names a model or effort of its own that
+			// is not the session's, or it cannot be changed safely.
+			if named, found := startInvocation(wrapped.script, "claude"); found {
+				if launch, parsed := parseClaudeMaintenanceArgs(named); parsed && (launch.model != "" || launch.effort != "") &&
+					(launch.model != keeps.model || launch.effort != keeps.effort) {
+					return m.waiting(result, "wait_start_model")
+				}
+			}
+			return m.waiting(result, "wait_start_command")
+		}
+		if _, replaces := current.starts.(paneReplaceHost); words != nil && !replaces {
+			return m.waiting(result, "wait_terminal")
 		}
 	}
 	// Whatever the terminal host could refuse about the respawn itself (the

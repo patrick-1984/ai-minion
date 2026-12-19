@@ -653,6 +653,16 @@ func waitReasonText(reason, harness string) string {
 		return "the conversation that " + harness + " holds could not be established"
 	case "wait_offer":
 		return harness + " has not offered its own restart yet"
+	case "wait_terminal":
+		return harness + " has not offered its own restart, and this terminal host cannot make it leave and start it again"
+	case "wait_start_mode":
+		return "its start command would start " + harness + " in another permission mode than the one shown, or that mode cannot be told from the command and the settings. It restarts once the session shows the mode its start gives"
+	case "wait_status_row":
+		return "the model and effort in its status row cannot be read, so a new start could not keep them"
+	case "wait_start_model":
+		return "its start command names another model or effort than the session uses now. It restarts once the session uses the ones of its start command"
+	case "wait_start_command":
+		return "its start command cannot be extended safely to keep the conversation, model and effort"
 	}
 	return ""
 }
