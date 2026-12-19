@@ -97,7 +97,9 @@ func sameStartCommand(start string, argv []string) bool {
 		return true
 	}
 	words, ok := shellWords(start)
-	return ok && slices.Equal(words, argv)
+	// tmux shows a one-string command quoted ("...") and runs it with its
+	// default shell; a command given as words is shown word by word.
+	return ok && (slices.Equal(words, argv) || len(words) == 1 && words[0] == argv[2])
 }
 
 // startResumesOnly reports whether a start script invokes the harness
@@ -119,6 +121,12 @@ func startResumesOnly(script, command, id string, resumeOf func([]string) (strin
 				return false
 			}
 		}
+		// env -S runs its value as a command line that is not read here.
+		if slices.ContainsFunc(words, func(w string) bool { return filepath.Base(w) == "env" }) && slices.ContainsFunc(words, func(w string) bool {
+			return strings.HasPrefix(w, "-S") || strings.HasPrefix(w, "--split-string")
+		}) {
+			return false
+		}
 		i := commandWord(words)
 		if i >= len(words) || filepath.Base(words[i]) != command {
 			continue
@@ -139,11 +147,26 @@ func commandWord(words []string) int {
 	i := 0
 	for i < len(words) {
 		switch w := words[i]; {
+		case w == "command" && i+1 < len(words) && (words[i+1] == "-v" || words[i+1] == "-V"):
+			// command -v only looks a name up.
+			return len(words)
 		case w == "exec" || w == "!" || w == "command" || w == "nohup" || w == "time" || shellAssignment(w):
 			i++
 		case w == "env":
 			i++
 			for i < len(words) && (strings.HasPrefix(words[i], "-") || shellAssignment(words[i])) {
+				switch words[i] {
+				case "-u", "--unset", "-C", "--chdir":
+					// These take the next word as their value.
+					i++
+				case "-S", "--split-string":
+					// Its value is itself a command line: treat the
+					// word as the program so the caller refuses it.
+					return i
+				}
+				if strings.HasPrefix(words[i], "-S") || strings.HasPrefix(words[i], "--split-string=") {
+					return i
+				}
 				i++
 			}
 		default:

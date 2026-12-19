@@ -521,7 +521,7 @@ func claudeStartupSettingsAllowed(raw []byte, packaged bool) bool {
 	if first, _ := dec.Token(); first != json.Delim('{') {
 		return false
 	}
-	var ultracode, hooks bool
+	var ultracode, hooks, skipPrompt bool
 	for dec.More() {
 		name, _ := dec.Token()
 		var value json.RawMessage
@@ -539,6 +539,14 @@ func claudeStartupSettingsAllowed(raw []byte, packaged bool) bool {
 				return false
 			}
 			hooks = true
+		case "skipDangerousModePermissionPrompt":
+			// Only the confirmation before a bypass mode the session would
+			// have to choose itself; a restart in that mode is refused by
+			// the permission-mode check anyway.
+			if skipPrompt || !packaged || !bytes.Equal(value, []byte("true")) && !bytes.Equal(value, []byte("false")) {
+				return false
+			}
+			skipPrompt = true
 		default:
 			return false
 		}
@@ -886,12 +894,16 @@ func (m *claudeMaintenanceProcess) checkSettings(data []byte, channelAllowed boo
 		Channel               string            `json:"autoUpdatesChannel"`
 		MinimumVersion        string            `json:"minimumVersion"`
 		AutoUpdates           *bool             `json:"autoUpdates"`
+		ProtectedForNative    bool              `json:"autoUpdatesProtectedForNative"`
 		DisableAutoUpdater    bool              `json:"disableAutoUpdater"`
 		DisableAutoUpdates    bool              `json:"disableAutoUpdates"`
 		AllowManagedOverrides *bool             `json:"allowManagedPermissionRulesOnly"`
 		Env                   map[string]string `json:"env"`
 	}
-	if json.Unmarshal(data, &settings) != nil || settings.AutoUpdates != nil && !*settings.AutoUpdates ||
+	// Claude Code keeps a native installation current although an older
+	// "autoUpdates": false is left in the file, and marks that with
+	// autoUpdatesProtectedForNative; only an unmarked false is a choice.
+	if json.Unmarshal(data, &settings) != nil || settings.AutoUpdates != nil && !*settings.AutoUpdates && !settings.ProtectedForNative ||
 		settings.DisableAutoUpdater || settings.DisableAutoUpdates || settings.MinimumVersion != "" || settings.AllowManagedOverrides != nil {
 		return false
 	}

@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.35.31
+
+- Claude Code is kept current on workbench Workers: the scheduled update no longer skips a native installation that Claude Code itself marks as updating (`autoUpdatesProtectedForNative`).
+- Managed Claude Code sessions started by the workbench are restarted after an update instead of showing **Custom launch settings**. The Worker accepts the packaged settings file that also sets `skipDangerousModePermissionPrompt`, the current Claude Code editor (prompt with a visible caret, the session name in the upper rule) and its restart offer shown above the editor.
+- Workbench Codex and Claude Code sessions whose terminal start command looks the program up with `command -v` and clears a variable with `env -u` are restarted by running the start command again. They no longer show "Started by a command Minion cannot repeat". A Codex editor with earlier messages on screen qualifies too.
+- A Codex daemon record left from an earlier boot no longer stops the scheduled Codex update.
+- Monitor Details describe the restart of a session started by its terminal's start command and the 10-minute rule for attached terminals.
+- A session is restarted once its conversation has recent activity: after the next turn, when it has been idle for 2 minutes and nobody has typed in it for 10 minutes. A session with no activity since it was restored keeps its version until then.
+- This release updates the Hub image, the Linux Worker archives and the Linux packages.
+
 ## v0.35.30
 
 - A Linux Worker now [keeps Claude Code and Codex current](docs/guides/usage.md) by itself: about every six hours it runs the vendor's own updater (`claude update`, `codex update`) for the installations it can verify. Running sessions are not touched by the install. It is on by default; the Harnesses page shows the last outcome and the next check per Worker and has the switch, and `harness_updates` is the local switch. A pinned Codex release is left alone.

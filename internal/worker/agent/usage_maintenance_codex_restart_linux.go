@@ -345,8 +345,10 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 			return monitorComposer{}, false
 		}
 	}
+	// Earlier user messages in the transcript also start with the prompt;
+	// only a row identical to the editor row would be ambiguous.
 	for i, other := range screen.Lines {
-		if i != c.Row && strings.HasPrefix(other, codexComposerPrompt) {
+		if i != c.Row && strings.TrimRight(other, " ") == strings.TrimRight(line, " ") {
 			return monitorComposer{}, false
 		}
 	}
@@ -360,7 +362,7 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 		}
 		// Codex draws a rule under the editor; older layouts show the
 		// hint directly.
-		if strings.Trim(row, "─") == "" || strings.Contains(row, "⏎") || strings.Contains(row, "? for shortcuts") {
+		if strings.Trim(row, "─") == "" {
 			footer = true
 		}
 		break

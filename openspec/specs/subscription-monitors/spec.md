@@ -1087,6 +1087,15 @@ A managed Claude Code SHALL also get the verified native restart when its pane s
 
 <!-- transition {"id":"subscription-monitors.claude-wrapped-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-claude","outcome":"resumed","expect":{"samePane":true,"sameConversation":true,"respawnWithoutExit":false},"source":["code:internal/worker/agent/usage_maintenance_respawn_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/agent/usage_maintenance_install_linux.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go::TestUsageMaintenanceClaudeWrappedPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
 
+#### Scenario: Read the measured workbench start scripts and editors
+
+- **WHEN** a restored workbench pane's start script looks the harness up with command -v and clears a variable with env -u before resuming, tmux shows it quoted, and Claude Code draws a visible caret, a labelled upper rule and its restart offer above the editor
+- **THEN** the shape is accepted with exactly one invocation, an invocation behind env -u or command is still counted, and a draft or rules of different width refuse
+
+[Source](../../../internal/worker/agent/usage_maintenance_respawn_linux.go) · [TestMeasuredWorkbenchStartScripts](../../../internal/worker/agent/usage_maintenance_live_shapes_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.measured-workbench-shapes","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"plan-restart","outcome":"read","stay":"The restart continues with its idle and evidence checks.","expect":{"invocations":1,"hiddenInvocationCounted":true},"source":["code:internal/worker/agent/usage_maintenance_respawn_linux.go"],"paths":["internal/worker/agent/usage_monitor.go","internal/worker/agent/usage_maintenance_linux.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_live_shapes_linux_test.go::TestMeasuredWorkbenchStartScripts","via":["test"],"logs":[],"noLog":"A pure reading; the test reads its result."} -->
+
 ### Requirement: Treat a quiet attached session as unattended for guarded monitor input
 
 Guarded monitor input (context clear, quota prompt, harness restart) SHALL treat a session as unattended when no client is attached or its clients sent no key input for 10 minutes, checked again in the terminal host's own command queue with the keys. A tmux that cannot compare formats SHALL keep the detached-only rule. All other evidence stays required.

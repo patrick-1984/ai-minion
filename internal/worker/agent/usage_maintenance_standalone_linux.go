@@ -110,11 +110,49 @@ func resolveStandaloneCodexInstall(p monitorProcess, env []byte, allowShared boo
 
 func standaloneDaemonInactive(profile string) bool {
 	for _, name := range []string{"app-server-updater.pid", "daemon-updater.pid"} {
-		if _, err := os.Lstat(filepath.Join(profile, "app-server-daemon", name)); !errors.Is(err, os.ErrNotExist) {
+		path := filepath.Join(profile, "app-server-daemon", name)
+		if _, err := os.Lstat(path); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if !staleCodexDaemonPID(path) {
 			return false
 		}
 	}
 	return true
+}
+
+// staleCodexDaemonPID reports whether a Codex daemon pid file names a
+// process of an earlier boot or one that no longer runs. A file that
+// cannot be read or understood counts as a running daemon.
+func staleCodexDaemonPID(path string) bool {
+	raw, ok := readPrivateCodexDaemonPID(path)
+	if !ok {
+		return false
+	}
+	var pid struct {
+		PID      int `json:"pid"`
+		Identity struct {
+			BootID string `json:"bootId"`
+		} `json:"processIdentity"`
+	}
+	if json.Unmarshal(raw, &pid) != nil || pid.PID <= 1 {
+		return false
+	}
+	if boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id"); err == nil && pid.Identity.BootID != "" &&
+		strings.TrimSpace(string(boot)) != pid.Identity.BootID {
+		return true
+	}
+	_, err := os.Stat(filepath.Join(procRoot, strconv.Itoa(pid.PID)))
+	return errors.Is(err, os.ErrNotExist)
+}
+
+func readPrivateCodexDaemonPID(path string) ([]byte, bool) {
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 || info.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) {
+		return nil, false
+	}
+	raw, err := os.ReadFile(path)
+	return raw, err == nil
 }
 
 func pathBelow(path, root string) bool {

@@ -1133,3 +1133,20 @@ func TestUsageMaintenanceCodexPackagesStayOnTheirRunningThread(t *testing.T) {
 		t.Fatalf("expected no staging receipt, got phase %q, error %v", r.Phase, err)
 	}
 }
+
+// A leftover "autoUpdates": false that Claude Code itself marks as not
+// applying to the native installation is not an update policy.
+func TestUsageMaintenanceClaudeProtectedNativeUpdates(t *testing.T) {
+	for data, want := range map[string]bool{
+		`{"autoUpdates":false}`: false,
+		`{"autoUpdates":false,"autoUpdatesProtectedForNative":true}`:  true,
+		`{"autoUpdates":false,"autoUpdatesProtectedForNative":false}`: false,
+		`{"autoUpdates":true}`: true,
+		`{"autoUpdatesProtectedForNative":true,"disableAutoUpdater":true}`: false,
+	} {
+		m := claudeMaintenanceProcess{}
+		if m.checkSettings([]byte(data), false) != want {
+			t.Fatalf("%s: acceptance differs from %v", data, want)
+		}
+	}
+}

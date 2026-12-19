@@ -248,11 +248,14 @@ func TestCodexMonitorComposerRefusesMultilineDraft(t *testing.T) {
 	screen := func(lines ...string) ops.Screen {
 		return ops.Screen{Height: len(lines), Lines: lines, Cursor: &ops.Cursor{Row: 1, Col: 2}}
 	}
-	if _, ok := codexMonitorComposer(screen("Codex", "› ", "", "  ⏎ send   ? for shortcuts")); !ok {
+	if _, ok := codexMonitorComposer(screen("Codex", "› ", strings.Repeat("─", 40), "  ⏎ send   ? for shortcuts")); !ok {
 		t.Fatal("an empty editor was refused")
 	}
 	if _, ok := codexMonitorComposer(screen("Codex", "› ", "  second line of a draft", "", "  ⏎ send")); ok {
 		t.Fatal("a multiline draft with a blank first row was accepted")
+	}
+	if _, ok := codexMonitorComposer(screen("Codex", "› ", "  Press ⏎ to continue", "  ? for shortcuts")); ok {
+		t.Fatal("draft text that looks like a hint was accepted")
 	}
 	if _, ok := codexMonitorComposer(screen("Codex", "› ", "", "")); ok {
 		t.Fatal("an editor without its footer was accepted")

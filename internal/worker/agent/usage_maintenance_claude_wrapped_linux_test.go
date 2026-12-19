@@ -59,6 +59,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
 	for _, tc := range []struct{ name, wanted, detail string }{
 		{"in_place", "resumed", ""},
+		{"layout_2135", "resumed", ""},
 		{"leaves", "resumed", ""},
 		{"fast_exit", "resumed", ""},
 		{"swapped", "unsupported", "launch_config"},
@@ -113,6 +114,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				body = invocation + " || " + invocation
 			case "swapped":
 				maintenanceTestWrite(t, filepath.Join(home, "claude-swap.fixture"), []byte("ebcf1a65-b9f8-4656-8ca0-646e581ff55b"), 0o600)
+			case "layout_2135":
+				maintenanceTestWrite(t, filepath.Join(home, "layout-2135.fixture"), nil, 0o600)
 			case "leaves", "fast_exit":
 				maintenanceTestWrite(t, filepath.Join(home, "restart-exits.fixture"), nil, 0o600)
 			case "busy_shell":
@@ -243,7 +246,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 					t.Fatalf("the resumed process runs %q", image)
 				}
 			}
-			restarted := tc.name == "in_place" || tc.name == "leaves" || tc.name == "fast_exit" || tc.name == "stuck" || tc.name == "busy_shell"
+			restarted := tc.name == "in_place" || tc.name == "layout_2135" || tc.name == "leaves" || tc.name == "fast_exit" || tc.name == "stuck" || tc.name == "busy_shell"
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), restarted, "/restart\n")
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "install.fixture"), false, "")
 		})

@@ -2614,6 +2614,7 @@ internal/worker/agent/usage_maintenance_download_linux_test.go	test	worker-sessi
 internal/worker/agent/usage_maintenance_install_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_linux_test.go	test	worker-session-operations
+internal/worker/agent/usage_maintenance_live_shapes_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_other.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_respawn_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_standalone_linux.go	runtime	worker-session-operations
