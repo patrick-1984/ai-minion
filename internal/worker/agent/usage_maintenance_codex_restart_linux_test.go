@@ -336,6 +336,23 @@ func TestCodexMonitorComposerRefusesMultilineDraft(t *testing.T) {
 	if _, ok := codexMonitorComposer(screen("  Local  ^x b cycle", "› ", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")); ok {
 		t.Fatal("an editor without placeholder and without rule was accepted")
 	}
+	// Dimmed text that is not a placeholder of Codex (an unfocused editor
+	// can dim a draft), a row directly under the editor, or no hint: refused.
+	dimmed := screen("  Local  ^x b cycle", "› rm -rf build && make all", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
+	dimmed.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 27, Dim: true}}
+	if _, ok := codexMonitorComposer(dimmed); ok {
+		t.Fatal("a dimmed draft was accepted as a placeholder")
+	}
+	multi := screen("  Local", "› Ask Codex to do anything", "  and a second row", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
+	multi.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+	if _, ok := codexMonitorComposer(multi); ok {
+		t.Fatal("a row directly under the editor was accepted")
+	}
+	nohint := screen("  Local", "› Ask Codex to do anything", "", "  GPT low · ~/code · name", "")
+	nohint.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+	if _, ok := codexMonitorComposer(nohint); ok {
+		t.Fatal("a layout without the hint was accepted")
+	}
 	draft := screen(rule, "› ", "  second line of a draft", rule, "  ? for shortcuts")
 	if _, ok := codexMonitorComposer(draft); ok {
 		t.Fatal("a multiline draft above the rule was accepted")
