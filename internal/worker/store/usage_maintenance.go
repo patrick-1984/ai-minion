@@ -20,6 +20,13 @@ type UsageMaintenanceReceipt struct {
 	// Code's own session registry. Omitted when false, so receipts written
 	// before this field compare equal.
 	Unobserved bool `json:",omitempty"`
+	// Rearmed: an unconfirmed restart of this selection was once found not
+	// to have happened (the old release still ran) and the receipt was set
+	// back to "installed", so that the restart is tried once more. It stays
+	// set through every later phase of the selection: a second unconfirmed
+	// restart is only observed, never tried a third time. Omitted when
+	// false, so receipts written before this field compare equal.
+	Rearmed bool `json:",omitempty"`
 }
 
 func (s *Store) UsageMaintenanceReceipt(ctx context.Context, grant, session string) (UsageMaintenanceReceipt, error) {

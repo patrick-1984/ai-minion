@@ -648,7 +648,7 @@ func (m *usageMaintenanceRun) stageCodexPackage(ctx context.Context, c codexMain
 	}
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "installing", OldBinding: m.args.Monitor.Binding,
 		Running: result.RunningVersion, Available: result.AvailableVersion, Install: ops.UsageID("maintenance-install", c.packageDir),
-		Executable: executable, StartedAt: time.Now().UnixNano()}
+		Executable: executable, StartedAt: time.Now().UnixNano(), Rearmed: m.rearmed()}
 	if !m.save(ctx, next) {
 		return "unavailable"
 	}
@@ -782,7 +782,7 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 	}
 	receipt := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
 		Running: result.RunningVersion, Available: result.AvailableVersion, Install: ops.UsageID("maintenance-install", c.packageDir), Pane: maintenancePane(current),
-		Executable: ops.UsageID("dedicated-codex-child", monitor.child.birth), StartedAt: time.Now().UnixNano()}
+		Executable: ops.UsageID("dedicated-codex-child", monitor.child.birth), StartedAt: time.Now().UnixNano(), Rearmed: m.rearmed()}
 	if !m.save(ctx, receipt) {
 		return result
 	}

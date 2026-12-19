@@ -359,8 +359,24 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	restartLateAfter = 2 * time.Minute
 	again := withoutWait(maintenanceAfterInstall(t, ex, owner, a))
 	settled, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
-	if err != nil || again.Status != "installed" || again.RunningVersion != running || settled.Phase == "restarting" || quits() != 2 {
+	if err != nil || again.Status != "installed" || again.RunningVersion != running || settled.Phase == "restarting" || !settled.Rearmed || quits() != 2 {
 		t.Fatalf("a restart that never happened = %+v, receipt %+v, /quit typed %d times, %v", again, settled, quits(), err)
+	}
+	// That happens once per selection. A second unconfirmed restart of it
+	// (the receipt carries the mark on) is only observed, attempt after
+	// attempt: the receipt stays and nothing is decided anew.
+	second := settled
+	second.Phase, second.Attempt, second.StartedAt = "restarting", ops.NewUUIDv7(), time.Now().Add(-time.Hour).UnixNano()
+	if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, settled, second); err != nil || !ok {
+		t.Fatalf("record the second unconfirmed restart: %v", err)
+	}
+	for range 3 {
+		a.AttemptID = ops.NewUUIDv7()
+		observed := maintenanceAfterInstall(t, ex, owner, a)
+		kept, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+		if err != nil || observed.Status != "uncertain" || kept != second || quits() != 2 {
+			t.Fatalf("a second restart that never happened = %+v, receipt %+v, /quit typed %d times, %v", observed, kept, quits(), err)
+		}
 	}
 }
 

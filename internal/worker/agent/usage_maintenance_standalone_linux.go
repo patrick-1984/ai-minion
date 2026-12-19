@@ -916,7 +916,7 @@ func (m *usageMaintenanceRun) promoteStandaloneCodex(ctx context.Context, c code
 	defer func() { _ = fd.Close() }()
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "installing", OldBinding: m.args.Monitor.Binding,
 		Running: result.RunningVersion, Available: result.AvailableVersion, Install: c.installID(), Executable: executable,
-		Conversation: filepath.Base(selected), Policy: standaloneReleaseIdentity(candidateInfo), StartedAt: time.Now().UnixNano()}
+		Conversation: filepath.Base(selected), Policy: standaloneReleaseIdentity(candidateInfo), StartedAt: time.Now().UnixNano(), Rearmed: m.rearmed()}
 	if !m.save(ctx, next) {
 		return "unavailable"
 	}

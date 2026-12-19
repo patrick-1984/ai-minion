@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -240,4 +241,74 @@ func (p paneRespawn) resuming(command, id string, resumeOf func([]string) (strin
 		return nil, false
 	}
 	return words, true
+}
+
+// startCommandMode is the permission mode a Claude Code started again by the
+// pane's start command will have, by the names of claudePermissionMode: the
+// --permission-mode of the script's one invocation, or else the default mode
+// the settings configure (permissions.defaultMode) in the files this
+// maintenance reads and validates: the profile's settings, the project's,
+// and the settings the script passes. Settings that name different defaults,
+// a file that cannot be read and a mode this maintenance does not restart into
+// (bypass, don't ask, plan) are unknown. No configured mode at all is "" and
+// known.
+func (m claudeMaintenanceProcess) startCommandMode(plan paneRespawn) (string, bool) {
+	screen := map[string]string{"default": "default", "manual": "manual", "acceptEdits": "accept-edits", "auto": "auto"}
+	words, ok := startInvocation(plan.script, "claude")
+	if !ok {
+		return "", false
+	}
+	launch, ok := parseClaudeMaintenanceArgs(words)
+	if !ok {
+		return "", false
+	}
+	if launch.permissionMode != "" {
+		mode, ok := screen[launch.permissionMode]
+		return mode, ok
+	}
+	var documents [][]byte
+	paths := []string{filepath.Join(m.profile, "settings.json"), filepath.Join(m.profile, "settings.local.json")}
+	for _, project := range claudeProjectDirs(m.cwd) {
+		paths = append(paths, filepath.Join(project, ".claude", "settings.json"), filepath.Join(project, ".claude", "settings.local.json"))
+	}
+	for _, path := range paths {
+		if _, err := os.Lstat(path); os.IsNotExist(err) {
+			continue
+		}
+		data, ok := readProfileFile(path)
+		if !ok {
+			return "", false
+		}
+		documents = append(documents, data)
+	}
+	if launch.settings != "" {
+		data, ok := claudeStartupSettings(launch.settings)
+		if !ok {
+			return "", false
+		}
+		documents = append(documents, []byte(data))
+	}
+	configured := ""
+	for _, data := range documents {
+		var settings struct {
+			Permissions struct {
+				DefaultMode *string `json:"defaultMode"`
+			} `json:"permissions"`
+		}
+		if json.Unmarshal(data, &settings) != nil {
+			return "", false
+		}
+		if settings.Permissions.DefaultMode == nil {
+			continue
+		}
+		mode, ok := screen[*settings.Permissions.DefaultMode]
+		if !ok || configured != "" && !sameClaudeMode(configured, mode) {
+			return "", false
+		}
+		configured = mode
+	}
+	// Nothing configured in the script or these files: the mode comes from
+	// where this session got its own at its start (the launcher, managed
+	// settings). That is known as "not named here": "" and true.
+	return configured, true
 }

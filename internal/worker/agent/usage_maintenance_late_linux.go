@@ -35,7 +35,11 @@ func (m *usageMaintenanceRun) lateCodexResume(ctx context.Context) (ops.UsageMai
 		return ops.UsageMaintenanceResult{Status: "resumed", Binding: binding, RunningVersion: r.Available, AvailableVersion: r.Available}, true
 	}
 	// The binding names the birth of the process: found by it, the process
-	// that was to quit is still the pane's Codex.
+	// that was to quit is still the pane's Codex. That sets the receipt back
+	// once per selection; a second quit that did not happen is only observed.
+	if r.Rearmed {
+		return uncertain, true
+	}
 	current, status := m.locate(ctx, true)
 	if status != "" || maintenancePane(current) != r.Pane {
 		return uncertain, true
@@ -45,7 +49,7 @@ func (m *usageMaintenanceRun) lateCodexResume(ctx context.Context) (ops.UsageMai
 		return uncertain, true
 	}
 	next := r
-	next.Phase, next.Attempt = "installed", m.args.AttemptID
+	next.Phase, next.Attempt, next.Rearmed = "installed", m.args.AttemptID, true
 	if m.check(ctx) != "" || !m.save(ctx, next) {
 		return uncertain, true
 	}

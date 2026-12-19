@@ -111,6 +111,16 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 		{"no_offer_alone_cleared_exits", "resumed", ""},
 		{"late_confirmed", "resumed", ""},
 		{"late_retry", "resumed", ""},
+		// The restart is tried once more and never a third time.
+		{"late_stuck", "uncertain", ""},
+		// Only an earlier generation of the same process is retained.
+		{"late_alone_silent", "resumed", ""},
+		// The start command would give another mode than the screen shows.
+		{"no_offer_mode_differs", "installed", ""},
+		{"no_offer_mode_equal_exits", "resumed", ""},
+		{"no_offer_mode_unknown", "installed", ""},
+		// tmux could not pass the start directory on.
+		{"apostrophe_dir", "unsupported", "launch_config"},
 		{"busy_shell", "uncertain", ""},
 		{"stuck", "uncertain", ""},
 	} {
@@ -153,10 +163,15 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			profile := filepath.Join(home, ".claude")
 			launcher := filepath.Join(home, ".local", "bin", "claude")
 			versions := filepath.Join(home, ".local", "share", "claude", "versions")
-			maintenanceTestWrite(t, filepath.Join(profile, "settings.json"), []byte(`{"statusLine":{"command":"minion _claude-export"}}`), 0o600)
+			settings := `{"statusLine":{"command":"minion _claude-export"}}`
+			if strings.HasSuffix(tc.name, "exits") && tc.name != "no_offer_mode_equal_exits" {
+				// The mode a start without the option gives is configured.
+				settings = `{"statusLine":{"command":"minion _claude-export"},"permissions":{"defaultMode":"default"}}`
+			}
+			maintenanceTestWrite(t, filepath.Join(profile, "settings.json"), []byte(settings), 0o600)
 			maintenanceTestWrite(t, filepath.Join(profile, ".credentials.json"), []byte("{}"), 0o600)
 			maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
-			if !exits {
+			if !strings.Contains(tc.name, "no_offer") {
 				maintenanceTestWrite(t, filepath.Join(home, "offer.fixture"), nil, 0o600)
 			}
 			maintenanceTestWrite(t, filepath.Join(versions, maintenanceClaudeOld), old, 0o700)
@@ -167,6 +182,13 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				t.Fatal(err)
 			}
 			invocation := launcher + " --model opus --effort medium --resume " + thread
+			if tc.name == "no_offer_mode_differs" || tc.name == "no_offer_mode_equal_exits" {
+				invocation = launcher + " --model opus --effort medium --permission-mode auto --resume " + thread
+			}
+			if tc.name == "no_offer_mode_equal_exits" {
+				// This layout shows "auto mode on".
+				maintenanceTestWrite(t, filepath.Join(home, "layout-2135.fixture"), nil, 0o600)
+			}
 			body := invocation
 			switch tc.name {
 			case "twice":
@@ -177,7 +199,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				maintenanceTestWrite(t, filepath.Join(home, "layout-2135.fixture"), nil, 0o600)
 			case "leaves", "fast_exit", "cleared_leaves", "alone_leaves", "alone_cleared_leaves", "alone_cleared_line_leaves":
 				maintenanceTestWrite(t, filepath.Join(home, "restart-exits.fixture"), nil, 0o600)
-			case "late_retry":
+			case "late_retry", "late_stuck":
 				// The first restart is typed and does nothing.
 				maintenanceTestWrite(t, filepath.Join(home, "restart-ignored.fixture"), nil, 0o600)
 			case "cleared_elsewhere":
@@ -202,7 +224,16 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			script := `: restored claude ` + thread + `; test -n "$CLEAN" || exec env -i CLEAN=1 HOME=` + home + ` PATH=/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; ` +
 				`( cd ` + home + ` && { ` + body + `; } )` + end
 			var pane string
-			if tc.name == "alone_cleared_line_leaves" {
+			if tc.name == "apostrophe_dir" {
+				dir := filepath.Join(t.TempDir(), "it's here")
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if out, err := srv.Tmux("new-session", "-d", "-s", "maintenance", "-x", "200", "-y", "50", "-c", dir, "--", "/bin/bash", "-c", script); err != nil {
+					t.Fatalf("new session: %v: %s", err, out)
+				}
+				pane = "maintenance:"
+			} else if tc.name == "alone_cleared_line_leaves" {
 				// The workbench shape: one command line that tmux runs with
 				// its default shell and shows quoted as the start command.
 				if out, err := srv.Tmux("set-option", "-g", "default-shell", "/bin/bash"); err != nil {
@@ -269,6 +300,14 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			switch {
 			case !alone:
 				writeEvents(before, false)
+			case tc.name == "late_alone_silent":
+				// An earlier generation of this very process, hours old:
+				// retained, and no evidence of any later restart.
+				if _, err := state.DB().ExecContext(t.Context(), `INSERT INTO harness_events(session,pane,created,pid,birth,harness,native,kind,entity,registry,at)
+					VALUES(?,?,?,?,?,'claude',?,'session_start','','null',?)`, before.session.Name, before.pane.ID, before.session.Created.Unix(),
+					before.process.pid, before.process.birth, ops.UsageID("claude-state-session", grant, held), time.Now().Add(-2*time.Hour).UnixNano()); err != nil {
+					t.Fatal(err)
+				}
 			case tc.name == "alone_in_place":
 				// The status line repaints on a timer: not an activity.
 				writeKinds(before, "heartbeat")
@@ -307,7 +346,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			}
 			// Stands in for the lifecycle hooks of the restarted process.
 			done, stop, hold := make(chan struct{}), make(chan struct{}), make(chan struct{})
-			if tc.name != "late_confirmed" {
+			if tc.name != "late_confirmed" && tc.name != "late_alone_silent" {
 				close(hold)
 			}
 			go func() {
@@ -344,7 +383,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 									writeKinds(monitorSession{session: s, pane: p.Ref, process: proc}, "session_end")
 									return
 								}
-								if tc.name == "alone_silent" {
+								if tc.name == "alone_silent" || tc.name == "late_alone_silent" {
 									// The exporter stays silent: only Claude
 									// Code's registry tells of the new process.
 									register(proc, held, maintenanceClaudeNew, "idle")
@@ -379,7 +418,16 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				previous := restartLateAfter
 				t.Cleanup(func() { restartLateAfter = previous })
 				restartLateAfter = 0
-				if tc.name == "late_confirmed" {
+				if tc.name == "late_stuck" {
+					// Asked once more, Claude Code does nothing again. The
+					// further looks only observe.
+					for i := range 3 {
+						if again := attempt(); again.Status != "uncertain" {
+							t.Fatalf("late attempt %d = %+v, want uncertain", i+1, again)
+						}
+						assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), true, "/restart\n/restart\n")
+					}
+				} else if tc.name == "late_confirmed" || tc.name == "late_alone_silent" {
 					// The restarted process reports at last.
 					close(hold)
 					<-done
@@ -399,7 +447,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			}
 			if wait := map[string]string{"cleared": "wait_conversation", "alone_unregistered": "wait_conversation", "alone_stale_entry": "wait_conversation",
 				"alone_busy": "wait_activity", "alone_recent": "wait_activity", "alone_young": "wait_activity", "alone_unshared": "wait_shared",
-				"cleared_busy_entry": "wait_activity", "cleared_elsewhere": "wait_conversation"}[tc.name]; got.Reason != wait {
+				"cleared_busy_entry": "wait_activity", "cleared_elsewhere": "wait_conversation",
+				"no_offer_mode_differs": "wait_offer", "no_offer_mode_unknown": "wait_offer"}[tc.name]; got.Reason != wait {
 				t.Fatalf("waiting reason = %q, want %q", got.Reason, wait)
 			}
 			if tc.name == "busy_shell" {
@@ -424,7 +473,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				if after.pane.PID != before.pane.PID || after.process.pid != before.process.pid {
 					t.Fatal("a restart in place changed the pane or process")
 				}
-			case "late_confirmed", "late_retry":
+			case "late_confirmed", "late_retry", "late_alone_silent":
 				if after.pane.PID != before.pane.PID || after.process.pid != before.process.pid || got.Binding == "" {
 					t.Fatalf("a restart in place changed the pane or process: %+v", got)
 				}
@@ -478,13 +527,13 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 					t.Fatalf("the new release started %d times: %q", starts, raw)
 				}
 			}
-			restarted := tc.wanted == "resumed" || tc.name == "stuck" || tc.name == "busy_shell" || tc.name == "alone_ended"
+			restarted := tc.wanted == "resumed" || tc.name == "stuck" || tc.name == "busy_shell" || tc.name == "alone_ended" || tc.name == "late_stuck"
 			typed := "/restart\n"
 			switch {
 			case exits:
 				// Claude Code's own exit command, once.
 				typed = "/exit\n"
-			case tc.name == "late_retry":
+			case tc.name == "late_retry" || tc.name == "late_stuck":
 				// The late look typed nothing; the ordinary flow asked again.
 				typed = "/restart\n/restart\n"
 			}
