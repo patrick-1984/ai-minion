@@ -293,6 +293,9 @@
                 "update_status": {
                   "type": "string"
                 },
+                "update_reason": {
+                  "type": "string"
+                },
                 "running_version": {
                   "type": "string"
                 },
