@@ -97,7 +97,9 @@ func sameStartCommand(start string, argv []string) bool {
 		return true
 	}
 	words, ok := shellWords(start)
-	return ok && slices.Equal(words, argv)
+	// tmux shows a one-string command quoted ("...") and runs it with its
+	// default shell; a command given as words is shown word by word.
+	return ok && (slices.Equal(words, argv) || len(words) == 1 && words[0] == argv[2])
 }
 
 // startResumesOnly reports whether a start script invokes the harness
@@ -139,11 +141,19 @@ func commandWord(words []string) int {
 	i := 0
 	for i < len(words) {
 		switch w := words[i]; {
+		case w == "command" && i+1 < len(words) && (words[i+1] == "-v" || words[i+1] == "-V"):
+			// command -v only looks a name up.
+			return len(words)
 		case w == "exec" || w == "!" || w == "command" || w == "nohup" || w == "time" || shellAssignment(w):
 			i++
 		case w == "env":
 			i++
 			for i < len(words) && (strings.HasPrefix(words[i], "-") || shellAssignment(words[i])) {
+				switch words[i] {
+				case "-u", "--unset", "-C", "--chdir", "-S", "--split-string":
+					// These take the next word as their value.
+					i++
+				}
 				i++
 			}
 		default:

@@ -306,12 +306,17 @@ func claudeMonitorComposer(screen ops.Screen, text string) (monitorComposer, ops
 	footer := strings.TrimSpace(screen.Lines[c.Row+2])
 	var start, end string
 	switch {
-	case monitorRule(before, '─') && before == after:
+	case monitorRule(after, '─') && (before == after || labelledMonitorRule(before, after)):
 		start = "❯ "
 		if screen.Cursor == nil {
 			start = paintedClaudePrompt
 		} else if strings.HasPrefix(line, paintedClaudePrompt) {
-			return monitorComposer{}, ops.Screen{}, "editor_unavailable"
+			// 2.1.35x draws the no-break-space prompt with the hardware
+			// caret visible and no painted caret. Both at once disagree.
+			if paintedMonitorCursor(screen) != nil {
+				return monitorComposer{}, ops.Screen{}, "editor_unavailable"
+			}
+			start = paintedClaudePrompt
 		}
 	case monitorBox(before, after):
 		end = "│"
@@ -331,7 +336,7 @@ func claudeMonitorComposer(screen ops.Screen, text string) (monitorComposer, ops
 		modeRow--
 	}
 	mode := strings.TrimSpace(screen.Lines[modeRow])
-	knownMode := screen.Cursor == nil && (modeRow == c.Row+2 || modeRow == c.Row+3) &&
+	knownMode := (screen.Cursor == nil || start == paintedClaudePrompt) && (modeRow == c.Row+2 || modeRow == c.Row+3) &&
 		(strings.HasPrefix(mode, "⏸ manual mode on") || strings.HasPrefix(mode, "⏵⏵ auto mode on") ||
 			strings.HasPrefix(mode, "⏵⏵ accept edits on"))
 	if !knownMode && !strings.Contains(footer, "? for shortcuts") && !strings.Contains(footer, "context ") {
@@ -369,6 +374,16 @@ func claudeMonitorComposer(screen ops.Screen, text string) (monitorComposer, ops
 		scrubbed.Lines[modeRow] = strings.TrimSuffix(strings.TrimRight(scrubbed.Lines[modeRow], " "), " · ← for agents")
 	}
 	return monitorComposer{cursor: *c, digest: ops.UsageID("usage-monitor-composer", scrubbed.Lines...), row: line}, scrubbed, ""
+}
+
+// labelledMonitorRule: newer releases write the session name into the
+// upper rule ("──── name ─"); it must otherwise match the lower rule.
+func labelledMonitorRule(upper, lower string) bool {
+	if utf8.RuneCountInString(upper) != utf8.RuneCountInString(lower) || !strings.HasPrefix(upper, "────") || !strings.HasSuffix(upper, "─") {
+		return false
+	}
+	label := strings.TrimSpace(strings.Trim(upper, "─"))
+	return label != "" && !strings.ContainsAny(label, "─│╭╮╰╯")
 }
 
 func monitorRule(s string, ch rune) bool {

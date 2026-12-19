@@ -1,0 +1,158 @@
+//go:build linux && !android
+
+package agent
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+)
+
+// The start scripts measured on restored workbench panes (neutral paths and
+// ids), as the pane process runs them and as tmux shows the start command.
+func measuredStartScript(harness, invocation string) string {
+	return `: wb-restored ` + harness + ` 3f2b8c1e-5d4a-4c7b-9e2f-0a1b2c3d4e5f; /opt/example/bin/wb-session --wait-ready ` + harness +
+		` && ( . /opt/example/bin/wb-tool-env ` + harness + ` && { command -v ` + harness +
+		` >/dev/null && env -u EXAMPLE_API_KEY tmux set-option -p -t "$TMUX_PANE" @wb-ran 1 2>/dev/null; ` + invocation + `; } ); exec bash -l`
+}
+
+func tmuxQuoted(script string) string {
+	return `"` + strings.NewReplacer(`"`, `\"`, `$`, `\$`).Replace(script) + `"`
+}
+
+func TestMeasuredWorkbenchStartScripts(t *testing.T) {
+	const id = "3f2b8c1e-5d4a-4c7b-9e2f-0a1b2c3d4e5f"
+	for _, tc := range []struct {
+		harness, invocation string
+		resumeOf            func([]string) (string, bool)
+	}{
+		{"codex", "codex resume " + id, codexResumeOf},
+		{"claude", "claude --resume " + id, claudeResumeOf},
+	} {
+		script := measuredStartScript(tc.harness, tc.invocation)
+		argv := []string{"bash", "-c", script}
+		if !sameStartCommand(tmuxQuoted(script), argv) {
+			t.Errorf("%s: the tmux-quoted start command does not match the pane process", tc.harness)
+		}
+		if !startResumesOnly(script, tc.harness, id, tc.resumeOf) {
+			t.Errorf("%s: the measured start script was refused", tc.harness)
+		}
+		// command -v only looks the name up; env -u takes a value.
+		if startResumesOnly(strings.Replace(script, "tmux set-option", tc.harness, 1), tc.harness, id, tc.resumeOf) {
+			t.Errorf("%s: an invocation behind env -u was not counted", tc.harness)
+		}
+		if startResumesOnly(strings.Replace(script, "command -v "+tc.harness+" >/dev/null", "command "+tc.harness, 1), tc.harness, id, tc.resumeOf) {
+			t.Errorf("%s: an invocation behind command was not counted", tc.harness)
+		}
+		if sameStartCommand(tmuxQuoted(script+" "), argv) {
+			t.Errorf("%s: another start command matched", tc.harness)
+		}
+	}
+}
+
+// A packaged settings file may skip the bypass-mode confirmation; it changes
+// nothing a restart reruns. Elsewhere, or as another value, it is refused.
+func TestClaudePackagedSettingsSkipPrompt(t *testing.T) {
+	for _, tc := range []struct {
+		raw      string
+		packaged bool
+		ok       bool
+	}{
+		{`{"skipDangerousModePermissionPrompt":true,"hooks":{}}`, true, true},
+		{`{"skipDangerousModePermissionPrompt":false,"hooks":{}}`, true, true},
+		{`{"skipDangerousModePermissionPrompt":"yes","hooks":{}}`, true, false},
+		{`{"skipDangerousModePermissionPrompt":true,"skipDangerousModePermissionPrompt":true,"hooks":{}}`, true, false},
+		{`{"skipDangerousModePermissionPrompt":true,"ultracode":true}`, false, false},
+		{`{"skipDangerousModePermissionPrompt":true,"permissions":{}}`, true, false},
+	} {
+		if got := claudeStartupSettingsAllowed([]byte(tc.raw), tc.packaged); got != tc.ok {
+			t.Errorf("%s packaged=%v: allowed %v", tc.raw, tc.packaged, got)
+		}
+	}
+}
+
+// A Codex daemon pid file of an earlier boot or of a process that no longer
+// runs does not hold the installation back; a live one or one that cannot
+// be read does.
+func TestStaleCodexDaemonPIDFile(t *testing.T) {
+	dir := privateMonitorFixtureDir(t)
+	boot, err := os.ReadFile("/proc/sys/kernel/random/boot_id")
+	if err != nil {
+		t.Skip("no boot id")
+	}
+	current := strings.TrimSpace(string(boot))
+	for _, tc := range []struct {
+		name, body string
+		stale      bool
+	}{
+		{"earlier boot", `{"pid":` + fmt.Sprint(os.Getpid()) + `,"processIdentity":{"bootId":"00000000-0000-4000-8000-000000000000"}}`, true},
+		{"gone", `{"pid":2147483000,"processIdentity":{"bootId":"` + current + `"}}`, true},
+		{"running", `{"pid":` + fmt.Sprint(os.Getpid()) + `,"processIdentity":{"bootId":"` + current + `"}}`, false},
+		{"unreadable", `not json`, false},
+	} {
+		path := filepath.Join(dir, tc.name+".pid")
+		maintenanceTestWrite(t, path, []byte(tc.body), 0o600)
+		if got := staleCodexDaemonPID(path); got != tc.stale {
+			t.Errorf("%s: stale = %v", tc.name, got)
+		}
+	}
+	profile := filepath.Join(dir, "profile")
+	maintenanceTestWrite(t, filepath.Join(profile, "app-server-daemon", "daemon-updater.pid"),
+		[]byte(`{"pid":2147483000,"processIdentity":{"bootId":"00000000-0000-4000-8000-000000000000"}}`), 0o600)
+	if !standaloneDaemonInactive(profile) {
+		t.Fatal("a stale daemon pid file held the installation back")
+	}
+	maintenanceTestWrite(t, filepath.Join(profile, "app-server-daemon", "app-server-updater.pid"),
+		[]byte(`{"pid":`+fmt.Sprint(os.Getpid())+`,"processIdentity":{"bootId":"`+current+`"}}`), 0o600)
+	if standaloneDaemonInactive(profile) {
+		t.Fatal("a running daemon was ignored")
+	}
+}
+
+// The editors measured on real panes: Claude Code 2.1.35x shows the hardware
+// caret after its no-break-space prompt, writes the session name into the
+// upper rule and puts its restart offer above the editor; Codex shows
+// earlier user messages with the same prompt glyph.
+func TestMeasuredEditorScreens(t *testing.T) {
+	rule := strings.Repeat("─", 62)
+	labelled := strings.Repeat("─", 52) + " project ─"
+	claude := ops.Screen{Height: 8, Cursor: &ops.Cursor{Row: 4, Col: 2}, Lines: []string{
+		"earlier output", "", "                    ✔ Update installed · /restart to apply", labelled, "❯\u00a0", rule,
+		"  Opus 5.5 medium · project", "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents"}}
+	composer, _, reason := claudeMonitorComposer(claude, "")
+	if reason != "" {
+		t.Fatalf("the measured Claude editor was refused: %s", reason)
+	}
+	if row, offer := claudeRestartOffer(claude, composer.cursor.Row); row != 2 || offer == "" {
+		t.Fatalf("the offer above the editor was not found: %d %q", row, offer)
+	}
+	if mode := claudePermissionMode(claude, composer.cursor.Row); mode != "auto" {
+		t.Fatalf("mode = %q", mode)
+	}
+	draft := claude
+	draft.Lines = append([]string(nil), claude.Lines...)
+	draft.Lines[4] = "❯\u00a0draft"
+	if _, _, reason := claudeMonitorComposer(draft, ""); reason == "" {
+		t.Fatal("a draft was accepted")
+	}
+	mismatched := claude
+	mismatched.Lines = append([]string(nil), claude.Lines...)
+	mismatched.Lines[3] = strings.Repeat("─", 40) + " project ─"
+	if _, _, reason := claudeMonitorComposer(mismatched, ""); reason == "" {
+		t.Fatal("rules of different width were accepted")
+	}
+	codex := ops.Screen{Height: 7, Cursor: &ops.Cursor{Row: 3, Col: 2}, Lines: []string{
+		"› an earlier message", "answer", "", "› Ask Codex to do anything", rule, "  model · ~/project", "  Earlier messages available. ? shortcuts"},
+		Spans: []ops.StyleSpan{{Line: 3, Start: 2, End: 26, Dim: true}}}
+	if _, ok := codexMonitorComposer(codex); !ok {
+		t.Fatal("earlier user messages refused the Codex editor")
+	}
+	codex.Lines[0] = "› Ask Codex to do anything"
+	if _, ok := codexMonitorComposer(codex); ok {
+		t.Fatal("a row identical to the editor row was accepted")
+	}
+}

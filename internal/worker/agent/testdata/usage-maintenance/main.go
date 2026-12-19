@@ -234,6 +234,18 @@ func claudeConsole(home, version string) {
 	draft, _ := os.ReadFile(filepath.Join(home, "draft.fixture"))
 	paint := func() {
 		line := strings.Repeat("─", 65)
+		if _, err := os.Stat(filepath.Join(home, "layout-2135.fixture")); err == nil {
+			// The 2.1.35x layout: offer above a labelled upper rule, a
+			// no-break-space prompt with a visible caret, status and mode rows.
+			offer := ""
+			if _, err := os.Stat(filepath.Join(home, "offer.fixture")); err == nil && version == "2.1.321" {
+				offer = "          ✔ Update installed · /restart to apply"
+			}
+			fmt.Printf("\x1b[2J\x1b[HClaude fixture %s\r\n%s\r\n%s fixture ─\r\n❯\u00a0%s\r\n%s\r\n  Opus 5.5 medium · project\r\n  ⏵⏵ auto mode on (shift+tab to cycle)",
+				version, offer, strings.Repeat("─", 55), draft, line)
+			fmt.Printf("\x1b[4;%dH", 3+len(draft))
+			return
+		}
 		fmt.Printf("\x1b[2J\x1b[HClaude fixture %s\r\n%s\r\n❯ %s\r\n%s\r\n  ? for shortcuts", version, line, draft, line)
 		if _, err := os.Stat(filepath.Join(home, "offer.fixture")); err == nil && version == "2.1.321" {
 			fmt.Print("\r\n  Update ready · Run /restart to apply the update")

@@ -521,7 +521,7 @@ func claudeStartupSettingsAllowed(raw []byte, packaged bool) bool {
 	if first, _ := dec.Token(); first != json.Delim('{') {
 		return false
 	}
-	var ultracode, hooks bool
+	var ultracode, hooks, skipPrompt bool
 	for dec.More() {
 		name, _ := dec.Token()
 		var value json.RawMessage
@@ -539,6 +539,14 @@ func claudeStartupSettingsAllowed(raw []byte, packaged bool) bool {
 				return false
 			}
 			hooks = true
+		case "skipDangerousModePermissionPrompt":
+			// Only the confirmation before a bypass mode the session would
+			// have to choose itself; a restart in that mode is refused by
+			// the permission-mode check anyway.
+			if skipPrompt || !packaged || !bytes.Equal(value, []byte("true")) && !bytes.Equal(value, []byte("false")) {
+				return false
+			}
+			skipPrompt = true
 		default:
 			return false
 		}

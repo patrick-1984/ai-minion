@@ -137,11 +137,12 @@ func (h *Host) UsageMonitorUnattended(ctx context.Context, pane term.PaneRef, si
 // session (see unattendedCondition), linked window, alternate pane or
 // terminal mode defeats eligibility.
 func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row, unattended string) string {
-	// The modern single-row editor has its own inverse-space caret. Its
-	// physical position is still maintained by tmux, with cursor_flag off.
-	cursorFlag := "1"
+	// The modern single-row editor draws its own caret; its physical
+	// position is still maintained by tmux, with the hardware caret hidden
+	// or (newer releases) shown. Older editors always show it.
+	cursorFlag := "#{==:#{cursor_flag},1}"
 	if strings.HasPrefix(row, "❯\u00a0") {
-		cursorFlag = "0"
+		cursorFlag = "#{||:#{==:#{cursor_flag},0},#{==:#{cursor_flag},1}}"
 	}
 	conditions := []string{
 		keepPredicate(pane),
@@ -150,7 +151,7 @@ func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row, una
 		unattended, "#{==:#{window_linked},0}",
 		"#{==:#{window_active},1}", "#{==:#{pane_active},1}",
 		"#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
-		"#{==:#{cursor_flag}," + cursorFlag + "}",
+		cursorFlag,
 		fmt.Sprintf("#{==:#{cursor_x},%d}", cursor.Col),
 		fmt.Sprintf("#{==:#{cursor_y},%d}", cursor.Row),
 		// C/r searches visible rows and yields the first match as a 1-based
@@ -182,7 +183,7 @@ func (h *Host) ConfirmUsageMonitorIdle(ctx context.Context, pane term.PaneRef, s
 // command queue as the keys, with no intervening Worker write or pane lookup.
 func (h *Host) RestartUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string, offerRow int, offer string) error {
 	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) ||
-		offer == "" || hasControl(offer) || offerRow <= cursor.Row || checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
+		offer == "" || hasControl(offer) || offerRow == cursor.Row || offerRow < 0 || checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
 		return term.ErrPaneChanged
 	}
 	tgt, err := h.paneTarget(pane)

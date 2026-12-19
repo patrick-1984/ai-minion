@@ -28,7 +28,7 @@ const clearUnresolvedNotice = "A context clear was already sent to the Worker an
 
 // ContextClearLine is the one passive line beside the setting.
 func (p usagePage) ContextClearLine() string {
-	return fmt.Sprintf("Minion types /clear about every %d hours, only when the session has been idle for %d minutes with no attached client and an empty editor. Switch it off here.",
+	return fmt.Sprintf("Minion types /clear about every %d hours, only when the session has been idle for %d minutes with an empty editor and nobody has typed in it for 10 minutes. Switch it off here.",
 		int(ops.UsageContextClearInterval.Hours()), int(ops.UsageContextClearIdle.Minutes()))
 }
 

@@ -345,8 +345,10 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 			return monitorComposer{}, false
 		}
 	}
+	// Earlier user messages in the transcript also start with the prompt;
+	// only a row identical to the editor row would be ambiguous.
 	for i, other := range screen.Lines {
-		if i != c.Row && strings.HasPrefix(other, codexComposerPrompt) {
+		if i != c.Row && strings.TrimRight(other, " ") == strings.TrimRight(line, " ") {
 			return monitorComposer{}, false
 		}
 	}

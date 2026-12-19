@@ -469,10 +469,15 @@ func (m *usageMaintenanceRun) claudeComposer(ctx context.Context, current monito
 	return composer, screen, class.Kind == ops.PaneKindAgentPrefix+"claude" && class.State == ops.PaneStateStable && !class.Background
 }
 
-var claudeUpdateOffer = regexp.MustCompile(`(?i)(?:^|[[:space:]·])(?:(?:run[[:space:]]+)?/restart[[:space:]]+to[[:space:]]+(?:update|(?:apply|finish|install|use)[[:space:]]+(?:the[[:space:]]+)?(?:update|upgrade|new[[:space:]]+version))|(?:update ready|update installed|new version installed)[[:space:][:punct:]·–—]+(?:run|use)[[:space:]]+/restart)(?:[.!]|$)`)
+var claudeUpdateOffer = regexp.MustCompile(`(?i)(?:^|[[:space:]·✔✓])(?:(?:run[[:space:]]+)?/restart[[:space:]]+to[[:space:]]+(?:update|apply|(?:apply|finish|install|use)[[:space:]]+(?:the[[:space:]]+)?(?:update|upgrade|new[[:space:]]+version))|(?:update ready|update installed|new version installed)[[:space:][:punct:]·–—]+(?:(?:run|use)[[:space:]]+)?/restart(?:[[:space:]]+to[[:space:]]+(?:apply|update))?)(?:[.!]|$)`)
 
+// claudeRestartOffer finds Claude's own restart offer below the editor or,
+// in newer releases, right above its upper rule.
 func claudeRestartOffer(screen ops.Screen, composerRow int) (int, string) {
-	for i := composerRow + 2; i < len(screen.Lines) && i <= composerRow+4; i++ {
+	for _, i := range []int{composerRow + 2, composerRow + 3, composerRow + 4, composerRow - 2} {
+		if i < 0 || i >= len(screen.Lines) {
+			continue
+		}
 		row := strings.TrimRight(screen.Lines[i], " ")
 		if claudeUpdateOffer.MatchString(row) {
 			return i, row
