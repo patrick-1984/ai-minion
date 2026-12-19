@@ -27,6 +27,12 @@ type UsageMaintenanceReceipt struct {
 	// restart is only observed, never tried a third time. Omitted when
 	// false, so receipts written before this field compare equal.
 	Rearmed bool `json:",omitempty"`
+	// Model and Effort are what a Claude Code restart by its exit command
+	// wrote into the start command, read from the session's status row: the
+	// restarted process must name the same. Empty for every other restart,
+	// and omitted then, so earlier receipts compare equal.
+	Model  string `json:",omitempty"`
+	Effort string `json:",omitempty"`
 }
 
 func (s *Store) UsageMaintenanceReceipt(ctx context.Context, grant, session string) (UsageMaintenanceReceipt, error) {

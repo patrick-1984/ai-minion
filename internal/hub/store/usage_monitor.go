@@ -238,7 +238,7 @@ func resumeUsageMonitor(ctx context.Context, tx *sql.Tx, old MonitorJob, row ops
 	}
 	return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET
 		binding=?,account_id=?,provider=?,auth_mode=?,private_prompt=?,revision=?,status='pending',next_check=?,last_check=0,
-		update_status='off',update_reason='',last_update_check=0,running_version='',available_version='',next_update=0,
+		update_status='off',update_reason='',last_update_check=0,running_version='',available_version='',next_update=0,update_hold_until=0,
 		next_clear=CASE WHEN keep_small=1 AND clear_status<>'uncertain' AND ?>0 THEN ? ELSE 0 END
 		WHERE owner_id=? AND worker_id=? AND session_id=? AND revision=?
 		AND attempt_id='' AND update_attempt='' AND clear_attempt='' AND auto_update=0 AND next_check=0`,
@@ -396,8 +396,21 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time
 	}
 	if row.Name != job.Name || row.Harness != "" && row.Harness != job.Harness ||
 		row.Provider != "" && job.Provider != "" && row.Provider != job.Provider ||
-		row.AccountID != "" && row.AccountID != job.AccountID ||
-		row.MonitorBinding != "" && row.MonitorBinding != job.Binding {
+		row.AccountID != "" && row.AccountID != job.AccountID {
+		return row, "reselect", nil
+	}
+	if row.MonitorBinding != "" && row.MonitorBinding != job.Binding {
+		// Another process. While a restart sent for this selection is not
+		// confirmed, that is most likely its result: keep the selection,
+		// authorize nothing from this snapshot and let the follow-up of
+		// the restart decide (restartHeld). Otherwise it is retired.
+		held, err := restartHeld(ctx, tx, job, row, now)
+		if err != nil {
+			return row, "", err
+		}
+		if held {
+			return row, "unavailable", nil
+		}
 		return row, "reselect", nil
 	}
 	// A foreground process lookup can miss a still-running harness.
@@ -491,8 +504,29 @@ func suspendRestoredUsageMonitors(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_monitors')`).Scan(&exists); err != nil || !exists {
 		return err
 	}
-	_, err := db.ExecContext(ctx, `UPDATE usage_monitors SET
+	if _, err := db.ExecContext(ctx, `UPDATE usage_monitors SET
 		status=CASE WHEN next_check>0 THEN 'paused' ELSE status END,
-		next_check=0,attempt_id='',attempt_until=0`)
-	return err
+		next_check=0,attempt_id='',attempt_until=0`); err != nil {
+		return err
+	}
+	// Nor can it bring a retired selection back by itself: what a
+	// retirement left of a pending update is removed, and the hold of an
+	// unconfirmed restart is used up (recoverRetiredRestarts). An archive
+	// of an earlier release may lack these columns.
+	for _, set := range []struct{ column, statement string }{
+		{"last_update_check", `UPDATE usage_monitors SET last_update_check=0,running_version='',available_version='',next_update=0`},
+		{"update_hold_until", `UPDATE usage_monitors SET update_hold_until=1`},
+	} {
+		var present bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_monitors') WHERE name=?)`, set.column).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, set.statement); err != nil {
+			return err
+		}
+	}
+	return nil
 }

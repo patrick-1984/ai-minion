@@ -69,7 +69,7 @@ func contextClearSelection(ctx context.Context, tx *sql.Tx, job MonitorJob, now 
 	if job.Harness != "claude" || job.Provider != "Anthropic" {
 		return false, nil
 	}
-	return maintenanceSelection(ctx, tx, job, now)
+	return maintenanceSelection(ctx, tx, job, now, false)
 }
 
 // ClaimUsageContextClear reserves at most one clear per Worker. It excludes a

@@ -157,3 +157,28 @@ func (m *usageMaintenanceRun) lateCodexBinding(ctx context.Context) string {
 	}
 	return binding
 }
+
+// storedCodexResume answers a later attempt for a selection whose restart
+// this Worker already confirmed: the receipt says "resumed" with the binding
+// of the new process. Nothing is typed. The process in the pane must be
+// exactly that one (the binding names pid and birth), in the same pane and
+// installation, on the release of the receipt. The receipt is then saved for
+// this attempt. Otherwise ok is false and the caller goes on as without it.
+func (m *usageMaintenanceRun) storedCodexResume(ctx context.Context) (ops.UsageMaintenanceResult, bool) {
+	r := m.receipt
+	current, status := m.locate(ctx, false)
+	if status != "" || m.check(ctx) != "" || maintenancePane(current) != r.Pane || r.Available == "" ||
+		current.process.binding(current.session, current.pane, "codex") != r.NewBinding {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	c, detail := readCodexMaintenance(ctx, current, r)
+	if detail != "" || c.installID() != r.Install || m.codexRunningVersion(ctx, c, current) != r.Available {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	next := r
+	next.Attempt = m.args.AttemptID
+	if m.check(ctx) != "" || !m.save(ctx, next) {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	return ops.UsageMaintenanceResult{Status: "resumed", Binding: r.NewBinding, RunningVersion: r.Available, AvailableVersion: r.Available}, true
+}

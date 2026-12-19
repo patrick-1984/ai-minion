@@ -472,6 +472,9 @@ var claudeLaunchPermissionModes = []string{"default", "manual", "acceptEdits", "
 // once: --model, --effort, --resume, --settings, --permission-mode.
 const claudeLaunchArgsLimit = 11
 
+// claudeLaunchEfforts are the effort levels a maintained launch may name.
+var claudeLaunchEfforts = []string{"auto", "low", "medium", "high", "xhigh", "max", "ultracode"}
+
 var claudeMaintenanceModel = regexp.MustCompile(`^(?:default|opus|sonnet|haiku|fable|opusplan|claude-(?:opus|sonnet|haiku|fable)-[0-9]+(?:[.-][0-9]+){0,3})(?:\[1m\])?$`)
 
 func parseClaudeMaintenanceArgs(args []string) (claudeMaintenanceArgs, bool) {
@@ -501,7 +504,7 @@ func parseClaudeMaintenanceArgs(args []string) (claudeMaintenanceArgs, bool) {
 			}
 			launch.model = value
 		case "--effort":
-			if launch.effort != "" || !slices.Contains([]string{"auto", "low", "medium", "high", "xhigh", "max", "ultracode"}, value) {
+			if launch.effort != "" || !slices.Contains(claudeLaunchEfforts, value) {
 				return launch, false
 			}
 			launch.effort = value

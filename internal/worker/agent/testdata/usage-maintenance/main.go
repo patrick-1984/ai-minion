@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -241,8 +242,13 @@ func claudeConsole(home, version string) {
 			if _, err := os.Stat(filepath.Join(home, "offer.fixture")); err == nil && version == "2.1.321" {
 				offer = "          ✔ Update installed · /restart to apply"
 			}
-			fmt.Printf("\x1b[2J\x1b[HClaude fixture %s\r\n%s\r\n%s fixture ─\r\n❯\u00a0%s\r\n%s\r\n  Opus 5.5 medium · project\r\n  ⏵⏵ auto mode on (shift+tab to cycle)",
-				version, offer, strings.Repeat("─", 55), draft, line)
+			// The status row names the model and effort of the session.
+			status := "  Opus 5.5 medium · project"
+			if row, err := os.ReadFile(filepath.Join(home, "status-row.fixture")); err == nil {
+				status = string(row)
+			}
+			fmt.Printf("\x1b[2J\x1b[HClaude fixture %s\r\n%s\r\n%s fixture ─\r\n❯\u00a0%s\r\n%s\r\n%s\r\n  ⏵⏵ auto mode on (shift+tab to cycle)",
+				version, offer, strings.Repeat("─", 55), draft, line, status)
 			fmt.Printf("\x1b[4;%dH", 3+len(draft))
 			return
 		}
@@ -414,6 +420,11 @@ func fileExists(path string) bool { _, err := os.Stat(path); return err == nil }
 // row with a dimmed placeholder and the cursor right after the prompt. It
 // records its start, keeps the conversation's rollout file open and leaves
 // on /quit.
+//
+// Like Codex 0.178 and 0.179 it reads keys that arrive in one burst as
+// pasted text: an Enter within codexPasteBurst of the key before it is a
+// line break in the editor and submits nothing. Only an Enter that arrives
+// by itself submits.
 func codexConsole(home, profile, version string) {
 	cmd := exec.Command("/usr/bin/stty", "raw", "-echo")
 	cmd.Stdin = os.Stdin
@@ -457,22 +468,50 @@ func codexConsole(home, profile, version string) {
 		os.Exit(6)
 	}
 	defer func() { _ = keep.Close() }()
+	const codexPasteBurst = 100 * time.Millisecond
+	var screen sync.Mutex
 	var draft []byte
+	var unsettled time.Time
 	paint := func() {
+		screen.Lock()
+		defer screen.Unlock()
 		text := "\x1b[2mAsk Codex to do anything\x1b[0m"
+		lines := strings.Split(string(draft), "\n")
 		if len(draft) > 0 {
-			text = string(draft)
+			text = strings.Join(lines, "\r\n  ")
+		}
+		if time.Now().Before(unsettled) {
+			// The row is still being redrawn: not the typed text yet.
+			text += "▌"
 		}
 		fmt.Printf("\x1b[2J\x1b[HCodex fixture %s\r\n\r\n› %s\r\n%s\r\n  ⏎ send   ⌃J newline   ⌃C quit", version, text, strings.Repeat("─", 65))
-		fmt.Printf("\x1b[3;%dH", 3+len(draft))
+		fmt.Printf("\x1b[%d;%dH", 2+len(lines), 3+len(lines[len(lines)-1]))
 	}
 	paint()
 	reader := bufio.NewReader(os.Stdin)
+	var last time.Time
 	for {
 		b, err := reader.ReadByte()
 		if err != nil {
 			restore()
 			return
+		}
+		burst := time.Since(last) < codexPasteBurst
+		last = time.Now()
+		if b == '\r' && burst {
+			// Part of a paste: a line break, nothing is submitted.
+			screen.Lock()
+			draft = append(draft, '\n')
+			screen.Unlock()
+			paint()
+			continue
+		}
+		if b != '\r' && b != 0x7f && string(draft)+string(b) == "/quit" && fileExists(filepath.Join(home, "codex-quit-unsettled.fixture")) {
+			// The editor row takes a moment to show exactly the command.
+			screen.Lock()
+			unsettled = time.Now().Add(900 * time.Millisecond)
+			screen.Unlock()
+			time.AfterFunc(950*time.Millisecond, paint)
 		}
 		if b == 0x7f {
 			if len(draft) > 0 {

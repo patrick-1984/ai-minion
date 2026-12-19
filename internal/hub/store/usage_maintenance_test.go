@@ -538,3 +538,421 @@ func TestUsageMaintenanceKeepsTheManualRestartReason(t *testing.T) {
 		t.Fatalf("switching updates off kept the reason %q", stored())
 	}
 }
+
+// A restart was sent and not confirmed in time. Before the follow-up the
+// ordinary inventory reports the new process: the selection is not retired
+// and updates stay on. The follow-up goes out for the old process binding
+// (only so can the Worker find its receipt), and its verified "resumed"
+// moves the selection to the new process. Nothing else is authorized from
+// the snapshot meanwhile, and after the hold the earlier rule applies.
+func TestUsageMaintenanceUnconfirmedRestartKeepsSelectionOverReplacedProcess(t *testing.T) {
+	replaced := ops.UsageID("replacement-process")
+	setup := func(t *testing.T) (*Store, monitorFixture, MonitorJob, time.Time) {
+		t.Helper()
+		s := openTest(t)
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		f := enableMaintenance(t, s, now)
+		j := claimMaintenance(t, s, now)
+		if ok, err := s.DispatchMaintenance(t.Context(), j, now); err != nil || !ok {
+			t.Fatalf("dispatch: %t %v", ok, err)
+		}
+		uncertain := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: "2.1.333", AvailableVersion: "2.1.353"}
+		if err := s.FinishUsageMaintenance(t.Context(), j, uncertain, now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		// The inventory reports the process tmux started after the exit.
+		saveMonitorIdentityObservation(t, s, f, now.Add(2*time.Minute), func(row *ops.UsageSession) { row.MonitorBinding = replaced })
+		return s, f, j, now
+	}
+
+	t.Run("held and handed over", func(t *testing.T) {
+		s, f, j, now := setup(t)
+		ctx := t.Context()
+		// The ordinary check authorizes nothing and retires nothing.
+		if got, err := s.ClaimUsageMonitor(ctx, now.Add(10*time.Minute)); err != nil || got.AttemptID != "" {
+			t.Fatalf("a quota check was authorized for a replaced process: %+v, %v", got, err)
+		}
+		m := getMonitor(t, s, f)
+		if m.NextCheck == 0 || !m.AutoUpdate || m.UpdateStatus != "uncertain" || m.Binding != j.Binding || m.Revision != j.Revision || m.Status != "unavailable" {
+			t.Fatalf("an unconfirmed restart did not keep its selection: %+v", m)
+		}
+		// The follow-up is claimed and dispatched for the old binding.
+		again, err := s.ClaimUsageMaintenance(ctx, now.Add(17*time.Minute))
+		if err != nil || again.SessionID != j.SessionID || again.Binding != j.Binding || again.Revision != j.Revision || again.AttemptID == "" {
+			t.Fatalf("no follow-up for the old selection: %+v, %v", again, err)
+		}
+		if ok, err := s.DispatchMaintenance(ctx, again, now.Add(17*time.Minute)); err != nil || !ok {
+			t.Fatalf("the follow-up was not dispatched: %t %v", ok, err)
+		}
+		// The Worker verified the restarted process from its receipt.
+		resumed := ops.UsageMaintenanceResult{Status: "resumed", Binding: replaced, RunningVersion: "2.1.353", AvailableVersion: "2.1.353"}
+		if err := s.FinishUsageMaintenance(ctx, again, resumed, now.Add(18*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		m = getMonitor(t, s, f)
+		if m.Binding != replaced || m.Revision == j.Revision || !m.AutoUpdate || m.UpdateStatus != "resumed" || m.NextCheck == 0 {
+			t.Fatalf("the verified restart did not move the selection: %+v", m)
+		}
+		if got := claimMonitor(t, s, now.Add(40*time.Minute)); got.Binding != replaced {
+			t.Fatalf("the ordinary check does not use the new process: %+v", got)
+		}
+	})
+
+	t.Run("another account is retired at once", func(t *testing.T) {
+		s, f, _, now := setup(t)
+		saveMonitorIdentityObservation(t, s, f, now.Add(3*time.Minute), func(row *ops.UsageSession) {
+			row.MonitorBinding, row.AccountID = replaced, ops.UsageID("subscription", "Anthropic", "another-account")
+		})
+		if got, err := s.ClaimUsageMonitor(t.Context(), now.Add(10*time.Minute)); err != nil || got.AttemptID != "" {
+			t.Fatalf("claimed: %+v, %v", got, err)
+		}
+		if m := getMonitor(t, s, f); m.NextCheck != 0 || m.AutoUpdate || m.Status != "reselect" {
+			t.Fatalf("another account kept the selection: %+v", m)
+		}
+	})
+
+	t.Run("the hold runs out", func(t *testing.T) {
+		s, f, _, now := setup(t)
+		late := now.Add(usageRestartHold + 2*time.Minute)
+		saveMonitorIdentityObservation(t, s, f, late, func(row *ops.UsageSession) { row.MonitorBinding = replaced })
+		if got, err := s.ClaimUsageMaintenance(t.Context(), late); err != nil || got.AttemptID != "" {
+			t.Fatalf("a follow-up after the hold: %+v, %v", got, err)
+		}
+		if got, err := s.ClaimUsageMonitor(t.Context(), late); err != nil || got.AttemptID != "" {
+			t.Fatalf("claimed: %+v, %v", got, err)
+		}
+		if m := getMonitor(t, s, f); m.NextCheck != 0 || m.AutoUpdate || m.Status != "reselect" {
+			t.Fatalf("an unconfirmed restart kept its selection for ever: %+v", m)
+		}
+		// Used up: it is not taken up again by itself.
+		if got, err := s.ClaimUsageMaintenance(t.Context(), late.Add(time.Minute)); err != nil || got.SessionID != "" {
+			t.Fatalf("a used-up hold was granted again: %+v, %v", got, err)
+		}
+		if m := getMonitor(t, s, f); m.NextCheck != 0 || m.AutoUpdate {
+			t.Fatalf("retired selection came back: %+v", m)
+		}
+	})
+
+	t.Run("another answer ends the hold", func(t *testing.T) {
+		s, f, j, now := setup(t)
+		ctx := t.Context()
+		again, err := s.ClaimUsageMaintenance(ctx, now.Add(17*time.Minute))
+		if err != nil || again.AttemptID == "" {
+			t.Fatalf("no follow-up: %+v, %v", again, err)
+		}
+		if ok, err := s.DispatchMaintenance(ctx, again, now.Add(17*time.Minute)); err != nil || !ok {
+			t.Fatalf("dispatch: %t %v", ok, err)
+		}
+		// A Worker without the receipt does not know the old process.
+		if err := s.FinishUsageMaintenance(ctx, again, ops.UsageMaintenanceResult{Status: "changed"}, now.Add(18*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ClaimUsageMonitor(ctx, now.Add(40*time.Minute)); err != nil || got.AttemptID != "" {
+			t.Fatalf("claimed: %+v, %v", got, err)
+		}
+		if m := getMonitor(t, s, f); m.NextCheck != 0 || m.AutoUpdate || m.Binding != j.Binding || m.Status != "reselect" {
+			t.Fatalf("a replaced process without a verified restart kept the selection: %+v", m)
+		}
+	})
+}
+
+// A selection that an earlier Hub retired over the replaced process of an
+// unconfirmed restart (updates switched off by the retirement, the last
+// check and both versions still recorded) is taken up once: the follow-up
+// goes out for the old binding and the Worker's verified "resumed" brings
+// monitoring and updates back for the new process. The owner's own choices
+// and a selection without a pending update are left alone.
+func TestUsageMaintenanceRecoversSelectionRetiredOverUnconfirmedRestart(t *testing.T) {
+	replaced := ops.UsageID("replacement-process")
+	retired := func(t *testing.T) (*Store, monitorFixture, MonitorJob, time.Time) {
+		t.Helper()
+		s := openTest(t)
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		f := enableMaintenance(t, s, now)
+		j := claimMaintenance(t, s, now)
+		if ok, err := s.DispatchMaintenance(t.Context(), j, now); err != nil || !ok {
+			t.Fatalf("dispatch: %t %v", ok, err)
+		}
+		uncertain := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: "2.1.333", AvailableVersion: "2.1.353"}
+		if err := s.FinishUsageMaintenance(t.Context(), j, uncertain, now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		// What the earlier Hub did: no hold, the selection retired, and
+		// with it the permission for updates.
+		if _, err := s.db.ExecContext(t.Context(), `UPDATE usage_monitors SET update_hold_until=0 WHERE session_id=?`, j.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		saveMonitorIdentityObservation(t, s, f, now.Add(2*time.Minute), func(row *ops.UsageSession) { row.MonitorBinding = replaced })
+		if got, err := s.ClaimUsageMonitor(t.Context(), now.Add(10*time.Minute)); err != nil || got.AttemptID != "" {
+			t.Fatalf("claimed: %+v, %v", got, err)
+		}
+		if m := getMonitor(t, s, f); m.NextCheck != 0 || m.AutoUpdate || m.UpdateStatus != "off" || m.Status != "reselect" {
+			t.Fatalf("fixture: the selection is not retired: %+v", m)
+		}
+		return s, f, j, now
+	}
+
+	t.Run("recovered", func(t *testing.T) {
+		s, f, j, now := retired(t)
+		ctx := t.Context()
+		at := now.Add(30 * time.Minute)
+		again, err := s.ClaimUsageMaintenance(ctx, at)
+		if err != nil || again.SessionID != j.SessionID || again.Binding != j.Binding || again.Revision != j.Revision || again.AttemptID == "" {
+			t.Fatalf("the retired selection got no follow-up: %+v, %v", again, err)
+		}
+		if ok, err := s.DispatchMaintenance(ctx, again, at); err != nil || !ok {
+			t.Fatalf("dispatch: %t %v", ok, err)
+		}
+		resumed := ops.UsageMaintenanceResult{Status: "resumed", Binding: replaced, RunningVersion: "2.1.353", AvailableVersion: "2.1.353"}
+		if err := s.FinishUsageMaintenance(ctx, again, resumed, at.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		m := getMonitor(t, s, f)
+		if m.Binding != replaced || !m.AutoUpdate || m.UpdateStatus != "resumed" || m.NextCheck == 0 {
+			t.Fatalf("the verified restart did not bring the selection back: %+v", m)
+		}
+		if got := claimMonitor(t, s, at.Add(30*time.Minute)); got.Binding != replaced {
+			t.Fatalf("the ordinary check does not use the new process: %+v", got)
+		}
+	})
+
+	t.Run("not confirmed, retired again and only once", func(t *testing.T) {
+		s, f, j, now := retired(t)
+		ctx := t.Context()
+		at := now.Add(30 * time.Minute)
+		again, err := s.ClaimUsageMaintenance(ctx, at)
+		if err != nil || again.AttemptID == "" {
+			t.Fatalf("no follow-up: %+v, %v", again, err)
+		}
+		if ok, err := s.DispatchMaintenance(ctx, again, at); err != nil || !ok {
+			t.Fatalf("dispatch: %t %v", ok, err)
+		}
+		if err := s.FinishUsageMaintenance(ctx, again, ops.UsageMaintenanceResult{Status: "changed"}, at.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ClaimUsageMonitor(ctx, at.Add(30*time.Minute)); err != nil || got.AttemptID != "" {
+			t.Fatalf("claimed: %+v, %v", got, err)
+		}
+		if got, err := s.ClaimUsageMaintenance(ctx, at.Add(31*time.Minute)); err != nil || got.SessionID != "" {
+			t.Fatalf("taken up a second time: %+v, %v", got, err)
+		}
+		if m := getMonitor(t, s, f); m.NextCheck != 0 || m.AutoUpdate || m.Binding != j.Binding {
+			t.Fatalf("an unverified process kept the selection: %+v", m)
+		}
+	})
+
+	for name, change := range map[string]string{
+		"the owner switched updates off": `UPDATE usage_monitors SET last_update_check=0,running_version='',available_version='' WHERE session_id=?`,
+		"no update was pending":          `UPDATE usage_monitors SET running_version=available_version WHERE session_id=?`,
+		"long ago":                       `UPDATE usage_monitors SET last_update_check=1 WHERE session_id=?`,
+		"sign-in required":               `UPDATE usage_monitors SET login_required=1 WHERE session_id=?`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, f, j, now := retired(t)
+			if _, err := s.db.ExecContext(t.Context(), change, j.SessionID); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.ClaimUsageMaintenance(t.Context(), now.Add(30*time.Minute)); err != nil || got.SessionID != "" {
+				t.Fatalf("taken up: %+v, %v", got, err)
+			}
+			if m := getMonitor(t, s, f); m.NextCheck != 0 || m.AutoUpdate {
+				t.Fatalf("selection came back: %+v", m)
+			}
+		})
+	}
+}
+
+// The hold of an unconfirmed restart serves the follow-up of that restart
+// and nothing else, it is not spent by an attempt that never reached the
+// Worker, and an owner's "updates off" or a restore ends every way back.
+func TestUsageMaintenanceRestartHoldIsNarrowAndYieldsToTheOwner(t *testing.T) {
+	replaced := ops.UsageID("replacement-process")
+	uncertain := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: "2.1.333", AvailableVersion: "2.1.353"}
+	held := func(t *testing.T) (*Store, monitorFixture, MonitorJob, time.Time) {
+		t.Helper()
+		s := openTest(t)
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		f := enableMaintenance(t, s, now)
+		j := claimMaintenance(t, s, now)
+		if ok, err := s.DispatchMaintenance(t.Context(), j, now); err != nil || !ok {
+			t.Fatalf("dispatch: %t %v", ok, err)
+		}
+		if err := s.FinishUsageMaintenance(t.Context(), j, uncertain, now.Add(time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		saveMonitorIdentityObservation(t, s, f, now.Add(2*time.Minute), func(row *ops.UsageSession) { row.MonitorBinding = replaced })
+		return s, f, j, now
+	}
+	hold := func(t *testing.T, s *Store, j MonitorJob) int64 {
+		t.Helper()
+		var until int64
+		if err := s.db.QueryRowContext(t.Context(), `SELECT update_hold_until FROM usage_monitors WHERE session_id=?`, j.SessionID).Scan(&until); err != nil {
+			t.Fatal(err)
+		}
+		return until
+	}
+
+	t.Run("no context clear for the held selection", func(t *testing.T) {
+		s, f, j, now := held(t)
+		ctx := t.Context()
+		at := now.Add(5 * time.Minute)
+		if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET next_clear=? WHERE session_id=?`, at.UnixMilli(), j.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ClaimUsageContextClear(ctx, at); err != nil || got.AttemptID != "" {
+			t.Fatalf("a context clear was claimed for another process than the selected one: %+v, %v", got, err)
+		}
+		// Even an attempt that existed could not be dispatched.
+		forged := j
+		forged.AttemptID = NewID()
+		if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET clear_attempt=?,clear_until=?,clear_sent=0 WHERE session_id=?`,
+			forged.AttemptID, at.Add(time.Minute).UnixMilli(), j.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		if ok, err := s.DispatchContextClear(ctx, forged, at); err != nil || ok {
+			t.Fatalf("a context clear was dispatched for a held selection: %t, %v", ok, err)
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET clear_attempt='',clear_until=0 WHERE session_id=?`, j.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		// The owner cannot switch updates on again for a process the
+		// selection does not name; the follow-up itself still goes out.
+		on := true
+		a := f.args()
+		a.AutoUpdate, a.Revision = &on, j.Revision
+		if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET auto_update=0 WHERE session_id=?`, j.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetUsageMonitor(ctx, f.owner, a, at); !errors.Is(err, ErrMonitorConflict) {
+			t.Fatalf("updates were switched on for an unverified process: %v", err)
+		}
+		if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET auto_update=1 WHERE session_id=?`, j.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		if again, err := s.ClaimUsageMaintenance(ctx, now.Add(17*time.Minute)); err != nil || again.AttemptID == "" || again.Binding != j.Binding {
+			t.Fatalf("the restart follow-up was not claimed: %+v, %v", again, err)
+		}
+	})
+
+	t.Run("an attempt that did not reach the Worker keeps the hold", func(t *testing.T) {
+		s, f, j, now := held(t)
+		ctx := t.Context()
+		granted := hold(t, s, j)
+		if granted != now.Add(time.Minute).Add(usageRestartHold).UnixMilli() {
+			t.Fatalf("hold = %d", granted)
+		}
+		for i, status := range []string{"offline", "unavailable", "worker_update", "failed"} {
+			at := now.Add(time.Duration(17+16*i) * time.Minute)
+			again, err := s.ClaimUsageMaintenance(ctx, at)
+			if err != nil || again.AttemptID == "" || again.Binding != j.Binding {
+				t.Fatalf("%s: no follow-up: %+v, %v", status, again, err)
+			}
+			// Not dispatched: the Worker never saw it.
+			if err := s.FinishUsageMaintenance(ctx, again, ops.UsageMaintenanceResult{Status: status}, at.Add(time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if got := hold(t, s, j); got != granted {
+				t.Fatalf("%s spent or moved the hold: %d, want %d", status, got, granted)
+			}
+			if got, err := s.ClaimUsageMonitor(ctx, at.Add(2*time.Second)); err != nil || got.AttemptID != "" {
+				t.Fatalf("%s: claimed: %+v, %v", status, got, err)
+			}
+			if m := getMonitor(t, s, f); m.NextCheck == 0 || !m.AutoUpdate || m.Binding != j.Binding {
+				t.Fatalf("%s retired the held selection: %+v", status, m)
+			}
+			// Bring the next follow-up forward for the loop.
+			if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET next_update=? WHERE session_id=?`, at.Add(15*time.Minute).UnixMilli(), j.SessionID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		// A definitive answer of the Worker ends it.
+		at := now.Add(100 * time.Minute)
+		again, err := s.ClaimUsageMaintenance(ctx, at)
+		if err != nil || again.AttemptID == "" {
+			t.Fatalf("no follow-up: %+v, %v", again, err)
+		}
+		if ok, err := s.DispatchMaintenance(ctx, again, at); err != nil || !ok {
+			t.Fatalf("dispatch: %t %v", ok, err)
+		}
+		if err := s.FinishUsageMaintenance(ctx, again, ops.UsageMaintenanceResult{Status: "changed"}, at.Add(time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if got := hold(t, s, j); got != 1 {
+			t.Fatalf("a definitive answer left the hold at %d", got)
+		}
+	})
+
+	t.Run("updates off after the retirement stays off", func(t *testing.T) {
+		s, f, j, now := held(t)
+		ctx := t.Context()
+		// What an earlier Hub did, a moment before the owner's request
+		// arrives: the selection retired, updates off, the rest kept.
+		if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET update_hold_until=0 WHERE session_id=?`, j.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ClaimUsageMonitor(ctx, now.Add(10*time.Minute)); err != nil || got.AttemptID != "" {
+			t.Fatalf("claimed: %+v, %v", got, err)
+		}
+		if m := getMonitor(t, s, f); m.AutoUpdate || m.NextCheck != 0 || m.LastUpdateCheck == 0 {
+			t.Fatalf("fixture: not retired with its evidence: %+v", m)
+		}
+		// The owner's "updates off", for the revision the page still shows.
+		off := false
+		a := f.args()
+		a.AutoUpdate, a.Revision = &off, j.Revision
+		if err := s.SetUsageMonitor(ctx, f.owner, a, now.Add(11*time.Minute)); err != nil {
+			t.Fatalf("updates off on a row that is off already: %v", err)
+		}
+		if got, err := s.ClaimUsageMaintenance(ctx, now.Add(30*time.Minute)); err != nil || got.SessionID != "" {
+			t.Fatalf("updates came back against the owner's choice: %+v, %v", got, err)
+		}
+		if m := getMonitor(t, s, f); m.AutoUpdate || m.NextCheck != 0 || m.LastUpdateCheck != 0 || hold(t, s, j) != 1 {
+			t.Fatalf("the owner's choice left a way back: %+v, hold %d", m, hold(t, s, j))
+		}
+	})
+
+	t.Run("updates off before the retirement stays off", func(t *testing.T) {
+		s, f, j, now := held(t)
+		ctx := t.Context()
+		off := false
+		a := f.args()
+		a.AutoUpdate, a.Revision = &off, j.Revision
+		if err := s.SetUsageMonitor(ctx, f.owner, a, now.Add(3*time.Minute)); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := s.ClaimUsageMonitor(ctx, now.Add(10*time.Minute)); err != nil || got.AttemptID != "" {
+			t.Fatalf("claimed: %+v, %v", got, err)
+		}
+		if got, err := s.ClaimUsageMaintenance(ctx, now.Add(30*time.Minute)); err != nil || got.SessionID != "" {
+			t.Fatalf("updates came back against the owner's choice: %+v, %v", got, err)
+		}
+		if m := getMonitor(t, s, f); m.AutoUpdate || m.NextCheck != 0 {
+			t.Fatalf("selection came back: %+v", m)
+		}
+	})
+
+	t.Run("a restored selection is not taken up", func(t *testing.T) {
+		for _, retiredBefore := range []bool{true, false} {
+			s, f, j, now := held(t)
+			ctx := t.Context()
+			if retiredBefore {
+				// Retired by an earlier Hub before the backup was taken.
+				if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET update_hold_until=0 WHERE session_id=?`, j.SessionID); err != nil {
+					t.Fatal(err)
+				}
+				if got, err := s.ClaimUsageMonitor(ctx, now.Add(10*time.Minute)); err != nil || got.AttemptID != "" {
+					t.Fatalf("claimed: %+v, %v", got, err)
+				}
+			}
+			if err := suspendRestoredUsageMonitors(ctx, s.db); err != nil {
+				t.Fatal(err)
+			}
+			if got, err := s.ClaimUsageMaintenance(ctx, now.Add(30*time.Minute)); err != nil || got.SessionID != "" {
+				t.Fatalf("retired before the backup %t: a restored selection was taken up: %+v, %v", retiredBefore, got, err)
+			}
+			if m := getMonitor(t, s, f); m.AutoUpdate || m.NextCheck != 0 || m.LastUpdateCheck != 0 || hold(t, s, j) != 1 {
+				t.Fatalf("retired before the backup %t: a restore left a way back: %+v, hold %d", retiredBefore, m, hold(t, s, j))
+			}
+		}
+	})
+}

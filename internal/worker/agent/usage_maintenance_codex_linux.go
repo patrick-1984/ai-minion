@@ -510,6 +510,13 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 	if m.sameSelection() && m.receipt.Phase == "resumed" && m.receipt.Attempt == m.args.AttemptID && m.receipt.NewBinding != "" {
 		return ops.UsageMaintenanceResult{Status: "resumed", Binding: m.receipt.NewBinding, RunningVersion: m.receipt.Available, AvailableVersion: m.receipt.Available}
 	}
+	if m.sameSelection() && m.receipt.Phase == "resumed" && m.receipt.NewBinding != "" {
+		// Confirmed earlier, the answer did not arrive, and the Hub asks
+		// again for the old process: see storedCodexResume.
+		if result, ok := m.storedCodexResume(ctx); ok {
+			return result
+		}
+	}
 	current, status := m.locate(ctx, true)
 	if status != "" {
 		return maintenanceResult(status, maintenanceLaunchConfig)

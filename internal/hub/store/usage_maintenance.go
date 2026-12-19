@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -21,7 +22,7 @@ func setMonitorMaintenance(ctx context.Context, tx *sql.Tx, job MonitorJob, a op
 		if job.NextCheck == 0 || job.Binding != a.Binding || job.AccountID != a.AccountID {
 			return ErrMonitorConflict
 		}
-		ok, err := maintenanceSelection(ctx, tx, job, now)
+		ok, err := maintenanceSelection(ctx, tx, job, now, false)
 		if err != nil {
 			return err
 		}
@@ -31,24 +32,143 @@ func setMonitorMaintenance(ctx context.Context, tx *sql.Tx, job MonitorJob, a op
 		status, next = "pending", now.UnixMilli()
 	}
 	if job.AutoUpdate == enabled {
+		if !enabled {
+			// Updates are off already, perhaps since a moment ago: the
+			// selection was retired while this request was on its way. The
+			// owner's "off" still stands against everything that could
+			// switch them on again by itself (recoverRetiredRestarts): the
+			// hold is used up and what the retirement left is removed.
+			_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET update_hold_until=1,update_reason='',
+				running_version='',available_version='',last_update_check=0,next_update=0
+				WHERE session_id=? AND revision=? AND auto_update=0`, job.SessionID, job.Revision)
+			return err
+		}
 		return nil
+	}
+	// The hold column is the one record of whether an unconfirmed restart
+	// may still keep or bring back this selection: zero when the owner
+	// switches updates on, used up (one) when the owner switches them off.
+	hold := 1
+	if enabled {
+		hold = 0
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET revision=?,auto_update=?,update_status=?,update_reason='',
 		running_version='',available_version='',last_update_check=0,next_update=?,
-		update_attempt='',update_until=0,update_sent=0,
+		update_attempt='',update_until=0,update_sent=0,update_hold_until=`+strconv.Itoa(hold)+`,
 		status=CASE WHEN status='checking' THEN 'pending' ELSE status END,
 		attempt_id='',attempt_until=0
 		WHERE session_id=? AND revision=?`, NewID(), enabled, status, next, job.SessionID, job.Revision)
 	return err
 }
 
-func maintenanceSelection(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Time) (bool, error) {
+// followUp is true only for the claim and the dispatch of harness
+// maintenance: there the follow-up of an unconfirmed restart may go out for
+// a held selection whose session reports another process. Every other user
+// (a context clear, the owner switching updates on) needs the exact live
+// process binding.
+func maintenanceSelection(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Time, followUp bool) (bool, error) {
 	row, status, err := usageMonitorState(ctx, tx, job, now)
-	if err != nil || status != "" {
+	if err != nil {
 		return false, err
 	}
 	provider := job.Harness == "claude" && job.Provider == "Anthropic" || job.Harness == "codex" && job.Provider == "OpenAI"
+	if status == "unavailable" && followUp {
+		// The follow-up of an unconfirmed restart goes out for the old
+		// selection although another process is reported by now: only so
+		// can the Worker find its receipt of that restart. It types
+		// nothing for it (see maintenanceRetry).
+		held, err := restartHeld(ctx, tx, job, row, now)
+		return held && provider, err
+	}
+	if status != "" {
+		return false, nil
+	}
 	return provider && sameMaintenanceSession(job, row) && row.MonitorBinding != "" && row.MonitorBinding == job.Binding, nil
+}
+
+const (
+	// usageRestartHold is how long an unconfirmed restart keeps its
+	// selection although the session reports another process.
+	usageRestartHold = 2 * time.Hour
+	// usageRestartRecover is how long after its last maintenance check a
+	// selection that was retired over a replaced process is taken up again
+	// once for that follow-up.
+	usageRestartRecover = 24 * time.Hour
+)
+
+// restartHeld reports that the session shows another process than the
+// selected one, and nothing else differs, while a restart sent for the
+// selection is not confirmed yet and its hold has not run out. The process
+// is then most likely the restarted one. The selection stays and authorizes
+// nothing but the follow-up of that restart; the Worker's verified
+// "resumed" moves it to the new process.
+func restartHeld(ctx context.Context, tx *sql.Tx, job MonitorJob, row ops.UsageSession, now time.Time) (bool, error) {
+	if row.MonitorBinding == "" || job.Binding == "" || row.MonitorBinding == job.Binding || !sameMaintenanceSession(job, row) {
+		return false, nil
+	}
+	var held bool
+	// The hold alone decides: it is set by an unconfirmed restart and ends
+	// on a definitive answer of the Worker, an owner change or its expiry.
+	// An attempt that never reached the Worker (offline) leaves it.
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_monitors WHERE session_id=? AND revision=? AND auto_update=1
+		AND update_hold_until>?)`, job.SessionID, job.Revision, now.UnixMilli()).Scan(&held)
+	return held, err
+}
+
+// recoverRetiredRestarts takes up, once, selections that were retired over a
+// replaced process while harness updates were on and an update was pending:
+// what a Hub without the hold did to an unconfirmed restart. Only the
+// trigger that retires a selection leaves this state (updates off with the
+// last check and both versions still recorded; the owner's own switch
+// clears them). The session, harness and verified account must still be the
+// selected ones. The selection gets the hold and one follow-up for its old
+// process binding: a Worker that holds the receipt of that restart answers
+// "resumed" with the new process, any other answer retires it again as
+// before, and the used-up hold keeps it from being taken up a second time.
+func recoverRetiredRestarts(ctx context.Context, tx *sql.Tx, now time.Time) error {
+	rows, err := tx.QueryContext(ctx, `SELECT `+monitorColumns+` FROM usage_monitors m
+		JOIN workers w ON w.id=m.worker_id AND w.owner_id=m.owner_id AND w.approval='approved'
+		WHERE m.status='reselect' AND m.next_check=0 AND m.auto_update=0 AND m.update_status='off' AND m.update_hold_until=0
+		AND m.last_update_check>? AND m.running_version<>'' AND m.available_version<>'' AND m.running_version<>m.available_version
+		AND m.binding<>'' AND m.account_id<>'' AND m.login_required=0
+		AND m.attempt_id='' AND m.update_attempt='' AND m.clear_attempt='' AND m.handoff_previous_binding=''
+		AND `+monitorOwnerEligible, now.Add(-usageRestartRecover).UnixMilli())
+	if err != nil {
+		return err
+	}
+	var jobs []MonitorJob
+	for rows.Next() {
+		job, err := scanMonitor(rows)
+		if err != nil {
+			_ = rows.Close()
+			return err
+		}
+		jobs = append(jobs, job)
+	}
+	if err := rows.Close(); err != nil {
+		return err
+	}
+	at := now.UnixMilli()
+	for _, job := range jobs {
+		row, ended, err := usageMonitorSession(ctx, tx, job.WorkerID, job.SessionID)
+		if errors.Is(err, ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		provider := job.Harness == "claude" && job.Provider == "Anthropic" || job.Harness == "codex" && job.Provider == "OpenAI"
+		if ended.Valid || !provider || !sameMaintenanceSession(job, row) || row.MonitorBinding == "" || row.MonitorBinding == job.Binding {
+			continue
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET status='unavailable',next_check=?,auto_update=1,
+			update_status='uncertain',update_reason='',next_update=?,update_hold_until=?
+			WHERE session_id=? AND revision=? AND next_check=0 AND auto_update=0 AND update_hold_until=0`,
+			at, at, now.Add(usageRestartHold).UnixMilli(), job.SessionID, job.Revision); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func sameMaintenanceSession(job MonitorJob, row ops.UsageSession) bool {
@@ -69,9 +189,14 @@ func (s *Store) ClaimUsageMaintenance(ctx context.Context, now time.Time) (job M
 		_, e := tx.ExecContext(ctx, `UPDATE usage_monitors
 			SET update_status=CASE update_sent WHEN 1 THEN 'uncertain' ELSE 'pending' END,update_reason='',
 			next_update=CASE update_sent WHEN 1 THEN ? ELSE ? END,
+			update_hold_until=CASE WHEN update_sent=1 AND update_hold_until<=1 THEN ? ELSE update_hold_until END,
 			update_attempt='',update_until=0,update_sent=0
-			WHERE auto_update=1 AND update_attempt<>'' AND update_until<=?`, now.Add(maintenanceRetry("uncertain")).UnixMilli(), at, at)
+			WHERE auto_update=1 AND update_attempt<>'' AND update_until<=?`,
+			now.Add(maintenanceRetry("uncertain")).UnixMilli(), at, now.Add(usageRestartHold).UnixMilli(), at)
 		if e != nil {
+			return e
+		}
+		if e = recoverRetiredRestarts(ctx, tx, now); e != nil {
 			return e
 		}
 		// An unconfirmed restart recorded by an earlier release has no next
@@ -92,7 +217,7 @@ func (s *Store) ClaimUsageMaintenance(ctx context.Context, now time.Time) (job M
 			return e
 		}
 		job.AttemptID = ""
-		ok, e := maintenanceSelection(ctx, tx, job, now)
+		ok, e := maintenanceSelection(ctx, tx, job, now, true)
 		if e != nil {
 			return e
 		}
@@ -137,7 +262,7 @@ func (s *Store) MaintenanceCurrent(ctx context.Context, j MonitorJob, now time.T
 func (s *Store) DispatchMaintenance(ctx context.Context, j MonitorJob, now time.Time) (bool, error) {
 	var ok bool
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
-		active, err := maintenanceSelection(ctx, tx, j, now)
+		active, err := maintenanceSelection(ctx, tx, j, now, true)
 		if err != nil || !active {
 			return err
 		}
@@ -236,12 +361,15 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_status=?,update_reason=?,last_update_check=?,next_update=?,
 			running_version=?,available_version=?,update_attempt='',update_until=0,update_sent=0,
+			update_hold_until=CASE WHEN ?='uncertain' THEN CASE WHEN update_hold_until>1 THEN update_hold_until ELSE ? END
+				WHEN ?=0 THEN update_hold_until WHEN ?='resumed' THEN 0 ELSE min(update_hold_until,1) END,
 			handoff_previous_binding=?,handoff_until=?,
 			status=CASE WHEN ?<>'' THEN 'handoff_pending' ELSE status END,
 			binding=?,revision=?,next_check=CASE WHEN ?='resumed' THEN ? ELSE next_check END,
 			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END
 			WHERE session_id=? AND revision=? AND update_attempt=?`,
 			status, r.Reason, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion,
+			r.Status, now.Add(usageRestartHold).UnixMilli(), sent, r.Status,
 			previousBinding, handoffUntil, previousBinding, binding, revision,
 			r.Status, now.Add(usageHandoffRetry).UnixMilli(), r.Status, j.SessionID, j.Revision, j.AttemptID)
 		return err

@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -170,6 +171,14 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 	}
 	if m.sameSelection() && m.receipt.Phase == "resumed" && m.receipt.Attempt == m.args.AttemptID {
 		return m.confirmClaudeResume(ctx)
+	}
+	if m.sameSelection() && m.receipt.Phase == "resumed" && m.receipt.NewBinding != "" {
+		// The restart of this selection was confirmed and the answer did
+		// not arrive: the Hub asks again for the old process. While the
+		// confirmed successor still runs, the stored receipt answers.
+		if result, ok := m.storedClaudeResume(ctx); ok {
+			return result
+		}
 	}
 	current, status := m.locate(ctx, true)
 	if status != "" {
@@ -363,13 +372,15 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	// A pane whose own start command resumes this conversation can be
 	// started again by tmux if Claude leaves instead of restarting in place.
 	wrapped, isWrapped := claudeWrappedPane(ctx, original)
-	if deadline, _ := ctx.Deadline(); isWrapped && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirm+5*time.Second {
+	if deadline, _ := ctx.Deadline(); isWrapped && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirmMin+5*time.Second {
 		return result
 	}
 	unlock, err := m.executor.locks.Lock(ctx, PaneKey(original.pane.ID), 0)
 	if err != nil {
 		return result
 	}
+	// The pane lock is given up before the long wait after a respawn.
+	unlock = sync.OnceFunc(unlock)
 	defer unlock()
 	current, reason := m.locate(ctx, true)
 	if reason != "" || current.process != original.process || !current.pane.Same(original.pane) ||
@@ -460,6 +471,26 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if offer == "" && !startsInMode(fresh) {
 		return m.waiting(result, "wait_offer")
 	}
+	// Claude Code's own /restart keeps the model and the effort of the
+	// session by naming them on its new command line. A start by tmux has
+	// to do the same, or the launcher's default would replace what the
+	// person chose: the exit is sent only when the status row tells both
+	// and the start command can name them.
+	var keeps claudeStartOptions
+	held := wrapped.id
+	if target.respawn != "" {
+		held = target.respawn
+	}
+	if offer == "" {
+		var ok bool
+		if keeps, ok = claudeStatusOptions(view, composer.cursor.Row); !ok {
+			return m.waiting(result, "wait_offer")
+		}
+		words, ok := wrapped.restarting("claude", held, keeps, claudeResumeOf)
+		if _, replaces := current.starts.(paneReplaceHost); !ok || words != nil && !replaces {
+			return m.waiting(result, "wait_offer")
+		}
+	}
 	// Whatever the terminal host could refuse about the respawn itself (the
 	// start directory, the command it has to pass on) is asked before any
 	// key, while Claude Code is still running.
@@ -471,11 +502,9 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		if !ok {
 			return false
 		}
-		var words []string
-		if target.respawn != "" {
-			if words, ok = wrapped.resuming("claude", target.respawn, claudeResumeOf); !ok {
-				return false
-			}
+		words, ok := wrapped.restarting("claude", held, keeps, claudeResumeOf)
+		if !ok {
+			return false
 		}
 		return checker.CheckRespawnUsageMonitor(ctx, wrapped.pane, s.session.HostID, s.session.Name, wrapped.start, wrapped.dir, words) == nil
 	}
@@ -492,7 +521,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
 		Running: result.RunningVersion, Available: result.AvailableVersion, Install: fresh.installID(),
 		Pane: maintenancePane(current), Conversation: target.conversation, Policy: fresh.policy, PermissionMode: mode, StartedAt: time.Now().UnixNano(),
-		Unobserved: target.unobserved, Rearmed: m.rearmed()}
+		Unobserved: target.unobserved, Rearmed: m.rearmed(), Model: keeps.model, Effort: keeps.effort}
 	if !m.save(ctx, next) {
 		return result
 	}
@@ -558,7 +587,17 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		}
 		// The respawn is still possible, and after an exit still gives the
 		// mode on the screen (a settings file may have changed).
-		return respawnable(last) && (offer != "" || startsInMode(checkedInstall))
+		if !respawnable(last) {
+			return false
+		}
+		if offer != "" {
+			return true
+		}
+		// After an exit the start still gives the mode on the screen (a
+		// settings file may have changed) and the model and effort the
+		// status row still shows.
+		shown, ok := claudeStatusOptions(screen, now.cursor.Row)
+		return ok && shown == keeps && startsInMode(checkedInstall)
 	}
 	if !final() {
 		release()
@@ -578,7 +617,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		return result
 	}
 	if isWrapped {
-		return m.finishWrappedClaude(ctx, current, wrapped, target.respawn)
+		return m.finishWrappedClaude(ctx, current, wrapped, target.respawn, keeps, unlock)
 	}
 	return m.confirmClaudeResume(ctx)
 }
@@ -625,6 +664,37 @@ func (m *usageMaintenanceRun) rearmed() bool {
 
 func (m *usageMaintenanceRun) receiptStale() bool {
 	return m.receipt.StartedAt > 0 && time.Since(time.Unix(0, m.receipt.StartedAt)) > restartLateAfter
+}
+
+// storedClaudeResume answers a later attempt for a selection whose restart
+// this Worker already confirmed (the receipt says "resumed" with the binding
+// of the new process). Nothing is typed and nothing is confirmed anew: the
+// process in the pane must be exactly the one of the receipt (its binding
+// names pid and birth), in the same pane and installation, verified to run
+// the release of the receipt. The receipt is then saved for this attempt.
+// Otherwise ok is false and the caller goes on as without the receipt.
+func (m *usageMaintenanceRun) storedClaudeResume(ctx context.Context) (ops.UsageMaintenanceResult, bool) {
+	r := m.receipt
+	current, status := m.locate(ctx, false)
+	if status != "" || m.check(ctx) != "" || maintenancePane(current) != r.Pane ||
+		current.process.binding(current.session, current.pane, "claude") != r.NewBinding {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	install, detail := readClaudeMaintenance(ctx, current)
+	if detail != "" || r.Available == "" || install.running != r.Available || install.installID() != r.Install {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	running, ok := verifiedRunningClaude(ctx, current, install, claudeReleaseHashes(ctx, r.Available))
+	if !ok {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	_ = running.Close()
+	next := r
+	next.Attempt = m.args.AttemptID
+	if m.check(ctx) != "" || !m.save(ctx, next) {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	return ops.UsageMaintenanceResult{Status: "resumed", Binding: r.NewBinding, RunningVersion: r.Available, AvailableVersion: r.Available}, true
 }
 
 // lateClaudeResume settles a "restarting" receipt of an earlier attempt
@@ -789,6 +859,10 @@ func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes [
 	// verified all the same.
 	if detail != "" || install.running != r.Available || !m.late && install.policy != r.Policy || install.installID() != r.Install ||
 		install.launch.resume == "" || ops.UsageID("claude-state-session", m.grant, install.launch.resume) != r.Conversation {
+		return ""
+	}
+	if (r.Model != "" || r.Effort != "") && (install.launch.model != r.Model || install.launch.effort != r.Effort) {
+		// The start command was to name the model and effort of the session.
 		return ""
 	}
 	m.latePolicy = install.policy
