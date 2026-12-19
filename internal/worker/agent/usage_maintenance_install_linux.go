@@ -886,12 +886,16 @@ func (m *claudeMaintenanceProcess) checkSettings(data []byte, channelAllowed boo
 		Channel               string            `json:"autoUpdatesChannel"`
 		MinimumVersion        string            `json:"minimumVersion"`
 		AutoUpdates           *bool             `json:"autoUpdates"`
+		ProtectedForNative    bool              `json:"autoUpdatesProtectedForNative"`
 		DisableAutoUpdater    bool              `json:"disableAutoUpdater"`
 		DisableAutoUpdates    bool              `json:"disableAutoUpdates"`
 		AllowManagedOverrides *bool             `json:"allowManagedPermissionRulesOnly"`
 		Env                   map[string]string `json:"env"`
 	}
-	if json.Unmarshal(data, &settings) != nil || settings.AutoUpdates != nil && !*settings.AutoUpdates ||
+	// Claude Code keeps a native installation current although an older
+	// "autoUpdates": false is left in the file, and marks that with
+	// autoUpdatesProtectedForNative; only an unmarked false is a choice.
+	if json.Unmarshal(data, &settings) != nil || settings.AutoUpdates != nil && !*settings.AutoUpdates && !settings.ProtectedForNative ||
 		settings.DisableAutoUpdater || settings.DisableAutoUpdates || settings.MinimumVersion != "" || settings.AllowManagedOverrides != nil {
 		return false
 	}
