@@ -32,6 +32,10 @@ func TestFreshStartScriptParsing(t *testing.T) {
 		{"two -c", `bash -c -c 'codex'; exec bash -l`, "", false},
 		{"argument after the string", `bash -lic 'codex' name; exec bash -l`, "", false},
 		{"nested elsewhere", `bash -lic 'codex'; env sh -c "codex resume x"; exec bash -l`, "", false},
+		{"assignment before", `CODEX_HOME=/opt/example/profile codex; exec bash -l`, "", false},
+		{"assignment nested", `bash -lic 'CODEX_HOME=/opt/example/profile codex'; exec bash -l`, "", false},
+		{"wrapper before", `exec codex; exec bash -l`, "", false},
+		{"env split string", `env -S codex; codex; exec bash -l`, "", false},
 	} {
 		words, shell, ok := freshStartInvocation(tc.script, "codex")
 		if ok != tc.ok || ok && (strings.Join(words, " ") != tc.words || shell != "bash") {
@@ -42,8 +46,26 @@ func TestFreshStartScriptParsing(t *testing.T) {
 	if _, ok := codexRestartOptions([]string{"fix the bug"}); ok {
 		t.Error("a prompt was accepted")
 	}
-	if id, _, ok := parseCodexResume([]string{"codex", "-m", "x", "resume", codexRestartConversation, "--no-alt-screen"}); !ok || id != codexRestartConversation {
+	if id, _, ok := parseCodexResume([]string{"codex", "-m", "x", "--no-alt-screen", "resume", codexRestartConversation}); !ok || id != codexRestartConversation {
 		t.Errorf("global options before resume: %q %v", id, ok)
+	}
+	if _, _, ok := parseCodexResume([]string{"codex", "-m", "a", "resume", codexRestartConversation, "-m", "b"}); ok {
+		t.Error("options before and after resume were accepted")
+	}
+	for _, args := range [][]string{nil, {}} {
+		if _, _, ok := parseCodexResume(args); ok {
+			t.Error("an empty command line was accepted")
+		}
+		if codexNoPositional(args) {
+			t.Error("an empty command line has no positional argument")
+		}
+	}
+	if !codexNoPositional([]string{"/opt/example/codex", "-c", `sandbox_mode="workspace-write"`, "--no-alt-screen"}) ||
+		codexNoPositional([]string{"/opt/example/codex", "-m", "x", "fix the bug"}) {
+		t.Error("prompt detection on the running command line")
+	}
+	if startResumesOnly(`env -S codex; codex resume `+codexRestartConversation+`; exec bash -l`, "codex", codexRestartConversation, codexResumeOf) {
+		t.Error("env -S passed the resuming shape")
 	}
 }
 
@@ -68,7 +90,11 @@ func TestUsageMaintenanceCodexFreshStartPane(t *testing.T) {
 	}
 	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
 	// The user's login shell: codex is a function that adds an option.
-	maintenanceTestWrite(t, filepath.Join(home, ".bash_profile"), []byte(`codex() { "`+launcher+`" -m gpt-6.2-sol "$@"; }
+	maintenanceTestWrite(t, filepath.Join(home, ".bash_profile"), []byte(`if [ -f "$HOME/prompt-function.fixture" ]; then
+  codex() { "`+launcher+`" -m gpt-6.2-sol "$@" "summarise the repository"; }
+else
+  codex() { "`+launcher+`" -m gpt-6.2-sol "$@"; }
+fi
 if [ -f "$HOME/busy-login.fixture" ]; then sleep 30; fi
 `), 0o600)
 	saved := codexRestartQuiet
@@ -111,12 +137,18 @@ if [ -f "$HOME/busy-login.fixture" ]; then sleep 30; fi
 	// Every session runs the old release before the first call installs.
 	before := start("codex-fresh", `bash -lic 'codex --no-alt-screen'`)
 	start("codex-prompt", `bash -lic 'codex fixprompt'`)
+	// A shell function that appends a prompt: the replay would submit it.
+	maintenanceTestWrite(t, filepath.Join(home, "prompt-function.fixture"), nil, 0o600)
+	start("codex-prompt-function", `bash -lic 'codex'`)
+	if err := os.Remove(filepath.Join(home, "prompt-function.fixture")); err != nil {
+		t.Fatal(err)
+	}
 	start("codex-twice", `bash -lic 'codex' || codex`)
 	start("codex-two-commands", `bash -lic 'true; codex'`)
 	stubborn := start("codex-stubborn", `bash -lic 'codex'`)
 	busy := start("codex-busy", `bash -lic 'codex'`)
 
-	for _, name := range []string{"codex-prompt", "codex-twice", "codex-two-commands"} {
+	for _, name := range []string{"codex-prompt", "codex-prompt-function", "codex-twice", "codex-two-commands"} {
 		if got := call(name); got != manual || quits() != 0 {
 			t.Fatalf("%s = %+v (quits %d)", name, got, quits())
 		}
@@ -154,7 +186,7 @@ if [ -f "$HOME/busy-login.fixture" ]; then sleep 30; fi
 	if got.Status != "resumed" || got.RunningVersion != available || got.Binding == "" || quits() != 1 {
 		t.Fatalf("fresh restart = %+v (quits %d), starts %q", got, quits(), lines)
 	}
-	if last := lines[len(lines)-1]; last != "-m gpt-6.2-sol resume "+codexRestartConversation+" --no-alt-screen @"+available {
+	if last := lines[len(lines)-1]; last != "-m gpt-6.2-sol --no-alt-screen resume "+codexRestartConversation+" @"+available {
 		t.Fatalf("the typed line did not go through the user's shell function: %q", last)
 	}
 	_, resumed := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-fresh")

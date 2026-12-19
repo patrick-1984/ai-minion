@@ -251,7 +251,9 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		if !startOK || !ok || !sameStartCommand(start, paneProc.Args) || !lineage[0].Foreground() || procCwd(paneProc.PID) != cwd {
 			return codexRestartPlan{}, store.HarnessState{}, restartManual
 		}
-		if _, ok := codexRestartOptions(invocation[1:]); !ok {
+		if _, ok := codexRestartOptions(invocation[1:]); !ok || !codexNoPositional(args) {
+			// A prompt in the script or added by the user's shell would be
+			// submitted again by the replay.
 			return codexRestartPlan{}, store.HarnessState{}, restartManual
 		}
 		for _, word := range invocation {
@@ -265,7 +267,9 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		}
 		plan.fresh = true
 		plan.shell.Command = shell
-		plan.args = append([]string{invocation[0], "resume", plan.conversation}, invocation[1:]...)
+		// The script's options stay before the subcommand, where the
+		// original launch had them.
+		plan.args = append(append([]string{invocation[0]}, invocation[1:]...), "resume", plan.conversation)
 		plan.line = strings.Join(plan.args, " ")
 	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && paneProc.Foreground():
 		wrapped, ok := wrappedPane(ctx, current, "codex", plan.conversation, codexResumeOf)
@@ -302,6 +306,10 @@ func shellGivesProfile(shell int, p monitorProcess) bool {
 // one positional argument, the conversation id. A launch without resume
 // has no id and its arguments are all options.
 func parseCodexResume(args []string) (string, []string, bool) {
+	if len(args) == 0 {
+		// The process ended before its command line was read.
+		return "", nil, false
+	}
 	// Global options may come before the subcommand.
 	at := 1
 	for at < len(args) && args[at] != "resume" {
@@ -340,6 +348,11 @@ func parseCodexResume(args []string) (string, []string, bool) {
 		default:
 			return "", nil, false
 		}
+	}
+	if at > 1 && len(options) > at-1 {
+		// Options both before and after resume cannot be rebuilt in
+		// their places; a restart would leave Codex refusing them.
+		return "", nil, false
 	}
 	return id, options, id != ""
 }
@@ -717,4 +730,22 @@ func codexValueFlag(flag string) bool {
 		return true
 	}
 	return false
+}
+
+// codexNoPositional: the Codex command line has only options (with their
+// values), no prompt, subcommand or other positional argument.
+func codexNoPositional(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	for i := 1; i < len(args); i++ {
+		if args[i] == "--" || !strings.HasPrefix(args[i], "-") {
+			return false
+		}
+		flag, _, inline := strings.Cut(args[i], "=")
+		if codexValueFlag(flag) && !inline {
+			i++
+		}
+	}
+	return true
 }

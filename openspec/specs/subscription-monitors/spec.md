@@ -1068,7 +1068,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 #### Scenario: Resume a Codex that its start script started fresh
 
 - **WHEN** the pane's start script ran Codex once without a conversation, directly or through a nested login shell, and ends in exec of a login shell, and the idle Codex holds exactly one conversation that the lifecycle evidence confirms
-- **THEN** after /quit the login shell runs the script's invocation with resume and that conversation, through the user's own shell setup, and the Worker confirms it; a prompt, two invocations or a nested string with two commands type nothing, and a Codex that does not leave or a busy shell get no further keys
+- **THEN** after /quit the login shell runs the script's invocation with resume and that conversation, through the user's own shell setup, and the Worker confirms it; a prompt (also one the user's shell adds), an assignment or wrapper before the command, env -S, two invocations or a nested string with two commands type nothing, and a Codex that does not leave or a busy shell get no further keys
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexFreshStartPane](../../../internal/worker/agent/usage_maintenance_codex_fresh_linux_test.go)
 

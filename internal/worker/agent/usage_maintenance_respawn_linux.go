@@ -111,7 +111,7 @@ func sameStartCommand(start string, argv []string) bool {
 // here-document or unbalanced quotes is not read.
 func startResumesOnly(script, command, id string, resumeOf func([]string) (string, bool)) bool {
 	commands, ok := shellCommands(script)
-	if !ok || len(commands) == 0 || !execsShell(commands[len(commands)-1]) {
+	if !ok || len(commands) == 0 || !execsShell(commands[len(commands)-1]) || splitsStrings(commands) {
 		return false
 	}
 	invocations := 0
@@ -409,7 +409,7 @@ func paneStartFinished(ctx context.Context, plan paneRespawn) bool {
 // read; nor is any other nested string naming the harness.
 func freshStartInvocation(script, command string) ([]string, string, bool) {
 	commands, ok := shellCommands(script)
-	if !ok || len(commands) == 0 || !execsShell(commands[len(commands)-1]) {
+	if !ok || len(commands) == 0 || !execsShell(commands[len(commands)-1]) || splitsStrings(commands) {
 		return nil, "", false
 	}
 	var found [][]string
@@ -419,7 +419,12 @@ func freshStartInvocation(script, command string) ([]string, string, bool) {
 			continue
 		}
 		if filepath.Base(words[i]) == command {
-			found = append(found, words[i:])
+			if i != 0 {
+				// An assignment or wrapper before it would be lost by the
+				// replay; only the bare command and its options repeat.
+				return nil, "", false
+			}
+			found = append(found, words)
 			continue
 		}
 		if inner, nested := nestedShellString(words[i:]); nested && strings.Contains(inner, command) {
@@ -464,4 +469,22 @@ func nestedShellString(words []string) (string, bool) {
 		cs += strings.Count(option, "c")
 	}
 	return words[len(words)-1], cs == 1
+}
+
+// splitsStrings reports whether a script runs env with -S/--split-string,
+// which turns a word into a command line this reader does not follow.
+func splitsStrings(commands [][]string) bool {
+	for _, words := range commands {
+		env := false
+		for _, w := range words {
+			if filepath.Base(w) == "env" {
+				env = true
+				continue
+			}
+			if env && (strings.HasPrefix(w, "-S") || strings.HasPrefix(w, "--split-string")) {
+				return true
+			}
+		}
+	}
+	return false
 }
