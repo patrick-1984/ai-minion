@@ -480,6 +480,7 @@ internal/cli/usage_exporter_safety_test.go	test	worker-usage
 internal/cli/usage_hub_client_test.go	test	worker-usage
 internal/cli/usage_integrate.go	runtime	worker-usage
 internal/cli/usage_integrate_export.go	runtime	worker-usage
+internal/cli/usage_integrate_grant_test.go	test	worker-usage
 internal/cli/usage_integrate_r4_test.go	test	worker-usage
 internal/cli/usage_integrate_round3_test.go	test	worker-usage
 internal/cli/usage_integrate_test.go	test	worker-usage
@@ -2606,6 +2607,8 @@ internal/worker/agent/usage_context_clear_other.go	runtime	worker-session-operat
 internal/worker/agent/usage_credential_boundary_test.go	test	worker-usage
 internal/worker/agent/usage_enrollment_verification_test.go	test	worker-usage
 internal/worker/agent/usage_maintenance.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_claude_registry_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_claude_registry_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_fresh_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_linux.go	runtime	worker-session-operations
