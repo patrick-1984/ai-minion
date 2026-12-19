@@ -115,15 +115,32 @@ func TestUsageIntegrateClaudeRefreshesOlderGrantToken(t *testing.T) {
 	var notices []string
 	previous := claudeInstallNotice
 	t.Cleanup(func() { claudeInstallNotice = previous })
-	claudeInstallNotice = func(msg string, args ...any) { notices = append(notices, msg+" "+fmt.Sprint(args...)) }
-	conflict := fmt.Errorf("this Claude Code profile is bound to a different Minion setup")
-	noteClaudeExporterConflict(profile, conflict)
-	noteClaudeExporterConflict(profile, conflict)
-	if len(notices) != 1 || !strings.Contains(notices[0], profile) || !strings.Contains(notices[0], "different Minion setup") {
+	claudeInstallNotice = func(msg string, args ...any) {
+		notices = append(notices, strings.TrimSpace(msg+" "+fmt.Sprintln(args...)))
+	}
+	// The log line carries a reason code: no profile path, no error text.
+	foreign := current
+	foreign.Grant = claudeUsageGrant("another enrollment")
+	write(foreign)
+	_, conflict := installClaudeUsage(ctx, profile, desired, nil)
+	if conflict == nil || claudeExporterConflictCode(conflict) != "other_minion_setup" {
+		t.Fatalf("conflict code of %v = %q", conflict, claudeExporterConflictCode(conflict))
+	}
+	noteClaudeExporterConflict(profile, claudeExporterConflictCode(conflict))
+	noteClaudeExporterConflict(profile, claudeExporterConflictCode(conflict))
+	if len(notices) != 1 || !strings.HasSuffix(notices[0], "reason other_minion_setup") || strings.Contains(notices[0], profile) ||
+		strings.Contains(notices[0], filepath.Base(profile)) || strings.Contains(notices[0], conflict.Error()) {
 		t.Fatalf("conflict notices = %q", notices)
 	}
-	noteClaudeExporterConflict(profile, fmt.Errorf("the Claude Code status line changed since integration"))
-	if len(notices) != 2 {
-		t.Fatalf("a changed conflict was not reported: %q", notices)
+	secret := fmt.Errorf("read Claude Code settings: open %s/settings.json: synthetic-private-text", profile)
+	if code := claudeExporterConflictCode(secret); code != "settings_unreadable" {
+		t.Fatalf("code = %q", code)
+	}
+	noteClaudeExporterConflict(profile, claudeExporterConflictCode(secret))
+	if len(notices) != 2 || strings.Contains(notices[1], "synthetic-private-text") || strings.Contains(notices[1], profile) {
+		t.Fatalf("a changed conflict was not reported by code only: %q", notices)
+	}
+	if code := claudeExporterConflictCode(fmt.Errorf("unforeseen %s", profile)); code != "other" {
+		t.Fatalf("an unknown error has code %q", code)
 	}
 }

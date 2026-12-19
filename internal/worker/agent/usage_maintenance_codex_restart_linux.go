@@ -484,15 +484,8 @@ func (m *usageMaintenanceRun) codexIdleEvidence(ctx context.Context, current mon
 		return store.HarnessState{}, restartLater
 	}
 	if !found {
-		quiet, ok := m.state.(interface {
-			MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
-		})
-		if !ok {
-			return store.HarnessState{}, "wait_activity"
-		}
-		if silent, err := quiet.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, "codex", current.session.Created.Unix(),
-			now.Add(-store.UsageMonitorStateAge)); err != nil || !silent {
-			return store.HarnessState{}, "wait_activity"
+		if wait := m.leftAlone(ctx, current, "codex", now); wait != "" {
+			return store.HarnessState{}, wait
 		}
 		if conversation == "" || codexOpenConversation(current.process.pid, current.process.profile) != conversation {
 			return store.HarnessState{}, "wait_conversation"
@@ -506,6 +499,74 @@ func (m *usageMaintenanceRun) codexIdleEvidence(ctx context.Context, current mon
 		return store.HarnessState{}, "wait_activity"
 	}
 	return s, ""
+}
+
+// restartAloneAfter is how long a session must have recorded no lifecycle
+// event, and its process must have lived, before the conversation the
+// process holds stands in for lifecycle evidence. Tests shorten it.
+var restartAloneAfter = store.UsageMonitorStateAge
+
+// leftAlone reports "" when the pane of this process recorded no lifecycle
+// event for restartAloneAfter, the process is at least that old (a process
+// started a moment ago has had no time to report anything), and no older
+// event still kept left work open for this process. Otherwise it is the
+// waiting reason.
+func (m *usageMaintenanceRun) leftAlone(ctx context.Context, current monitorSession, harness string, now time.Time) string {
+	state, ok := m.state.(interface {
+		MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
+		MonitorHarnessStateRetained(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
+	})
+	if !ok {
+		return "wait_activity"
+	}
+	if age, ok := processAge(current.process.pid); !ok || age < restartAloneAfter || agentdetect.ProcessBirth(current.process.pid) != current.process.birth {
+		return "wait_activity"
+	}
+	created := current.session.Created.Unix()
+	if silent, err := state.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, harness, created, now.Add(-restartAloneAfter)); err != nil || !silent {
+		return "wait_activity"
+	}
+	old, found, err := state.MonitorHarnessStateRetained(ctx, current.session.Name, current.pane.ID, harness, created, now)
+	if err != nil {
+		return "wait_activity"
+	}
+	if found && old.ProcessPID == current.process.pid && old.ProcessBirth == current.process.birth &&
+		(old.State != ops.PaneStateStable || old.Reason != "" || old.PendingSchedules) {
+		// A wake-up scheduled hours ahead, a dialog or an unfinished turn.
+		return "wait_activity"
+	}
+	return ""
+}
+
+// processAge is how long ago the process started, from its start time in
+// clock ticks since boot (100 per second on Linux) and the uptime.
+func processAge(pid int) (time.Duration, bool) {
+	stat, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "stat"))
+	if err != nil {
+		return 0, false
+	}
+	i := strings.LastIndexByte(string(stat), ')')
+	if i < 0 {
+		return 0, false
+	}
+	fields := strings.Fields(string(stat)[i+1:])
+	if len(fields) <= 19 {
+		return 0, false
+	}
+	ticks, err := strconv.ParseUint(fields[19], 10, 64)
+	if err != nil {
+		return 0, false
+	}
+	raw, err := os.ReadFile(filepath.Join(procRoot, "uptime"))
+	if err != nil {
+		return 0, false
+	}
+	up, err := strconv.ParseFloat(strings.Fields(string(raw) + " x")[0], 64)
+	if err != nil {
+		return 0, false
+	}
+	age := time.Duration((up - float64(ticks)/100) * float64(time.Second))
+	return age, age >= 0
 }
 
 // restartWaits: the restart is possible and waits (restartLater or a
@@ -884,7 +945,18 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 	}
 	if !found {
 		// No lifecycle event from the new process (it reports one only when
-		// its hooks run): the conversation it holds open is the proof.
+		// its hooks run): the conversation it holds open is the proof. Any
+		// event since the keys that does not project to a state (an end of
+		// the session, for example) is not silence.
+		quiet, ok := m.state.(interface {
+			MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
+		})
+		if !ok {
+			return ""
+		}
+		if silent, err := quiet.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, "codex", current.session.Created.Unix(), sent); err != nil || !silent {
+			return ""
+		}
 		if codexOpenConversation(current.process.pid, current.process.profile) != plan.conversation {
 			return ""
 		}

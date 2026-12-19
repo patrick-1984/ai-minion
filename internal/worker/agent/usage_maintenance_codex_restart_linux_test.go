@@ -130,6 +130,11 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	if got, _ := call("codex-unknown"); got != installed || quitRecorded() {
 		t.Fatalf("unknown conversation = %+v", got)
 	}
+	// A session without any lifecycle event whose process started a moment
+	// ago has had no time to report one: nothing is typed.
+	if got, _ := call("codex-quiet"); got != installed || quitRecorded() || maintenanceTestWait != "wait_activity" {
+		t.Fatalf("young silent session = %+v, waits for %q", got, maintenanceTestWait)
+	}
 	if raw, _ := os.ReadFile(filepath.Join(home, "update.fixture")); string(raw) != available+"\n" {
 		t.Fatalf("the vendor updater ran %q, want once", raw)
 	}
@@ -261,9 +266,13 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	if quits, _ := os.ReadFile(filepath.Join(home, "quit.fixture")); strings.Count(string(quits), "\n") != 1 {
 		t.Fatalf("/quit was typed %d times", strings.Count(string(quits), "\n"))
 	}
-	// The session left alone: no turn, no lifecycle event, for any length
-	// of time. The conversation its process holds open stands in for the
-	// evidence before the restart and confirms the new process after it.
+	// The session left alone: no turn and no lifecycle event for the whole
+	// window, by a process older than it. The conversation its process
+	// holds open stands in for the evidence before the restart and confirms
+	// the new process after it.
+	savedAlone := restartAloneAfter
+	restartAloneAfter = 2 * time.Second
+	t.Cleanup(func() { restartAloneAfter = savedAlone })
 	idle, _ := call("codex-quiet")
 	if idle.Status != "resumed" || idle.RunningVersion != available || idle.Binding == "" {
 		t.Fatalf("idle session = %+v, screen:\n%s", idle, srv.Capture(quiet))

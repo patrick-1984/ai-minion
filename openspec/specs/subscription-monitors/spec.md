@@ -1085,7 +1085,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 #### Scenario: Restart a Codex session that was left alone
 
-- **WHEN** an update is installed for a managed Codex whose pane recorded no lifecycle event for an hour, its launch can be repeated, and the process holds exactly the conversation that would resume open
+- **WHEN** an update is installed for a managed Codex whose process is at least an hour old and whose pane recorded no lifecycle event for an hour and keeps no open work from an older one, its launch can be repeated, and the process holds exactly the conversation that would resume open
 - **THEN** the Worker restarts it under the same conditions as a session with recent evidence (nobody typed for 10 minutes, ordinary input allowed, empty editor, screen at rest) and confirms the new process by the conversation it holds open when it reports no lifecycle event; an event within the hour that does not show a finished turn, another conversation, a draft, a recent key or an unshared console type nothing, and the result names what the restart waits for
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartsIdleManagedSession](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
@@ -1094,7 +1094,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 #### Scenario: Restart a Claude Code session that was left alone
 
-- **WHEN** an update is installed for a managed Claude Code whose pane recorded no lifecycle event for an hour, and Claude Code's own session record of exactly this process (same pid and start time, a file of the user in the profile) names its conversation and says it is idle
+- **WHEN** an update is installed for a managed Claude Code whose process is at least an hour old and whose pane recorded no lifecycle event for an hour and keeps no open work from an older one, and Claude Code's own session record of exactly this process (same pid and start time, a file of the user in the profile) names its conversation and says it is idle
 - **THEN** the Worker restarts it without lifecycle evidence, under every other condition of a restart (nobody typed for 10 minutes, ordinary input allowed, empty editor, screen at rest, Claude Code's own restart offer, verified installation and account), and confirms a restart that began without evidence by the new process's session record; a missing, foreign or stale record, or a record that is not idle, types nothing
 
 [Source](../../../internal/worker/agent/usage_maintenance_claude_registry_linux.go) · [TestClaudeRegisteredConversation](../../../internal/worker/agent/usage_maintenance_claude_registry_linux_test.go)

@@ -398,6 +398,17 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if !ok {
 		return m.waiting(result, wait)
 	}
+	if target.unobserved && !m.ordinaryInput(ctx, current) {
+		// Without lifecycle evidence the keys need a session that allows
+		// ordinary input, as a context clear does.
+		return m.waiting(result, "wait_shared")
+	}
+	holder, holds := m.state.(interface {
+		HoldWrites(context.Context) (func(), error)
+	})
+	if !holds {
+		return result
+	}
 	composer, view, ok := m.claudeComposer(ctx, current)
 	if !ok {
 		return m.waiting(result, "wait_screen")
@@ -449,12 +460,46 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 			return m.claudeRestartRefused(ctx, result)
 		}
 	}
-	// The same conversation and the same activity evidence, immediately
-	// before the keys: a turn, a wakeup or a /clear meanwhile refuses.
-	if again, _, ok := m.claudeRestartConversation(ctx, checked, wrapped, isWrapped); !ok || again != target {
+	// Hold the store's write lock from the last evidence read through the
+	// keys: a lifecycle event (a turn, a wakeup, a /clear) or a share change
+	// lands before, and refuses, or after the keys.
+	release, err := holder.HoldWrites(ctx)
+	if err != nil {
 		return m.claudeRestartRefused(ctx, result)
 	}
-	if err := m.host.RestartUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row, offerRow, offer); err != nil {
+	if claudeBeforeFinalCheck != nil {
+		claudeBeforeFinalCheck()
+	}
+	final := func() bool {
+		// The exact process, still the pane's foreground and unattended.
+		last, reason := m.locate(ctx, true)
+		if reason != "" || last.process != checked.process || !last.pane.Same(checked.pane) ||
+			agentdetect.ProcessBirth(checked.process.pid) != checked.process.birth ||
+			!claudeMaintenanceForeground(ctx, last) || m.executor.monitorIdleHost(ctx, last) != "" {
+			return false
+		}
+		// The same conversation by the same evidence (or the same silence).
+		if again, _, ok := m.claudeRestartConversation(ctx, last, wrapped, isWrapped); !ok || again != target {
+			return false
+		}
+		if m.check(ctx) != "" || target.unobserved && !m.ordinaryInput(ctx, last) {
+			return false
+		}
+		// The same empty editor, offer and permission mode.
+		now, screen, ok := m.claudeComposer(ctx, last)
+		if !ok || now.digest != composer.digest || now.cursor != composer.cursor || now.row != composer.row {
+			return false
+		}
+		row, text := claudeRestartOffer(screen, now.cursor.Row)
+		return row == offerRow && text == offer && claudePermissionMode(screen, now.cursor.Row) == mode
+	}
+	if !final() {
+		release()
+		return m.claudeRestartRefused(ctx, result)
+	}
+	err = m.host.RestartUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row, offerRow, offer)
+	release()
+	if err != nil {
 		if errors.Is(err, term.ErrPaneChanged) || errors.Is(err, term.ErrNotFound) {
 			return m.claudeRestartRefused(ctx, result)
 		}
@@ -466,6 +511,10 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	}
 	return m.confirmClaudeResume(ctx)
 }
+
+// claudeBeforeFinalCheck runs, in tests, once the store's write lock is held
+// and before the last checks.
+var claudeBeforeFinalCheck func()
 
 func (m *usageMaintenanceRun) claudeRestartRefused(ctx context.Context, result ops.UsageMaintenanceResult) ops.UsageMaintenanceResult {
 	next := m.receipt
@@ -582,7 +631,7 @@ func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes [
 			state.SessionStarted.UnixNano() < r.StartedAt || state.LastHeartbeat.UnixNano() < r.StartedAt || state.State != ops.PaneStateStable {
 			return ""
 		}
-	} else if !m.claudeUnobservedResume(current) {
+	} else if !m.claudeUnobservedResume(ctx, current) {
 		// Without events from the restarted process only a restart that
 		// began without them can be confirmed, from Claude Code's registry.
 		return ""

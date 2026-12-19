@@ -642,15 +642,15 @@ func setUsageMonitor(r *http.Request, c OpCaller) (string, bool) {
 func waitReasonText(reason, harness string) string {
 	switch reason {
 	case "wait_typing":
-		return "someone typed in the session in the last 10 minutes"
+		return "someone typed in the session in the last 10 minutes, or an attached client's input cannot be observed"
 	case "wait_shared":
 		return "the session's console is not shared, so Minion may not type in it"
 	case "wait_activity":
-		return harness + " is working, asking something, or was active a moment ago"
+		return harness + " is working, asking something, has scheduled work, or was active in the last hour"
 	case "wait_screen":
 		return "the editor holds text or the screen is not at rest"
 	case "wait_conversation":
-		return "the conversation open in " + harness + " is not the one its start command resumes"
+		return "the conversation that " + harness + " holds could not be established"
 	case "wait_offer":
 		return harness + " has not offered its own restart yet"
 	}

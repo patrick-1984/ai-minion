@@ -454,7 +454,8 @@ func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original 
 	}
 	// The start command reopens plan.id: only when that is the
 	// conversation the restart was for.
-	if m.check(ctx) != "" || !paneStartFinished(ctx, plan) || r.Conversation != ops.UsageID("claude-state-session", m.grant, plan.id) {
+	if m.check(ctx) != "" || !paneStartFinished(ctx, plan) || r.Conversation != ops.UsageID("claude-state-session", m.grant, plan.id) ||
+		r.Unobserved && !m.ordinaryInput(ctx, original) {
 		release()
 		return uncertain
 	}

@@ -6,8 +6,8 @@
 - Claude Code activity reaches the Worker again. Since v0.35.16 a Worker enrolled before that version silently dropped every Claude Code status line sample and hook event, because its exporter file still held the older registration token. Claude Code usage readings stopped, and managed Claude Code sessions were neither restarted nor cleared ("Waiting for recent activity"). The Worker now renews that file by itself at its next start; running sessions need no restart. A remaining conflict is written to the Worker log.
 - A managed Claude Code session in which `/clear` was used is restarted into its current conversation instead of being left on the old version. When Claude Code leaves instead of restarting in place, the terminal's start command is run again with the current conversation in place of the old one.
 - Monitor Details say what an installed update is waiting for instead of the general "restarts when the session is idle": someone typed in the last 10 minutes, the console is not shared, the program is working or was active a moment ago, the editor holds text, the conversation cannot be established, or Claude Code has not offered its restart yet.
-- A Claude Code session that is restarted this way after an hour without activity loses wake-ups it scheduled for itself in that session.
-- This release updates the Hub image, the Linux Worker archives and the Linux packages.
+- A session is not restarted this way while its program has run for less than an hour, or while an earlier turn left work open (a scheduled wake-up, a question, an unfinished turn) in the activity the Worker still keeps, which covers the last 24 hours.
+- This release updates the Hub image, the Linux, macOS and Windows Worker archives and the Linux packages.
 
 ## v0.35.33
 

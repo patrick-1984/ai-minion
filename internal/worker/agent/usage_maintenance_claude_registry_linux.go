@@ -6,6 +6,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -15,7 +16,6 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 	"github.com/patrick-1984/ai-minion/internal/worker/keep"
-	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
 
@@ -78,10 +78,12 @@ type claudeRestartTarget struct {
 // claudeRestartConversation decides which conversation the process holds and
 // whether its activity allows a restart. With lifecycle evidence today's
 // rules apply, and Claude Code's own registry must name the same
-// conversation when it can be read. Without any lifecycle event for
-// store.UsageMonitorStateAge (a session left alone) the registry alone names
-// the conversation, and it must also call the session idle. A wait code of
-// ops.UsageMaintenanceWaitReasons tells why not; ok is false then.
+// conversation when it can be read. For a session left alone (leftAlone: an
+// old enough process, no lifecycle event for restartAloneAfter, no work
+// left open by an older one) the registry alone names the conversation. A
+// registry entry that does not call the session idle refuses on both paths.
+// A wait code of ops.UsageMaintenanceWaitReasons tells why not; ok is false
+// then.
 func (m *usageMaintenanceRun) claudeRestartConversation(ctx context.Context, current monitorSession, wrapped paneRespawn, isWrapped bool) (claudeRestartTarget, string, bool) {
 	now := time.Now()
 	evidence, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), now)
@@ -91,6 +93,10 @@ func (m *usageMaintenanceRun) claudeRestartConversation(ctx context.Context, cur
 	registered, known := claudeRegistered(current.process)
 	digest := func(id string) string { return ops.UsageID("claude-state-session", m.grant, id) }
 	var target claudeRestartTarget
+	if known && registered.Status != "idle" {
+		// Claude Code itself does not call the session idle.
+		return claudeRestartTarget{}, "wait_activity", false
+	}
 	if found {
 		if monitorIdleEvidence(current, evidence, true, now) != "" || evidence.NativeID == "" || evidence.ProcessBirth != current.process.birth {
 			return claudeRestartTarget{}, "wait_activity", false
@@ -101,21 +107,11 @@ func (m *usageMaintenanceRun) claudeRestartConversation(ctx context.Context, cur
 		}
 		target.conversation = evidence.NativeID
 	} else {
-		quiet, ok := m.state.(interface {
-			MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
-		})
-		if !ok {
-			return claudeRestartTarget{}, "wait_activity", false
-		}
-		if silent, err := quiet.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(),
-			now.Add(-store.UsageMonitorStateAge)); err != nil || !silent {
-			return claudeRestartTarget{}, "wait_activity", false
+		if wait := m.leftAlone(ctx, current, "claude", now); wait != "" {
+			return claudeRestartTarget{}, wait, false
 		}
 		if !known {
 			return claudeRestartTarget{}, "wait_conversation", false
-		}
-		if registered.Status != "idle" {
-			return claudeRestartTarget{}, "wait_activity", false
 		}
 		target.conversation, target.unobserved = digest(registered.SessionID), true
 	}
@@ -138,11 +134,32 @@ func (m *usageMaintenanceRun) claudeRestartConversation(ctx context.Context, cur
 // silent): the registry entry of the new process, written by the release
 // the restart was for, names the conversation of the receipt. The caller has
 // verified the process, its launch arguments and its screen.
-func (m *usageMaintenanceRun) claudeUnobservedResume(current monitorSession) bool {
+//
+// Any lifecycle event since the restart began that does not project to a
+// state (a session end, for example) refuses: only complete silence lets
+// the registry stand in.
+func (m *usageMaintenanceRun) claudeUnobservedResume(ctx context.Context, current monitorSession) bool {
 	r := m.receipt
+	quiet, ok := m.state.(interface {
+		MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
+	})
+	if !r.Unobserved || !ok {
+		return false
+	}
+	if silent, err := quiet.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(),
+		time.Unix(0, r.StartedAt)); err != nil || !silent {
+		return false
+	}
 	registered, known := claudeRegistered(current.process)
-	return r.Unobserved && known && registered.Version == r.Available &&
+	return known && registered.Version == r.Available &&
 		ops.UsageID("claude-state-session", m.grant, registered.SessionID) == r.Conversation
+}
+
+// ordinaryInput reports whether the session allows ordinary input: the
+// access map alone never opens an unshared console for a restart that has
+// no lifecycle evidence.
+func (m *usageMaintenanceRun) ordinaryInput(ctx context.Context, current monitorSession) bool {
+	return m.executor.checkPolicy(ctx, ops.Target{SessionName: current.session.Name}, true) == nil
 }
 
 // paneReplaceHost respawns a pane with another start command under the
@@ -153,13 +170,21 @@ type paneReplaceHost interface {
 	RespawnUsageMonitorAs(context.Context, term.PaneRef, string, string, string, string, []string) error
 }
 
+// startMarker is an inert marker command at the very start of a start
+// script: ":" with plain words, closed by ";" (workbench panes name the
+// harness and the conversation they restored there).
+var startMarker = regexp.MustCompile(`^: (?:[A-Za-z0-9._-]+ )*[A-Za-z0-9._-]+;`)
+
 // resuming returns the start command, as the words tmux has to run, that
-// differs from this pane's own only in the conversation it resumes: every
-// occurrence of the old id (the harness invocation and, in workbench panes,
-// the restore marker) names id instead. Both ids must be canonical UUIDs,
-// the new script must still run the harness exactly once resuming exactly
-// id, and it must be passable to tmux literally. With the id the pane
-// already resumes it returns nil: tmux runs the start command as it is.
+// differs from this pane's own only in the conversation it resumes. Exactly
+// two places may name the old id and are changed: a word of the inert
+// marker at the very start of the script, and the value of the harness
+// invocation's resume argument. Everything else stays byte for byte. An old
+// id anywhere else (a path, another argument, a second marker) refuses: it
+// is not known what that occurrence means. Both ids must be canonical
+// UUIDs, the new script must still run the harness exactly once resuming
+// exactly id, and it must be passable to tmux literally. With the id the
+// pane already resumes it returns nil: tmux runs the start command as it is.
 func (p paneRespawn) resuming(command, id string, resumeOf func([]string) (string, bool)) ([]string, bool) {
 	if id == p.id {
 		return nil, true
@@ -171,7 +196,34 @@ func (p paneRespawn) resuming(command, id string, resumeOf func([]string) (strin
 	if !canonical(id) || !canonical(p.id) || p.script == "" || p.argv0 == "" {
 		return nil, false
 	}
-	script := strings.ReplaceAll(p.script, p.id, id)
+	if !startResumesOnly(p.script, command, p.id, resumeOf) {
+		return nil, false
+	}
+	head := startMarker.FindString(p.script)
+	rest := p.script[len(head):]
+	if head != "" {
+		words := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(head, ": "), ";"))
+		named := 0
+		for i, w := range words {
+			if w == p.id {
+				named++
+				words[i] = id
+			}
+		}
+		// At most one whole word; never as a part of another word.
+		if named > 1 || strings.Count(head, p.id) != named {
+			return nil, false
+		}
+		head = ": " + strings.Join(words, " ") + ";"
+	}
+	// Past the marker the old id occurs once. The parsed invocation of the
+	// changed script resumes id only if that occurrence was the value of
+	// its resume argument: any other single occurrence leaves the invocation
+	// on the old conversation and is refused here.
+	if strings.Count(rest, p.id) != 1 {
+		return nil, false
+	}
+	script := head + strings.Replace(rest, p.id, id, 1)
 	if strings.Contains(script, p.id) || !startResumesOnly(script, command, id, resumeOf) {
 		return nil, false
 	}

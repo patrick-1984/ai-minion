@@ -235,6 +235,18 @@ func (s *Store) MonitorHarnessQuiet(ctx context.Context, session, pane, harness 
 	return err == nil && events == 0, err
 }
 
+// harnessRetained is how far back MonitorHarnessStateRetained looks: the
+// time lifecycle events are kept.
+const harnessRetained = 24 * time.Hour
+
+// MonitorHarnessStateRetained projects the pane's state from every
+// lifecycle event still kept, however old. It never shows that a session is
+// at rest now; it shows work that an older event left open (a pending
+// schedule, a dialog, a turn that did not end).
+func (s *Store) MonitorHarnessStateRetained(ctx context.Context, session, pane, harness string, created int64, now time.Time) (HarnessState, bool, error) {
+	return s.harnessStateWithin(ctx, session, pane, harness, created, now, harnessRetained, harnessRetained)
+}
+
 func (s *Store) harnessStateWithin(ctx context.Context, session, pane, harness string, created int64, now time.Time, maxAge, silence time.Duration) (HarnessState, bool, error) {
 	// An old turn in a long-lived pane cannot displace newer observations
 	// from the bounded replay. A session-start fence remains effective even
