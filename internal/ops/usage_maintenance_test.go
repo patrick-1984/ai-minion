@@ -61,3 +61,52 @@ func TestUsageMaintenanceDetailIsClosed(t *testing.T) {
 		}
 	}
 }
+
+// A restart reason is a closed code, an option name at most, and travels
+// only with an installed update whose restart is left to the owner. An
+// older Hub decodes the newer result without it (unknown fields are
+// ignored) and keeps the generic manual-restart detail.
+func TestUsageMaintenanceRestartReasonIsClosed(t *testing.T) {
+	manual := UsageMaintenanceResult{Status: "installed", Detail: UsageMaintenanceRestartManual}
+	for _, reason := range append(slices.Clone(UsageMaintenanceRestartReasons), "option:--profile", "value:-c", "value:--config") {
+		if reason == "option" || reason == "value" {
+			continue
+		}
+		r := manual
+		r.Reason = reason
+		if err := r.Validate(); err != nil {
+			t.Errorf("refused reason %q: %v", reason, err)
+		}
+	}
+	for _, r := range []UsageMaintenanceResult{
+		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "option"},
+		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "value"},
+		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "value:sandbox_mode=danger-full-access"},
+		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "option:/opt/example/bin"},
+		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "prompt:fix"},
+		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "something else"},
+		{Status: "installed", Reason: "prompt"},
+		{Status: "unsupported", Detail: "launch_config", Reason: "prompt"},
+		{Status: "resumed", Reason: "prompt"},
+	} {
+		if r.Validate() == nil {
+			t.Errorf("accepted %+v", r)
+		}
+	}
+	data, _ := json.Marshal(UsageMaintenanceResult{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "value:-c",
+		RunningVersion: "0.178.1", AvailableVersion: "0.179.1"})
+	var older struct {
+		Detail           string `json:"detail,omitempty"`
+		Status           string `json:"status"`
+		RunningVersion   string `json:"running_version,omitempty"`
+		AvailableVersion string `json:"available_version,omitempty"`
+		Binding          string `json:"binding,omitempty"`
+	}
+	if err := json.Unmarshal(data, &older); err != nil || older.Status != "installed" || older.Detail != UsageMaintenanceRestartManual {
+		t.Fatalf("an older Hub reads %+v (%v)", older, err)
+	}
+	var newer UsageMaintenanceResult
+	if err := json.Unmarshal([]byte(`{"status":"installed","detail":"restart_manual"}`), &newer); err != nil || newer.Reason != "" || newer.Validate() != nil {
+		t.Fatalf("an older Worker's result reads %+v (%v)", newer, err)
+	}
+}

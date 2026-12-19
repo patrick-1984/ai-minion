@@ -307,7 +307,8 @@ func claudeWrappedPane(ctx context.Context, current monitorSession) (paneRespawn
 	if !ok || launch.resume == "" {
 		return paneRespawn{}, false
 	}
-	return wrappedPane(ctx, current, "claude", launch.resume, claudeResumeOf)
+	pane, reason := wrappedPane(ctx, current, "claude", launch.resume, claudeResumeOf)
+	return pane, reason == ""
 }
 
 func claudeForegroundCommand(lineage []agentdetect.Proc, current monitorSession) bool {

@@ -143,10 +143,13 @@ type UsageMonitor struct {
 	NextUpdate int64 `json:"next_update,omitempty"`
 	// PrivatePrompt covers only the fixed, guarded Claude refresh for
 	// an explicitly selected subscription. It never grants console access.
-	PrivatePrompt    bool   `json:"private_prompt,omitempty"`
-	NativeLabel      string `json:"native_label,omitempty"`
-	AutoUpdate       bool   `json:"auto_update,omitempty"`
-	UpdateStatus     string `json:"update_status,omitempty"`
+	PrivatePrompt bool   `json:"private_prompt,omitempty"`
+	NativeLabel   string `json:"native_label,omitempty"`
+	AutoUpdate    bool   `json:"auto_update,omitempty"`
+	UpdateStatus  string `json:"update_status,omitempty"`
+	// UpdateReason names, for UpdateStatus installed_manual, which check
+	// refused the restart (a code of UsageMaintenanceRestartReasons).
+	UpdateReason     string `json:"update_reason,omitempty"`
 	RunningVersion   string `json:"running_version,omitempty"`
 	AvailableVersion string `json:"available_version,omitempty"`
 	LastUpdateCheck  int64  `json:"last_update_check,omitempty"`

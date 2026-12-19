@@ -31,7 +31,8 @@ func TestCodexRestartOptionsRefuseUntypedLaunches(t *testing.T) {
 		{[]string{"-m", "gpt-6.2-sol", "--sandbox=workspace-write", "--no-alt-screen"}, true},
 		{[]string{"fix the bug"}, false},                 // a prompt is never replayed
 		{[]string{"--", "-m"}, false},                    // nor anything after --
-		{[]string{"-c", `model="quoted"`}, false},        // a value that needs quoting
+		{[]string{"-c", `model="quoted"`}, true},         // typed inside single quotes
+		{[]string{"-c", `model='quoted'`}, false},        // a value with a single quote
 		{[]string{"-m", "a;rm"}, false},                  // shell syntax
 		{[]string{"--profile", "work"}, false},           // an option the policy does not accept
 		{[]string{"-c", "model_provider=custom"}, false}, // a routing override
@@ -79,9 +80,11 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	srv.WaitFor(scripted, "Codex fixture "+running, 5*time.Second)
 	session := srv.NewSession("codex-restart", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
 	srv.WaitFor(session, "$", 5*time.Second)
-	srv.SendKeys(session, launcher, "Enter")
+	// The shell function shape of a workbench: a -c value with double quotes.
+	srv.SendKeys(session, launcher+` -c 'sandbox_mode="danger-full-access"'`, "Enter")
 	srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
 	time.Sleep(200 * time.Millisecond)
+	const resumedArgs = "resume " + codexRestartConversation + ` -c sandbox_mode="danger-full-access" @`
 
 	native := ops.UsageID("codex-thread", grant, codexRestartConversation)
 	evidence := func(name string, before monitorSession, id, kind string, at time.Time) {
@@ -196,7 +199,7 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 		deadline := time.Now().Add(15 * time.Second)
 		for time.Now().Before(deadline) {
 			raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
-			if strings.Contains(string(raw), "resume "+codexRestartConversation+" @"+available) {
+			if strings.Contains(string(raw), resumedArgs+available) {
 				host, _ := ex.monitorHost()
 				sessions, _ := host.ListUsageSessions(t.Context())
 				for _, s := range sessions {
@@ -223,8 +226,14 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	}
 	raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
-	if last := lines[len(lines)-1]; last != "resume "+codexRestartConversation+" @"+available {
+	// The resumed process received the identical argument; the shell got
+	// the value inside single quotes.
+	if last := lines[len(lines)-1]; last != resumedArgs+available {
 		t.Fatalf("the restart started %q", last)
+	}
+	if history, err := srv.Tmux("capture-pane", "-p", "-J", "-S", "-200", "-t", session); err != nil ||
+		!strings.Contains(history, launcher+" resume "+codexRestartConversation+` -c 'sandbox_mode="danger-full-access"'`) {
+		t.Fatalf("typed line not found (%v):\n%s", err, history)
 	}
 	_, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-restart")
 	image, err := os.Readlink(filepath.Join(procRoot, strconv.Itoa(after.process.pid), "exe"))
@@ -324,6 +333,7 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 	start("codex-unverified", launcher)
 	// A command-scoped profile: the shell's own environment names another.
 	start("codex-scoped", "CODEX_HOME="+profile+" "+launcher, "CODEX_HOME="+filepath.Join(home, "other-profile"))
+	start("codex-timeout", "timeout --foreground 600 "+launcher)
 
 	// Unverified: the signature check of the installed release fails.
 	verifier := verifyCodexStandaloneAsset
@@ -338,8 +348,12 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 	}
 	verifyCodexStandaloneAsset = verifier
 
-	if got := call("codex-scoped"); got.Status != "installed" || got.Detail != ops.UsageMaintenanceRestartManual || quits() != 0 {
+	if got := call("codex-scoped"); got.Status != "installed" || got.Detail != ops.UsageMaintenanceRestartManual || got.Reason != "profile" || quits() != 0 {
 		t.Fatalf("command-scoped profile = %+v (quits %d)", got, quits())
+	}
+	// Another program between the shell and Codex.
+	if got := call("codex-timeout"); got.Status != "installed" || got.Detail != ops.UsageMaintenanceRestartManual || got.Reason != "lineage" || quits() != 0 {
+		t.Fatalf("program in between = %+v (quits %d)", got, quits())
 	}
 
 	// Replaced between the checks and the keys: the old Codex ends and a

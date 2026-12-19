@@ -148,8 +148,9 @@ if [ -f "$HOME/busy-login.fixture" ]; then sleep 30; fi
 	stubborn := start("codex-stubborn", `bash -lic 'codex'`)
 	busy := start("codex-busy", `bash -lic 'codex'`)
 
-	for _, name := range []string{"codex-prompt", "codex-prompt-function", "codex-twice", "codex-two-commands"} {
-		if got := call(name); got != manual || quits() != 0 {
+	for name, reason := range map[string]string{"codex-prompt": "prompt", "codex-prompt-function": "prompt",
+		"codex-twice": "start_invocations", "codex-two-commands": "start_not_plain"} {
+		if got := call(name); got != withReason(manual, reason) || quits() != 0 {
 			t.Fatalf("%s = %+v (quits %d)", name, got, quits())
 		}
 	}

@@ -1289,6 +1289,7 @@ internal/hub/store/migrations/0071_usage_native_checks.sql	migration	hub-usage
 internal/hub/store/migrations/0072_usage_context_clear.sql	migration	subscription-monitors
 internal/hub/store/migrations/0073_rdp_desktop_workers.sql	migration	rdp-desktops
 internal/hub/store/migrations/0074_worker_harness_updates.sql	migration	harness-updates
+internal/hub/store/migrations/0075_usage_update_reason.sql	migration	subscription-monitors
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
 internal/hub/store/oidc_refresh.go	runtime	hub-federation
@@ -1682,6 +1683,7 @@ internal/hub/web/usage_monitor_context.go	runtime	subscription-monitors
 internal/hub/web/usage_monitor_context_test.go	test	subscription-monitors
 internal/hub/web/usage_monitor_group.go	runtime	subscription-monitors
 internal/hub/web/usage_monitor_group_test.go	test	subscription-monitors
+internal/hub/web/usage_monitor_restart_reason_test.go	test	subscription-monitors
 internal/hub/web/usage_monitor_status.go	runtime	subscription-monitors
 internal/hub/web/usage_monitor_status_test.go	test	subscription-monitors
 internal/hub/web/usage_native_check_test.go	test	hub-usage
@@ -2618,6 +2620,7 @@ internal/worker/agent/usage_maintenance_linux_test.go	test	worker-session-operat
 internal/worker/agent/usage_maintenance_live_shapes_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_other.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_respawn_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_maintenance_restart_reasons_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_standalone_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_standalone_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_monitor.go	runtime	worker-session-operations
@@ -3188,6 +3191,7 @@ internal/worker/term/tmux/managed_test.go	test	worker-session-host
 internal/worker/term/tmux/master.go	runtime	worker-prepared-terminal
 internal/worker/term/tmux/monitor_linux.go	runtime	worker-session-operations
 internal/worker/term/tmux/monitor_linux_test.go	test	worker-session-operations
+internal/worker/term/tmux/monitor_quoted_tmux_test.go	test	worker-session-operations
 internal/worker/term/tmux/monitor_unattended_tmux_test.go	test	worker-session-operations
 internal/worker/term/tmux/options.go	runtime	worker-session-host
 internal/worker/term/tmux/owner_unix.go	runtime	worker-session-host

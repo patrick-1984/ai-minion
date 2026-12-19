@@ -3,6 +3,8 @@ package ops
 import (
 	"reflect"
 	"regexp"
+	"slices"
+	"strings"
 )
 
 // OpUsageMaintenance is sent only by the Hub's owner-authorized scheduler
@@ -46,6 +48,42 @@ type UsageMaintenanceResult struct {
 	RunningVersion   string `json:"running_version,omitempty"`
 	AvailableVersion string `json:"available_version,omitempty"`
 	Binding          string `json:"binding,omitempty"`
+	// Reason names which check refused the restart of an installed result
+	// with Detail restart_manual: a code of UsageMaintenanceRestartReasons,
+	// for an option followed by ":" and the option's name (never a value,
+	// path or id). An older Hub ignores it and shows the generic sentence.
+	Reason string `json:"reason,omitempty"`
+}
+
+// UsageMaintenanceRestartReasons are the codes of Reason.
+var UsageMaintenanceRestartReasons = []string{
+	"lineage",           // another program runs between the terminal and the harness
+	"prompt",            // a prompt or positional argument would run again
+	"option",            // an option Minion does not type again (":<name>")
+	"value",             // an option value that cannot be typed (":<name>")
+	"options_around",    // options both before and after resume
+	"launcher",          // the launcher path cannot be typed
+	"directory",         // the shell is in another directory
+	"profile",           // another home or profile than the shell's
+	"conversation",      // the conversation is not known exactly
+	"start_unreadable",  // the terminal's start command cannot be read
+	"start_mismatch",    // the start command does not match the pane process
+	"start_invocations", // the start command runs the harness more than once
+	"start_not_plain",   // the start command runs it in a way that cannot be repeated
+	"start_no_shell",    // the start command does not end in a login shell
+	"start_other",       // the start command resumes another conversation
+	"terminal",          // the terminal host cannot restart it
+}
+
+var restartReasonOption = regexp.MustCompile(`^-{1,2}[A-Za-z][A-Za-z-]{0,30}$`)
+
+// ValidRestartReason checks a Reason value.
+func ValidRestartReason(reason string) bool {
+	code, option, named := strings.Cut(reason, ":")
+	if named != (code == "option" || code == "value") || named && !restartReasonOption.MatchString(option) {
+		return false
+	}
+	return slices.Contains(UsageMaintenanceRestartReasons, code)
 }
 
 var harnessVersion = regexp.MustCompile(`^(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})\.(0|[1-9][0-9]{0,7})$`)
@@ -54,6 +92,9 @@ func (r UsageMaintenanceResult) Validate() error {
 	if r.Detail != "" && (r.Status != "installed" || r.Detail != UsageMaintenanceRestartManual) &&
 		(r.Status != "unsupported" || r.Detail != "managed" && r.Detail != "protected" && r.Detail != "launch_config" && r.Detail != "installer_layout") {
 		return invalid("detail", "unknown or misplaced maintenance detail")
+	}
+	if r.Reason != "" && (r.Detail != UsageMaintenanceRestartManual || !ValidRestartReason(r.Reason)) {
+		return invalid("reason", "unknown or misplaced restart reason")
 	}
 	if r.RunningVersion != "" && !harnessVersion.MatchString(r.RunningVersion) ||
 		r.AvailableVersion != "" && !harnessVersion.MatchString(r.AvailableVersion) {

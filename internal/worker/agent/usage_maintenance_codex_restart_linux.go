@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -81,9 +82,27 @@ var codexConversationID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{
 // quote, shell expansion or control character.
 var codexTypedValue = regexp.MustCompile(`^[A-Za-z0-9._/:=@+,-]+$`)
 
+// codexQuotableValue is a value that also holds double quotes (a shell
+// function's -c key="value"): it is typed inside single quotes.
+var codexQuotableValue = regexp.MustCompile(`^[A-Za-z0-9._/:=@+,"-]*"[A-Za-z0-9._/:=@+,"-]*$`)
+
+// shellLine joins typed words; a word with double quotes goes inside
+// single quotes, so the shell passes it unchanged.
+func shellLine(words []string) string {
+	out := make([]string, len(words))
+	for i, w := range words {
+		out[i] = w
+		if strings.Contains(w, `"`) {
+			out[i] = "'" + w + "'"
+		}
+	}
+	return strings.Join(out, " ")
+}
+
 // codexRestartOptions keeps only the launch options the maintenance policy
 // accepts (standaloneOrdinaryLaunchOptions) in a form that can be typed
-// without quoting. A prompt, another subcommand or any other option refuses.
+// bare or, with double quotes, inside single quotes (shellLine). A prompt,
+// another subcommand or any other option refuses.
 func codexRestartOptions(options []string) ([]string, bool) {
 	if !standaloneOrdinaryLaunchOptions(append([]string{"codex"}, options...)) {
 		return nil, false
@@ -108,7 +127,7 @@ func codexRestartOptions(options []string) ([]string, bool) {
 			}
 			value = options[i]
 		}
-		if !codexTypedValue.MatchString(value) {
+		if !codexTypedValue.MatchString(value) && !codexQuotableValue.MatchString(value) {
 			return nil, false
 		}
 		out = append(out, flag, value)
@@ -180,13 +199,11 @@ func codexOpenConversation(pid int, profile string) string {
 	return found
 }
 
-// Why a restart is not possible. restartManual: the shape of the launch
-// cannot be repeated, the update waits for the owner's next start;
-// restartLater: the session is not idle or not verifiable now.
-const (
-	restartManual = "manual"
-	restartLater  = "later"
-)
+// Why a restart is not possible: restartLater when the session is not idle
+// or not verifiable now; any other value is a code of
+// ops.UsageMaintenanceRestartReasons: the launch cannot be repeated and
+// the update waits for the owner's next start.
+const restartLater = "later"
 
 // planCodexRestart verifies everything that does not need input: how the
 // launch can be repeated, the conversation and the idle lifecycle evidence.
@@ -195,14 +212,20 @@ const (
 // system shell -c string) resumes the same conversation is started again by
 // tmux. A non-empty reason types nothing.
 func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current monitorSession, launcher string) (codexRestartPlan, store.HarnessState, string) {
+	refuse := func(reason string) (codexRestartPlan, store.HarnessState, string) {
+		return codexRestartPlan{}, store.HarnessState{}, reason
+	}
 	host, _ := m.host.(codexRestartHost)
+	if host == nil {
+		return refuse("terminal")
+	}
 	lineage := maintenanceForegroundLineage(ctx, current)
-	if host == nil || len(lineage) < 2 || lineage[0].PID != current.process.pid || lineage[len(lineage)-1].PID != current.pane.PID {
-		return codexRestartPlan{}, store.HarnessState{}, restartManual
+	if len(lineage) < 2 || lineage[0].PID != current.process.pid || lineage[len(lineage)-1].PID != current.pane.PID {
+		return refuse("lineage")
 	}
 	for _, shell := range lineage[1:] {
 		if !maintenanceSystemShell(shell.PID) {
-			return codexRestartPlan{}, store.HarnessState{}, restartManual
+			return refuse("lineage")
 		}
 	}
 	paneProc := lineage[len(lineage)-1]
@@ -213,18 +236,22 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		if dir != nil {
 			_ = dir.Close()
 		}
-		return codexRestartPlan{}, store.HarnessState{}, restartLater
+		return refuse(restartLater)
 	}
 	args := procCommandArgs(dir)
 	_ = dir.Close()
+	if len(args) == 0 {
+		return refuse(restartLater)
+	}
 	if !ordinaryCodexArguments(args) {
-		return codexRestartPlan{}, store.HarnessState{}, restartManual
+		// Another subcommand or a remote connection.
+		return refuse(codexOptionsReason(args[1:]))
 	}
 	plan := codexRestartPlan{shellBirth: shellBirth, cwd: cwd,
 		shell: term.PaneRef{ID: current.pane.ID, PID: paneProc.PID, Command: filepath.Base(strings.TrimPrefix(paneProc.Args[0], "-"))}}
 	resumed, options, ok := parseCodexResume(args)
 	if !ok {
-		return codexRestartPlan{}, store.HarnessState{}, restartManual
+		return refuse(codexResumeReason(args))
 	}
 	plan.conversation = resumed
 	switch {
@@ -233,37 +260,44 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 			plan.conversation = codexOpenConversation(current.process.pid, current.process.profile)
 		}
 		typed, ok := codexRestartOptions(options)
-		if !ok || !codexTypedValue.MatchString(launcher) || !filepath.IsAbs(launcher) || procCwd(paneProc.PID) != cwd ||
-			!shellGivesProfile(paneProc.PID, current.process) {
-			return codexRestartPlan{}, store.HarnessState{}, restartManual
-		}
-		if !codexConversationID.MatchString(plan.conversation) {
-			// Without the exact conversation a restart would lose it.
-			return codexRestartPlan{}, store.HarnessState{}, restartManual
+		if reason := interactiveRestartReason(options, ok, launcher, procCwd(paneProc.PID) == cwd,
+			func() bool { return shellGivesProfile(paneProc.PID, current.process) }, plan.conversation); reason != "" {
+			return refuse(reason)
 		}
 		plan.args = append([]string{launcher, "resume", plan.conversation}, typed...)
-		plan.line = strings.Join(plan.args, " ")
+		plan.line = shellLine(plan.args)
 	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && plan.conversation == "":
 		// Started fresh by the pane's start script: the user's own shell
 		// runs the script's invocation again, resuming the conversation.
 		start, _, startOK := host.UsageMonitorStart(ctx, current.pane)
-		invocation, shell, ok := freshStartInvocation(paneProc.Args[2], "codex")
-		if !startOK || !ok || !sameStartCommand(start, paneProc.Args) || !lineage[0].Foreground() || procCwd(paneProc.PID) != cwd {
-			return codexRestartPlan{}, store.HarnessState{}, restartManual
+		if reason := startCommandReason(start, startOK, paneProc.Args); reason != "" {
+			return refuse(reason)
 		}
-		if _, ok := codexRestartOptions(invocation[1:]); !ok || !codexNoPositional(args) {
-			// A prompt in the script or added by the user's shell would be
-			// submitted again by the replay.
-			return codexRestartPlan{}, store.HarnessState{}, restartManual
+		switch {
+		case !lineage[0].Foreground():
+			return refuse("lineage")
+		case procCwd(paneProc.PID) != cwd:
+			return refuse("directory")
+		}
+		invocation, shell, ok := freshStartInvocation(paneProc.Args[2], "codex")
+		if !ok {
+			return refuse(startScriptReason(paneProc.Args[2], "codex", "", nil))
+		}
+		if _, ok := codexRestartOptions(invocation[1:]); !ok {
+			return refuse(codexOptionsReason(invocation[1:]))
+		}
+		if !codexNoPositional(args) {
+			// A prompt added by the user's shell would be submitted again.
+			return refuse("prompt")
 		}
 		for _, word := range invocation {
 			if !codexTypedValue.MatchString(word) {
-				return codexRestartPlan{}, store.HarnessState{}, restartManual
+				return refuse("start_not_plain")
 			}
 		}
 		plan.conversation = codexOpenConversation(current.process.pid, current.process.profile)
 		if !codexConversationID.MatchString(plan.conversation) {
-			return codexRestartPlan{}, store.HarnessState{}, restartManual
+			return refuse("conversation")
 		}
 		plan.fresh = true
 		plan.shell.Command = shell
@@ -272,14 +306,17 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		plan.args = append(append([]string{invocation[0]}, invocation[1:]...), "resume", plan.conversation)
 		plan.line = strings.Join(plan.args, " ")
 	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && paneProc.Foreground():
-		wrapped, ok := wrappedPane(ctx, current, "codex", plan.conversation, codexResumeOf)
-		if !ok || !codexConversationID.MatchString(plan.conversation) {
-			return codexRestartPlan{}, store.HarnessState{}, restartManual
+		if !codexConversationID.MatchString(plan.conversation) {
+			return refuse("conversation")
+		}
+		wrapped, reason := wrappedPane(ctx, current, "codex", plan.conversation, codexResumeOf)
+		if reason != "" {
+			return refuse(reason)
 		}
 		plan.respawn, plan.start, plan.startDir = true, wrapped.start, wrapped.dir
 		plan.args = args
 	default:
-		return codexRestartPlan{}, store.HarnessState{}, restartManual
+		return refuse("lineage")
 	}
 	plan.native = ops.UsageID("codex-thread", m.grant, plan.conversation)
 	evidence, ok := m.codexIdleEvidence(ctx, current, plan.native)
@@ -287,6 +324,82 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		return plan, evidence, restartLater
 	}
 	return plan, evidence, ""
+}
+
+// interactiveRestartReason names the first check of the interactive-shell
+// shape that refuses: the options (optionsOK from codexRestartOptions),
+// the launcher path, the shell's directory, its profile (asked last, it
+// reads the shell's environment) and the exact conversation. "" accepts.
+func interactiveRestartReason(options []string, optionsOK bool, launcher string, sameDir bool, sameProfile func() bool, conversation string) string {
+	switch {
+	case !optionsOK:
+		return codexOptionsReason(options)
+	case !codexTypedValue.MatchString(launcher) || !filepath.IsAbs(launcher):
+		return "launcher"
+	case !sameDir:
+		return "directory"
+	case !sameProfile():
+		return "profile"
+	case !codexConversationID.MatchString(conversation):
+		// Without the exact conversation a restart would lose it.
+		return "conversation"
+	}
+	return ""
+}
+
+// codexResumeReason names why a resume command line cannot be repeated.
+func codexResumeReason(args []string) string {
+	at := slices.Index(args, "resume")
+	if at > 1 {
+		for _, arg := range args[at+1:] {
+			if strings.HasPrefix(arg, "-") && arg != "--" {
+				return "options_around"
+			}
+		}
+	}
+	return "prompt"
+}
+
+// codexOptionsReason names the first launch argument that cannot be typed
+// again: a prompt, an option Minion does not retype, or a value it cannot
+// type. Only the option's name is reported, never its value.
+func codexOptionsReason(options []string) string {
+	for i := 0; i < len(options); i++ {
+		arg := options[i]
+		if arg == "--no-alt-screen" {
+			continue
+		}
+		if arg == "--" || !strings.HasPrefix(arg, "-") {
+			return "prompt"
+		}
+		flag, value, inline := strings.Cut(arg, "=")
+		switch flag {
+		case "-c", "--config", "-s", "--sandbox", "-m", "--model", "-a", "--ask-for-approval":
+		default:
+			return "option:" + reasonOptionName(flag)
+		}
+		if !inline {
+			i++
+			if i >= len(options) {
+				return "prompt"
+			}
+			value = options[i]
+		}
+		if !codexTypedValue.MatchString(value) && !codexQuotableValue.MatchString(value) ||
+			!standaloneOrdinaryLaunchOptions([]string{"codex", flag, value}) {
+			return "value:" + flag
+		}
+	}
+	return "prompt"
+}
+
+// reasonOptionName keeps an option name that a reason may carry, or a
+// neutral one.
+func reasonOptionName(flag string) string {
+	if ops.ValidRestartReason("option:" + flag) {
+		return flag
+	}
+	return "--option"
 }
 
 // shellGivesProfile: a command typed into the shell runs with the same home
@@ -445,7 +558,11 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	holder, holds := m.state.(interface {
 		HoldWrites(context.Context) (func(), error)
 	})
-	if !ok || !holds || !m.executor.monitorUnattended(ctx, original) || !host.UsageMonitorInputSupported() {
+	if !ok || !host.UsageMonitorInputSupported() {
+		// This terminal host cannot type into the session.
+		return m.manualRestart(result, "terminal")
+	}
+	if !holds || !m.executor.monitorUnattended(ctx, original) {
 		return result
 	}
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < harnessRestartExit+codexRestartConfirm+5*time.Second {
@@ -463,12 +580,10 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		return m.check(ctx) == "" && m.executor.checkPolicy(ctx, ops.Target{SessionName: name}, true) == nil
 	}
 	plan, evidence, reason := m.planCodexRestart(ctx, original, inst.Launcher)
-	if reason == restartManual {
-		// The update waits for the owner's next start of Codex.
-		if m.args.InstalledDetail {
-			result.Detail = ops.UsageMaintenanceRestartManual
-		}
-		return result
+	if reason != "" && reason != restartLater {
+		// The update waits for the owner's next start of Codex; the reason
+		// says which check refused the restart.
+		return m.manualRestart(result, reason)
 	}
 	if reason != "" || !shared(ctx, original.session.Name) {
 		return result
@@ -748,4 +863,16 @@ func codexNoPositional(args []string) bool {
 		}
 	}
 	return true
+}
+
+// manualRestart reports an installed update whose restart is left to the
+// owner, with the reason a newer Hub shows.
+func (m *usageMaintenanceRun) manualRestart(result ops.UsageMaintenanceResult, reason string) ops.UsageMaintenanceResult {
+	if m.args.InstalledDetail {
+		result.Detail = ops.UsageMaintenanceRestartManual
+		if ops.ValidRestartReason(reason) {
+			result.Reason = reason
+		}
+	}
+	return result
 }

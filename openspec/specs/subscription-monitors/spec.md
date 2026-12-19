@@ -1065,6 +1065,15 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 <!-- transition {"id":"subscription-monitors.codex-restart-guarded","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"restart-codex","outcome":"refused","stay":"The update stays installed for the next start or pass.","expect":{"quitTyped":0},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_codex_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped","via":["test"],"logs":[],"noLog":"The fixture records every typed line; the test reads it."} -->
 
+#### Scenario: Name why a Codex restart is left to the owner
+
+- **WHEN** a Codex restart is refused because the launch cannot be repeated (another program in between, a prompt, an option or value that cannot be typed, options around resume, launcher, directory, profile, conversation, the start command, or no terminal support)
+- **THEN** a Hub that asked for details receives installed with restart_manual and a closed reason code naming at most an option; it stores the code and monitor Details show one plain sentence for it; an older Hub ignores the code and an older Worker's result keeps the generic sentence
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestCodexRestartReasonsNameTheRefusingCheck](../../../internal/worker/agent/usage_maintenance_restart_reasons_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-restart-reason","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"restart-codex","outcome":"reason-named","stay":"The update stays installed for the owner's next start.","expect":{"quitTyped":0,"valuesInReason":false,"olderHubDetail":"restart_manual"},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance","migration:hub/0075_usage_update_reason"],"paths":["internal/ops/usage_maintenance.go","internal/hub/store/usage_maintenance.go","internal/hub/web/page_usage_monitors.go","internal/worker/agent/usage_maintenance_respawn_linux.go"],"test":"internal/worker/agent/usage_maintenance_restart_reasons_linux_test.go::TestCodexRestartReasonsNameTheRefusingCheck","via":["test"],"logs":[],"noLog":"The result and the stored row carry the code; the tests read both."} -->
+
 #### Scenario: Resume a Codex that its start script started fresh
 
 - **WHEN** the pane's start script ran Codex once without a conversation, directly or through a nested login shell, and ends in exec of a login shell, and the idle Codex holds exactly one conversation that the lifecycle evidence confirms

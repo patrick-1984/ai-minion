@@ -7061,6 +7061,9 @@
           "status": {
             "type": "string"
           },
+          "update_reason": {
+            "type": "string"
+          },
           "update_status": {
             "type": "string"
           },

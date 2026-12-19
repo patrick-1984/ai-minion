@@ -160,6 +160,10 @@ func maintenanceRetry(status string) time.Duration {
 // selected monitor. In particular a successful installation on disk alone
 // cannot change the foreground process binding.
 func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.UsageMaintenanceResult, now time.Time) error {
+	// A restart reason only explains: one this Hub does not know (a newer
+	// Worker) is dropped, never a reason to refuse the result.
+	workerReason := r.Reason
+	r.Reason = ""
 	if r.Status != "offline" && r.Status != "worker_update" {
 		if err := r.Validate(); err != nil {
 			return err
@@ -206,18 +210,23 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 		if r.Status == "unsupported" && r.Detail != "" {
 			status = r.Detail
 		}
+		reason := ""
 		if r.Status == "installed" && r.Detail == ops.UsageMaintenanceRestartManual {
-			// Installed; the session updates at the owner's next start.
+			// Installed; the session updates at the owner's next start. An
+			// older Worker names no reason.
 			status = "installed_manual"
+			if ops.ValidRestartReason(workerReason) {
+				reason = workerReason
+			}
 		}
-		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_status=?,last_update_check=?,next_update=?,
+		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_status=?,update_reason=?,last_update_check=?,next_update=?,
 			running_version=?,available_version=?,update_attempt='',update_until=0,update_sent=0,
 			handoff_previous_binding=?,handoff_until=?,
 			status=CASE WHEN ?<>'' THEN 'handoff_pending' ELSE status END,
 			binding=?,revision=?,next_check=CASE WHEN ?='resumed' THEN ? ELSE next_check END,
 			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END
 			WHERE session_id=? AND revision=? AND update_attempt=?`,
-			status, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion,
+			status, reason, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion,
 			previousBinding, handoffUntil, previousBinding, binding, revision,
 			r.Status, now.Add(usageHandoffRetry).UnixMilli(), r.Status, j.SessionID, j.Revision, j.AttemptID)
 		return err

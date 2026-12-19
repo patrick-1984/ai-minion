@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -518,6 +519,9 @@ func (m usageMonitorView) MaintenanceLabel() string {
 		}
 		return "Update installed; restarts when the session is idle."
 	case "installed_manual":
+		if why := restartReasonText(m.UpdateReason, usagePage{}.Harness(m.Harness)); why != "" {
+			return "Update installed. Not restarted: " + why + ". It updates at its next start."
+		}
 		return "Update installed. Started by a command Minion cannot repeat; it updates at its next start."
 	case "resumed":
 		if m.Harness == "codex" {
@@ -628,4 +632,49 @@ func setUsageMonitor(r *http.Request, c OpCaller) (string, bool) {
 		return "The Hub could not confirm the requested monitoring change.", false
 	}
 	return "", result.ClearUnresolved
+}
+
+// restartReasonText is the plain sentence of a restart reason code from
+// the Worker; an unknown code (a newer Worker) or none gives "". It
+// names at most an option, never a value, path or id.
+func restartReasonText(reason, harness string) string {
+	if !ops.ValidRestartReason(reason) {
+		return ""
+	}
+	code, option, _ := strings.Cut(reason, ":")
+	switch code {
+	case "lineage":
+		return "another program runs between the terminal and " + harness
+	case "prompt":
+		return harness + " was started with a prompt or argument that would run again"
+	case "option":
+		return harness + " was started with an option Minion does not type again (" + option + ")"
+	case "value":
+		return harness + " was started with an option Minion cannot type again (" + option + ")"
+	case "options_around":
+		return harness + " was started with options both before and after resume"
+	case "launcher":
+		return "the path of the " + harness + " launcher cannot be typed"
+	case "directory":
+		return "the shell is in another directory than " + harness
+	case "profile":
+		return "the shell would start " + harness + " with another home or profile"
+	case "conversation":
+		return "the exact conversation is not known"
+	case "start_unreadable":
+		return "the terminal's start command cannot be read"
+	case "start_mismatch":
+		return "the terminal's start command does not match the running process"
+	case "start_invocations":
+		return "the terminal's start command runs " + harness + " more than once"
+	case "start_not_plain":
+		return "the terminal's start command runs " + harness + " in a way Minion cannot repeat"
+	case "start_no_shell":
+		return "the terminal's start command does not end in a login shell"
+	case "start_other":
+		return "the terminal's start command resumes another conversation"
+	case "terminal":
+		return "this terminal host cannot type into the session"
+	}
+	return ""
 }
