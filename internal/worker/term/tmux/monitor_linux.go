@@ -363,7 +363,15 @@ func (h *Host) QuitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, nam
 	erased := false
 	for {
 		if !erased {
-			erased = h.sendGuarded(clean, tgt, guard(typed, typedRow), erase, "removal of the harness exit command") == nil
+			// Only an explicit refusal proves that no key was queued and
+			// allows another try. Without a clear answer the keys may be
+			// on their way: never a second batch, the outcome is unknown.
+			switch err := h.sendGuarded(clean, tgt, guard(typed, typedRow), erase, "removal of the harness exit command"); {
+			case err == nil:
+				erased = true
+			case !errors.Is(err, term.ErrPaneChanged):
+				return err
+			}
 		} else if out, err := h.runKeepOutput(clean, nil, "display-message", "-p", "-t", tgt, guard(cursor, row)); err == nil && strings.TrimSpace(string(out)) == "1" {
 			return term.ErrPaneChanged
 		}

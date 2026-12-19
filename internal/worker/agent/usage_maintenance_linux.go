@@ -172,6 +172,14 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 	if m.sameSelection() && m.receipt.Phase == "resumed" && m.receipt.Attempt == m.args.AttemptID {
 		return m.confirmClaudeResume(ctx)
 	}
+	if m.sameSelection() && m.receipt.Phase == "resumed" && m.receipt.NewBinding != "" {
+		// The restart of this selection was confirmed and the answer did
+		// not arrive: the Hub asks again for the old process. While the
+		// confirmed successor still runs, the stored receipt answers.
+		if result, ok := m.storedClaudeResume(ctx); ok {
+			return result
+		}
+	}
 	current, status := m.locate(ctx, true)
 	if status != "" {
 		return maintenanceResult(status, maintenanceLaunchConfig)
@@ -656,6 +664,37 @@ func (m *usageMaintenanceRun) rearmed() bool {
 
 func (m *usageMaintenanceRun) receiptStale() bool {
 	return m.receipt.StartedAt > 0 && time.Since(time.Unix(0, m.receipt.StartedAt)) > restartLateAfter
+}
+
+// storedClaudeResume answers a later attempt for a selection whose restart
+// this Worker already confirmed (the receipt says "resumed" with the binding
+// of the new process). Nothing is typed and nothing is confirmed anew: the
+// process in the pane must be exactly the one of the receipt (its binding
+// names pid and birth), in the same pane and installation, verified to run
+// the release of the receipt. The receipt is then saved for this attempt.
+// Otherwise ok is false and the caller goes on as without the receipt.
+func (m *usageMaintenanceRun) storedClaudeResume(ctx context.Context) (ops.UsageMaintenanceResult, bool) {
+	r := m.receipt
+	current, status := m.locate(ctx, false)
+	if status != "" || m.check(ctx) != "" || maintenancePane(current) != r.Pane ||
+		current.process.binding(current.session, current.pane, "claude") != r.NewBinding {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	install, detail := readClaudeMaintenance(ctx, current)
+	if detail != "" || r.Available == "" || install.running != r.Available || install.installID() != r.Install {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	running, ok := verifiedRunningClaude(ctx, current, install, claudeReleaseHashes(ctx, r.Available))
+	if !ok {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	_ = running.Close()
+	next := r
+	next.Attempt = m.args.AttemptID
+	if m.check(ctx) != "" || !m.save(ctx, next) {
+		return ops.UsageMaintenanceResult{}, false
+	}
+	return ops.UsageMaintenanceResult{Status: "resumed", Binding: r.NewBinding, RunningVersion: r.Available, AvailableVersion: r.Available}, true
 }
 
 // lateClaudeResume settles a "restarting" receipt of an earlier attempt

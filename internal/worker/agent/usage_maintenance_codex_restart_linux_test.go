@@ -328,6 +328,31 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 		if err != nil || receipt.Phase != "resumed" || receipt.NewBinding != confirmed || receipt.OldBinding == confirmed {
 			t.Fatalf("%s: receipt after the restart = %+v, %v", name, receipt, err)
 		}
+		// The Worker confirmed and stored the restart, but its answer did
+		// not arrive: the Hub asks again, as a new attempt, for the process
+		// that quit. The stored receipt answers; nothing is typed.
+		a.Revision, a.Monitor.Binding, a.AttemptID = receipt.Revision, receipt.OldBinding, ops.NewUUIDv7()
+		stored := maintenanceAfterInstall(t, ex, owner, a)
+		if stored.Status != "resumed" || stored.Binding != confirmed || stored.RunningVersion != available || quits() != 3 {
+			t.Fatalf("%s: follow-up after a stored confirmation = %+v, /quit typed %d times", name, stored, quits())
+		}
+		if receipt, err = state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID); err != nil ||
+			receipt.Phase != "resumed" || receipt.NewBinding != confirmed || receipt.Attempt != a.AttemptID {
+			t.Fatalf("%s: receipt after the follow-up = %+v, %v", name, receipt, err)
+		}
+		// Another process than the confirmed one is not answered from it.
+		wrong := receipt
+		wrong.NewBinding = ops.UsageID("another-process")
+		if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, receipt, wrong); err != nil || !ok {
+			t.Fatalf("%s: change the receipt: %v", name, err)
+		}
+		a.AttemptID = ops.NewUUIDv7()
+		if other := maintenanceAfterInstall(t, ex, owner, a); other.Status == "resumed" || quits() != 3 {
+			t.Fatalf("%s: a stored confirmation of another process answered: %+v", name, other)
+		}
+		if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, wrong, receipt); err != nil || !ok {
+			t.Fatalf("%s: put the receipt back: %v", name, err)
+		}
 		lost := receipt
 		lost.Phase, lost.NewBinding = "restarting", ""
 		if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, receipt, lost); err != nil || !ok {

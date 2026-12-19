@@ -579,6 +579,35 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 					t.Fatalf("receipt of the exit = %+v, %v", receipt, err)
 				}
 			}
+			switch tc.name {
+			case "leaves", "in_place", "no_offer_exits":
+				// The confirmation was stored but its answer did not
+				// arrive: the Hub asks again, as a new attempt, for the
+				// process it knows. The stored receipt answers for the
+				// successor that still runs; nothing is typed again.
+				typedBefore, _ := os.ReadFile(filepath.Join(home, "restart.fixture"))
+				a.AttemptID = ops.NewUUIDv7()
+				a.Monitor.ExpiresAt = time.Now().Add(45 * time.Second).UnixMilli()
+				stored := maintenanceTestCall(t, ex, owner, a)
+				typedAfter, _ := os.ReadFile(filepath.Join(home, "restart.fixture"))
+				receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+				if err != nil || stored.Status != "resumed" || stored.Binding != got.Binding || stored.RunningVersion != maintenanceClaudeNew ||
+					string(typedAfter) != string(typedBefore) || receipt.Phase != "resumed" || receipt.Attempt != a.AttemptID {
+					t.Fatalf("follow-up after a stored confirmation = %+v, receipt %+v, typed %q, %v", stored, receipt, typedAfter, err)
+				}
+				// A receipt that names another process does not answer.
+				wrong := receipt
+				wrong.NewBinding = ops.UsageID("another-process")
+				if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, receipt, wrong); err != nil || !ok {
+					t.Fatalf("change the receipt: %v", err)
+				}
+				a.AttemptID = ops.NewUUIDv7()
+				other := maintenanceTestCall(t, ex, owner, a)
+				typedAfter, _ = os.ReadFile(filepath.Join(home, "restart.fixture"))
+				if tc.name != "in_place" && other.Status == "resumed" || string(typedAfter) != string(typedBefore) {
+					t.Fatalf("a stored confirmation of another process answered: %+v, typed %q", other, typedAfter)
+				}
+			}
 			restarted := tc.wanted == "resumed" || tc.name == "stuck" || tc.name == "busy_shell" || tc.name == "alone_ended" || tc.name == "late_stuck"
 			typed := "/restart\n"
 			switch {

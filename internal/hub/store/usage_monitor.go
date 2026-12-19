@@ -504,8 +504,29 @@ func suspendRestoredUsageMonitors(ctx context.Context, db *sql.DB) error {
 	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='usage_monitors')`).Scan(&exists); err != nil || !exists {
 		return err
 	}
-	_, err := db.ExecContext(ctx, `UPDATE usage_monitors SET
+	if _, err := db.ExecContext(ctx, `UPDATE usage_monitors SET
 		status=CASE WHEN next_check>0 THEN 'paused' ELSE status END,
-		next_check=0,attempt_id='',attempt_until=0`)
-	return err
+		next_check=0,attempt_id='',attempt_until=0`); err != nil {
+		return err
+	}
+	// Nor can it bring a retired selection back by itself: what a
+	// retirement left of a pending update is removed, and the hold of an
+	// unconfirmed restart is used up (recoverRetiredRestarts). An archive
+	// of an earlier release may lack these columns.
+	for _, set := range []struct{ column, statement string }{
+		{"last_update_check", `UPDATE usage_monitors SET last_update_check=0,running_version='',available_version='',next_update=0`},
+		{"update_hold_until", `UPDATE usage_monitors SET update_hold_until=1`},
+	} {
+		var present bool
+		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pragma_table_info('usage_monitors') WHERE name=?)`, set.column).Scan(&present); err != nil {
+			return err
+		}
+		if !present {
+			continue
+		}
+		if _, err := db.ExecContext(ctx, set.statement); err != nil {
+			return err
+		}
+	}
+	return nil
 }
