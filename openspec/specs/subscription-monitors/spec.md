@@ -1110,6 +1110,33 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 <!-- transition {"id":"subscription-monitors.claude-cleared-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-claude","outcome":"resumed","guard":"the process holds another conversation than its start command","expect":{"heldConversationResumed":true,"startsOnNewRelease":1},"source":["code:internal/worker/agent/usage_maintenance_claude_registry_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_respawn_linux.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_claude_registry_linux_test.go::TestClaudeStartCommandForHeldConversation","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
 
+#### Scenario: Keep the selection while a sent restart is not confirmed
+
+- **WHEN** a restart was sent and the Worker could not confirm it in time, and the session then reports another process with the same name, harness, provider and account
+- **THEN** for two hours the Hub does not retire the monitor or switch its updates off; the follow-up is dispatched with the earlier selection, only the Worker's verified answer moves the monitor to the new process, any other answer or the end of the two hours restores the ordinary rule, and a monitor that was retired this way within a day is taken up once for one such follow-up
+
+[Source](../../../internal/hub/store/usage_maintenance.go) · [TestUsageMaintenanceUnconfirmedRestartKeepsSelectionOverReplacedProcess](../../../internal/hub/store/usage_maintenance_test.go)
+
+<!-- transition {"id":"subscription-monitors.unconfirmed-restart-hold","from":"maintenance.claimed","to":"maintenance.claimed","actor":"hub","event":"session-reports-new-process","outcome":"selection-kept","stay":"The monitor keeps its selection for the Worker's follow-up.","expect":{"retiredWhileHeld":false,"otherAccountRetired":true,"holdHours":2},"source":["code:internal/hub/store/usage_maintenance.go","migration:hub/0076_usage_update_hold","scheduler:usage_maintenance"],"paths":["internal/hub/store/usage_monitor.go"],"test":"internal/hub/store/usage_maintenance_test.go::TestUsageMaintenanceUnconfirmedRestartKeepsSelectionOverReplacedProcess","via":["test"],"logs":[],"noLog":"The test reads the stored monitor after each report and answer."} -->
+
+#### Scenario: Start Claude Code again with the model and effort it had
+
+- **WHEN** a managed Claude Code without a restart offer leaves through its exit command so that its terminal's start command runs again
+- **THEN** the start command names the model and effort shown in the session's status row directly after the resumed conversation, exactly once, and the new process is confirmed only with these; a status row that cannot be read, or a start command that names another model or effort, types nothing
+
+[Source](../../../internal/worker/agent/usage_maintenance_claude_registry_linux.go) · [TestClaudeStartCommandKeepsModelAndEffort](../../../internal/worker/agent/usage_maintenance_claude_registry_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.claude-exit-keeps-model","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-claude","outcome":"resumed","guard":"no restart offer; the start command resumes the conversation","expect":{"modelKept":true,"modelNamedTimes":1,"keysOnUnreadableStatus":0},"source":["code:internal/worker/agent/usage_maintenance_claude_registry_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/agent/usage_maintenance_respawn_linux.go","internal/worker/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_claude_registry_linux_test.go::TestClaudeStartCommandKeepsModelAndEffort","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
+#### Scenario: Send Codex its exit command and Enter apart
+
+- **WHEN** the Worker makes an idle managed Codex leave
+- **THEN** the command and Enter are sent apart, each under the guard of the editor row, because Codex reads a burst of keys as pasted text; when Enter is refused the typed command is removed again and the restart counts as not started only once the empty editor is seen
+
+[Source](../../../internal/worker/term/tmux/monitor_linux.go) · [TestUsageMaintenanceCodexRestartsIdleManagedSession](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-exit-paced","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-codex","outcome":"resumed","guard":"the exit command and Enter are sent apart","expect":{"commandLeftInEditor":false,"submittedOnce":true},"source":["code:internal/worker/term/tmux/monitor_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_codex_restart_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRestartsIdleManagedSession","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
 #### Scenario: Accept only launch options that can be typed unchanged
 
 - **WHEN** the running Codex was started with a prompt, an argument after --, a value that needs quoting, shell syntax, an unaccepted or routing option, or by a non-interactive shell

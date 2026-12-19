@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.35.36
+
+- The exit command now reaches Codex. v0.35.34 and v0.35.35 typed `/quit` and Enter in one burst, which Codex reads as pasted text: the command stayed in the editor and Codex kept running. The command and Enter are now sent half a second apart, each only while the editor row is as expected. If Enter cannot be sent, the typed command is removed again.
+- A Claude Code session that is updated by leaving and starting again keeps its model and effort. v0.35.35 ran the terminal's start command unchanged, so a session switched to another model came back on the launcher's default. The start command now names the model and effort shown in the session's status row; a status row that cannot be read, or a start command that names another model, leaves the session as it is.
+- A restart that is not confirmed in time no longer ends with a paused monitor. In v0.35.35 the Hub retired such a monitor ("Monitoring stopped", automatic updates off) as soon as the session reported its new process, and the owner had to resume it. For two hours after an unconfirmed restart the Hub now keeps the monitor and only the Worker's verified answer moves it to the new process. A monitor paused this way within the last day is taken up again by itself, once.
+- After a start command that first waits for the workspace to be ready, the Worker waits longer for the new session (up to about 45 seconds instead of 25) before it reports the restart as not confirmed yet.
+- This release updates the Hub image, the Linux Worker archives and the Linux packages.
+
 ## v0.35.35
 
 - A managed Codex session whose screen has no rule under the editor (a new conversation in Codex 0.178: the editor is followed by the status row and the hint) is now recognised as having an empty editor by one of Codex's own placeholder texts, so its update restart no longer waits with "the editor holds text or the screen is not at rest".

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -34,9 +35,9 @@ const (
 	harnessRestartExit = 5 * time.Second
 	// codexRestartConfirm bounds the wait for the resumed conversation.
 	codexRestartConfirm = 10 * time.Second
-	// harnessRespawnConfirm bounds it when tmux runs the pane's start
-	// command again, which can prepare an environment first.
-	harnessRespawnConfirm = 25 * time.Second
+	// harnessRespawnConfirmMin is the least time a request must leave for
+	// the confirmation after tmux ran the pane's start command again.
+	harnessRespawnConfirmMin = 25 * time.Second
 	// codexComposerPrompt is the prompt of Codex's editor row.
 	codexComposerPrompt = "› "
 )
@@ -72,6 +73,23 @@ type codexRestartPlan struct {
 // codexBeforeFinalCheck runs, in tests only, between the verification and
 // the final check under the store write lock.
 var codexBeforeFinalCheck func()
+
+// harnessRespawnConfirm bounds the confirmation after tmux ran the pane's
+// start command again. Such a command can prepare an environment or wait
+// for a service first (a workbench start does), so the harness appears much
+// later than after a restart in place. Tests shorten it.
+var harnessRespawnConfirm = 60 * time.Second
+
+// respawnConfirmWindow is harnessRespawnConfirm within what the request
+// still allows: a Hub that grants less time gets a shorter window, never
+// less than the request was checked for before the keys.
+func respawnConfirmWindow(ctx context.Context) time.Duration {
+	window := harnessRespawnConfirm
+	if deadline, ok := ctx.Deadline(); ok {
+		window = min(window, time.Until(deadline)-3*time.Second)
+	}
+	return max(window, min(harnessRespawnConfirm, harnessRespawnConfirmMin))
+}
 
 // codexRestartQuiet is codexRestartIdle; tests shorten it.
 var codexRestartQuiet = codexRestartIdle
@@ -721,13 +739,15 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	if !shared(ctx, original.session.Name) {
 		return m.waiting(result, "wait_shared")
 	}
-	if deadline, _ := ctx.Deadline(); plan.respawn && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirm+5*time.Second {
+	if deadline, _ := ctx.Deadline(); plan.respawn && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirmMin+5*time.Second {
 		return result
 	}
 	unlock, err := m.executor.locks.Lock(ctx, PaneKey(original.pane.ID), 0)
 	if err != nil {
 		return result
 	}
+	// The pane lock is given up before the long wait after a respawn.
+	unlock = sync.OnceFunc(unlock)
 	defer unlock()
 	// screen: the last verification stopped at the editor or screen check.
 	screen := false
@@ -823,13 +843,17 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	if plan.respawn {
 		// tmux runs the pane's own start command again in the same pane.
 		err = host.RespawnUsageMonitor(ctx, plan.shell, checked.session.HostID, checked.session.Name, plan.start, plan.startDir)
-		confirm = harnessRespawnConfirm
+		confirm = respawnConfirmWindow(ctx)
 	} else {
 		err = host.ResumeUsageMonitorShell(ctx, plan.shell, checked.session.HostID, checked.session.Name, plan.line)
 	}
 	release()
 	if err != nil {
 		return result
+	}
+	if plan.respawn {
+		// Nothing more is typed: the pane is free during the long wait.
+		unlock()
 	}
 	return m.confirmCodexResume(ctx, checked, plan, sent, confirm)
 }

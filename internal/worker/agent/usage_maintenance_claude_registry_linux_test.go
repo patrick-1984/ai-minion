@@ -10,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 )
 
@@ -145,4 +146,91 @@ func TestClaudeStartCommandForHeldConversation(t *testing.T) {
 	if _, ok := startResumeID(script+"; claude --resume "+named, "claude", claudeResumeOf); ok {
 		t.Error("a start script with two invocations names a conversation")
 	}
+}
+
+// The status row under the editor tells the model and effort of the session
+// only in the measured form; the start command then names them directly
+// after the resume id, once, and nothing else changes.
+func TestClaudeStartCommandKeepsModelAndEffort(t *testing.T) {
+	screen := func(status string) ops.Screen {
+		return ops.Screen{Lines: []string{"header", "", "──── wb-5 ─", "❯\u00a0", "─────", status, "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents"}}
+	}
+	for status, want := range map[string]claudeStartOptions{
+		"  Haiku 5.5 medium · wb-5": {model: "haiku", effort: "medium"},
+		"  Opus 5.5 medium · wb-5":  {model: "opus", effort: "medium"},
+		"  Haiku 5.5 medium · nh":   {model: "haiku", effort: "medium"},
+		"  Sonnet 5 xhigh · a b":    {model: "sonnet", effort: "xhigh"},
+		"  Fable 5.2 max · x":       {model: "fable", effort: "max"},
+	} {
+		if got, ok := claudeStatusOptions(screen(status), 3); !ok || got != want {
+			t.Errorf("status row %q = %+v, %v", status, got, ok)
+		}
+	}
+	for _, status := range []string{
+		"  Opus 5.5 (1M context) medium · wb-5", "  Opus 5.5 [1m] medium · wb-5", "  Nova 5.5 medium · wb-5", "  Opus 5.5 · wb-5",
+		"  Opus medium · wb-5", "  Opus 5.5 extreme · wb-5", "  Opus 5.5 medium", "  opus 5.5 medium · wb-5", "", "  Haiku 5.5 medium ·",
+	} {
+		if got, ok := claudeStatusOptions(screen(status), 3); ok {
+			t.Errorf("status row %q read as %+v", status, got)
+		}
+	}
+	// No status row at all: the mode row follows the editor's rule.
+	if _, ok := claudeStatusOptions(ops.Screen{Lines: []string{"❯ ", "─────", "  ⏵⏵ auto mode on"}}, 0); ok {
+		t.Error("a screen without a status row told a model")
+	}
+
+	const named, held = "385ba768-fb74-48f2-8108-62f7db4829bb", "5231dc71-a003-4bc4-9ae9-64efd85d1014"
+	script := strings.Replace(measuredStartScript("claude", "claude --resume "+named), "3f2b8c1e-5d4a-4c7b-9e2f-0a1b2c3d4e5f", named, 1)
+	plan := paneRespawn{id: named, argv0: "bash", script: script}
+	keeps := claudeStartOptions{model: "haiku", effort: "medium"}
+	// The conversation unchanged: only the four words are new.
+	words, ok := plan.restarting("claude", named, keeps, claudeResumeOf)
+	want := strings.Replace(script, "claude --resume "+named, "claude --resume "+named+" --model haiku --effort medium", 1)
+	if !ok || len(words) != 1 || words[0] != want || len(want) != len(script)+len(" --model haiku --effort medium") {
+		t.Fatalf("start command keeping the model = %q, %v", words, ok)
+	}
+	// A second update finds them there and adds nothing.
+	again := paneRespawn{id: named, argv0: "bash", script: want}
+	if words, ok := again.restarting("claude", named, keeps, claudeResumeOf); !ok || words != nil {
+		t.Fatalf("a start command that names them already = %q, %v", words, ok)
+	}
+	// Another conversation and the model together.
+	words, ok = plan.restarting("claude", held, keeps, claudeResumeOf)
+	if both := strings.ReplaceAll(want, named, held); !ok || len(words) != 1 || words[0] != both {
+		t.Fatalf("start command for the held conversation keeping the model = %q, %v", words, ok)
+	}
+	if launch, ok := parseClaudeMaintenanceArgs(mustInvocation(t, words[0])); !ok || launch.resume != held || launch.model != "haiku" || launch.effort != "medium" {
+		t.Fatalf("the new invocation = %+v, %v", launch, ok)
+	}
+	for name, tc := range map[string]struct {
+		script string
+		keeps  claudeStartOptions
+	}{
+		"another model":      {strings.Replace(script, "--resume", "--model opus --effort medium --resume", 1), keeps},
+		"another effort":     {strings.Replace(script, "--resume", "--model haiku --effort high --resume", 1), keeps},
+		"only the model":     {strings.Replace(script, "--resume", "--model haiku --resume", 1), keeps},
+		"unknown model":      {script, claudeStartOptions{model: "nova;id", effort: "medium"}},
+		"unknown effort":     {script, claudeStartOptions{model: "haiku", effort: "extreme"}},
+		"model without both": {script, claudeStartOptions{model: "haiku"}},
+		"id also in a path":  {strings.Replace(script, "{ command -v", "{ cd /srv/"+named+" && command -v", 1), keeps},
+	} {
+		if words, ok := (paneRespawn{id: named, argv0: "bash", script: tc.script}).restarting("claude", named, tc.keeps, claudeResumeOf); ok {
+			t.Errorf("%s: accepted as %q", name, words)
+		}
+	}
+	// The resume id written with "=": the words still follow it.
+	equals := paneRespawn{id: named, argv0: "bash", script: "claude --resume=" + named + "; exec bash -l"}
+	if words, ok := equals.restarting("claude", named, keeps, claudeResumeOf); !ok || len(words) != 1 ||
+		words[0] != "claude --resume="+named+" --model haiku --effort medium; exec bash -l" {
+		t.Fatalf("start command with --resume=<id> = %q, %v", words, ok)
+	}
+}
+
+func mustInvocation(t *testing.T, script string) []string {
+	t.Helper()
+	words, ok := startInvocation(script, "claude")
+	if !ok {
+		t.Fatalf("no single invocation in %q", script)
+	}
+	return words
 }

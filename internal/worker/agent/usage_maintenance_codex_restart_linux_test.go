@@ -83,6 +83,11 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	// The shell function shape of a workbench: a -c value with double quotes.
 	srv.SendKeys(session, launcher+` -c 'sandbox_mode="danger-full-access"'`, "Enter")
 	srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+	// Another one left alone, for a command that is typed and not submitted.
+	unsettled := srv.NewSession("codex-unsettled", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+	srv.WaitFor(unsettled, "$", 5*time.Second)
+	srv.SendKeys(unsettled, launcher, "Enter")
+	srv.WaitFor(unsettled, "Codex fixture "+running, 5*time.Second)
 	// A session left alone: no lifecycle evidence is ever recorded for it.
 	quiet := srv.NewSession("codex-quiet", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
 	srv.WaitFor(quiet, "$", 5*time.Second)
@@ -281,6 +286,30 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 		t.Fatalf("/quit was typed %d times", strings.Count(string(quits), "\n"))
 	}
 
+	// The command is typed and its Enter is refused, because the editor row
+	// does not show exactly the command at that moment. The command is taken
+	// out of the editor again and nothing was started: the receipt says
+	// "installed", Codex runs on and its editor is empty. The next attempt
+	// restarts it.
+	maintenanceTestWrite(t, filepath.Join(home, "codex-quit-unsettled.fixture"), nil, 0o600)
+	typed, _ := call("codex-unsettled")
+	shown := srv.Capture(unsettled)
+	if typed != installed || strings.Contains(shown, "/quit") || !strings.Contains(shown, "Codex fixture "+running) || !strings.Contains(shown, "Ask Codex to do anything") {
+		t.Fatalf("a command that was not submitted = %+v, screen:\n%s", typed, shown)
+	}
+	if quits, _ := os.ReadFile(filepath.Join(home, "quit.fixture")); strings.Count(string(quits), "\n") != 2 {
+		t.Fatalf("/quit was submitted %d times", strings.Count(string(quits), "\n"))
+	}
+	if err := os.Remove(filepath.Join(home, "codex-quit-unsettled.fixture")); err != nil {
+		t.Fatal(err)
+	}
+	if next, _ := call("codex-unsettled"); next.Status != "resumed" || next.RunningVersion != available || next.Binding == "" {
+		t.Fatalf("after the removed draft = %+v, screen:\n%s", next, srv.Capture(unsettled))
+	}
+	if quits, _ := os.ReadFile(filepath.Join(home, "quit.fixture")); strings.Count(string(quits), "\n") != 3 {
+		t.Fatalf("/quit was submitted %d times", strings.Count(string(quits), "\n"))
+	}
+
 	// A restart that was typed and whose confirmation was lost: the receipt
 	// still says "restarting" and the Hub still names the process that
 	// quit. A later attempt on a fresh receipt only waits. Once the receipt
@@ -312,7 +341,7 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 		restartLateAfter = 0
 		a.AttemptID = ops.NewUUIDv7()
 		late := maintenanceAfterInstall(t, ex, owner, a)
-		if late.Status != "resumed" || late.Binding != confirmed || late.RunningVersion != available || quits() != 2 {
+		if late.Status != "resumed" || late.Binding != confirmed || late.RunningVersion != available || quits() != 3 {
 			t.Fatalf("%s: late confirmation = %+v, /quit typed %d times", name, late, quits())
 		}
 		if settled, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID); err != nil ||
@@ -333,7 +362,7 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 		t.Fatalf("rewind the receipt: %v", err)
 	}
 	a.Revision, a.Monitor.Binding, a.AttemptID = other.Revision, other.OldBinding, ops.NewUUIDv7()
-	if late := maintenanceAfterInstall(t, ex, owner, a); late.Status != "uncertain" || quits() != 2 {
+	if late := maintenanceAfterInstall(t, ex, owner, a); late.Status != "uncertain" || quits() != 3 {
 		t.Fatalf("another command line was confirmed late: %+v", late)
 	}
 
@@ -359,7 +388,7 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	restartLateAfter = 2 * time.Minute
 	again := withoutWait(maintenanceAfterInstall(t, ex, owner, a))
 	settled, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
-	if err != nil || again.Status != "installed" || again.RunningVersion != running || settled.Phase == "restarting" || !settled.Rearmed || quits() != 2 {
+	if err != nil || again.Status != "installed" || again.RunningVersion != running || settled.Phase == "restarting" || !settled.Rearmed || quits() != 3 {
 		t.Fatalf("a restart that never happened = %+v, receipt %+v, /quit typed %d times, %v", again, settled, quits(), err)
 	}
 	// That happens once per selection. A second unconfirmed restart of it
@@ -374,7 +403,7 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 		a.AttemptID = ops.NewUUIDv7()
 		observed := maintenanceAfterInstall(t, ex, owner, a)
 		kept, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
-		if err != nil || observed.Status != "uncertain" || kept != second || quits() != 2 {
+		if err != nil || observed.Status != "uncertain" || kept != second || quits() != 3 {
 			t.Fatalf("a second restart that never happened = %+v, receipt %+v, /quit typed %d times, %v", observed, kept, quits(), err)
 		}
 	}

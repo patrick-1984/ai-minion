@@ -238,7 +238,7 @@ func resumeUsageMonitor(ctx context.Context, tx *sql.Tx, old MonitorJob, row ops
 	}
 	return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET
 		binding=?,account_id=?,provider=?,auth_mode=?,private_prompt=?,revision=?,status='pending',next_check=?,last_check=0,
-		update_status='off',update_reason='',last_update_check=0,running_version='',available_version='',next_update=0,
+		update_status='off',update_reason='',last_update_check=0,running_version='',available_version='',next_update=0,update_hold_until=0,
 		next_clear=CASE WHEN keep_small=1 AND clear_status<>'uncertain' AND ?>0 THEN ? ELSE 0 END
 		WHERE owner_id=? AND worker_id=? AND session_id=? AND revision=?
 		AND attempt_id='' AND update_attempt='' AND clear_attempt='' AND auto_update=0 AND next_check=0`,
@@ -396,8 +396,21 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time
 	}
 	if row.Name != job.Name || row.Harness != "" && row.Harness != job.Harness ||
 		row.Provider != "" && job.Provider != "" && row.Provider != job.Provider ||
-		row.AccountID != "" && row.AccountID != job.AccountID ||
-		row.MonitorBinding != "" && row.MonitorBinding != job.Binding {
+		row.AccountID != "" && row.AccountID != job.AccountID {
+		return row, "reselect", nil
+	}
+	if row.MonitorBinding != "" && row.MonitorBinding != job.Binding {
+		// Another process. While a restart sent for this selection is not
+		// confirmed, that is most likely its result: keep the selection,
+		// authorize nothing from this snapshot and let the follow-up of
+		// the restart decide (restartHeld). Otherwise it is retired.
+		held, err := restartHeld(ctx, tx, job, row, now)
+		if err != nil {
+			return row, "", err
+		}
+		if held {
+			return row, "unavailable", nil
+		}
 		return row, "reselect", nil
 	}
 	// A foreground process lookup can miss a still-running harness.

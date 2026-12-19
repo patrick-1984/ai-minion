@@ -317,10 +317,94 @@ func (h *Host) QuitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, nam
 	if err != nil {
 		return err
 	}
-	composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
 	named := "#{==:#{session_name}," + formatEscape(name) + "}"
-	predicate := "#{==:" + composer + named + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
-	return h.sendGuardedLine(ctx, pane, predicate, "/quit", "harness exit command")
+	guard := func(cursor ops.Cursor, row string) string {
+		composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
+		return "#{==:" + composer + named + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
+	}
+	// Codex reads keys that arrive in one burst as pasted text, in which
+	// Enter is a line break and submits nothing (measured with Codex 0.178
+	// and 0.179: the command stayed in the editor). The command and Enter
+	// are therefore sent apart, each under the guard, the second one for
+	// the editor row that holds exactly the command.
+	const command = "/quit"
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	if err := h.sendGuarded(ctx, tgt, guard(cursor, row), "send-keys -t "+quoted+" -l "+command, "harness exit command"); err != nil {
+		return err
+	}
+	prompt, _, _ := strings.Cut(row, " ")
+	typed, typedRow := ops.Cursor{Row: cursor.Row, Col: cursor.Col + len(command)}, prompt+" "+command
+	select {
+	case <-time.After(usageMonitorKeyPause):
+		err = h.sendGuarded(ctx, tgt, guard(typed, typedRow), "send-keys -t "+quoted+" Enter", "harness exit command")
+	case <-ctx.Done():
+		err = ctx.Err()
+	}
+	if err == nil {
+		return nil
+	}
+	if !errors.Is(err, term.ErrPaneChanged) && ctx.Err() == nil {
+		// tmux did not say whether Enter was sent: the outcome is unknown.
+		return err
+	}
+	// Enter was not sent and the command is a draft in the editor now. It
+	// is taken out again, exactly as many characters as were typed and only
+	// while the row still holds exactly the command. Then nothing was
+	// started (ErrPaneChanged). A draft that cannot be removed, or whose
+	// removal the editor does not show, leaves the outcome unknown.
+	clean, stop := context.WithTimeout(context.WithoutCancel(ctx), usageMonitorDraftRemoval)
+	defer stop()
+	erase := "send-keys -t " + quoted + strings.Repeat(" BSpace", len(command))
+	tick := time.NewTicker(150 * time.Millisecond)
+	defer tick.Stop()
+	erased := false
+	for {
+		if !erased {
+			erased = h.sendGuarded(clean, tgt, guard(typed, typedRow), erase, "removal of the harness exit command") == nil
+		} else if out, err := h.runKeepOutput(clean, nil, "display-message", "-p", "-t", tgt, guard(cursor, row)); err == nil && strings.TrimSpace(string(out)) == "1" {
+			return term.ErrPaneChanged
+		}
+		select {
+		case <-clean.Done():
+			return errors.New("the harness exit command may still be in the editor")
+		case <-tick.C:
+		}
+	}
+}
+
+// usageMonitorDraftRemoval bounds the removal of a command that was typed
+// and not submitted, including the wait for the editor to show it gone.
+const usageMonitorDraftRemoval = 3 * time.Second
+
+// usageMonitorKeyPause separates a typed command from its Enter for a
+// harness that reads a burst of keys as a paste.
+const usageMonitorKeyPause = 500 * time.Millisecond
+
+// sendGuarded runs one tmux command only when predicate holds in the same
+// tmux command queue.
+func (h *Host) sendGuarded(ctx context.Context, tgt, predicate, command, what string) error {
+	okToken, err := newToken("ok")
+	if err != nil {
+		return err
+	}
+	refusedToken, err := newToken("refused")
+	if err != nil {
+		return err
+	}
+	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
+		command+" ; display-message -p "+okToken, "display-message -p "+refusedToken)
+	if lines := strings.Fields(string(out)); len(lines) > 0 {
+		switch lines[len(lines)-1] {
+		case okToken:
+			return nil
+		case refusedToken:
+			return term.ErrPaneChanged
+		}
+	}
+	return errors.New("tmux did not confirm the " + what)
 }
 
 // ResumeUsageMonitorShell types one command line into the interactive shell

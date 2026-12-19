@@ -189,7 +189,50 @@ var startMarker = regexp.MustCompile(`^: (?:[A-Za-z0-9._-]+ )*[A-Za-z0-9._-]+;`)
 // exactly id, and it must be passable to tmux literally. With the id the
 // pane already resumes it returns nil: tmux runs the start command as it is.
 func (p paneRespawn) resuming(command, id string, resumeOf func([]string) (string, bool)) ([]string, bool) {
-	if id == p.id {
+	return p.restarting(command, id, claudeStartOptions{}, resumeOf)
+}
+
+// claudeStartOptions are the model and the effort a session uses, as the
+// options of the CLI: what Claude Code's own /restart adds to its command
+// line, and what a start by tmux has to name to keep them.
+type claudeStartOptions struct{ model, effort string }
+
+// claudeStatusRow is Claude Code's status row under the editor: the model
+// family, its version, the effort, then " · " and the session's name. A
+// marker for another context size, an unknown family or a missing effort
+// does not match.
+var claudeStatusRow = regexp.MustCompile(`^(Haiku|Sonnet|Opus|Fable) [0-9]+(?:\.[0-9]+)* (auto|low|medium|high|xhigh|max|ultracode) · \S`)
+
+// claudeStatusOptions reads the model and the effort of the session from the
+// status row, the row directly above the permission-mode row under the
+// editor. ok is false when the screen has no such row or it reads otherwise.
+func claudeStatusOptions(screen ops.Screen, composerRow int) (claudeStartOptions, bool) {
+	for i := composerRow + 3; i < len(screen.Lines); i++ {
+		line := strings.TrimSpace(screen.Lines[i])
+		if !strings.HasPrefix(line, "⏸ manual mode on") && !strings.HasPrefix(line, "⏵⏵ auto mode on") && !strings.HasPrefix(line, "⏵⏵ accept edits on") {
+			continue
+		}
+		m := claudeStatusRow.FindStringSubmatch(strings.TrimSpace(screen.Lines[i-1]))
+		if m == nil {
+			return claudeStartOptions{}, false
+		}
+		return claudeStartOptions{model: strings.ToLower(m[1]), effort: m[2]}, true
+	}
+	return claudeStartOptions{}, false
+}
+
+// restarting is resuming for a start that must also name the model and the
+// effort of the session (options; zero leaves them as the script has them).
+// When the script's invocation names neither, " --model <alias> --effort
+// <level>" is inserted directly after its resume id and nothing else
+// changes: the words of the invocation are then exactly the earlier ones
+// with those four after the resume argument. When it names exactly these
+// values already, nothing is added. When it names other values, or only one
+// of the two, the start is refused: which of them the person meant is not
+// known. It returns nil when the pane's own start command already does all
+// of it.
+func (p paneRespawn) restarting(command, id string, options claudeStartOptions, resumeOf func([]string) (string, bool)) ([]string, bool) {
+	if id == p.id && options == (claudeStartOptions{}) {
 		return nil, true
 	}
 	canonical := func(s string) bool {
@@ -204,7 +247,7 @@ func (p paneRespawn) resuming(command, id string, resumeOf func([]string) (strin
 	}
 	head := startMarker.FindString(p.script)
 	rest := p.script[len(head):]
-	if head != "" {
+	if head != "" && id != p.id {
 		words := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(head, ": "), ";"))
 		named := 0
 		for i, w := range words {
@@ -227,8 +270,36 @@ func (p paneRespawn) resuming(command, id string, resumeOf func([]string) (strin
 		return nil, false
 	}
 	script := head + strings.Replace(rest, p.id, id, 1)
-	if strings.Contains(script, p.id) || !startResumesOnly(script, command, id, resumeOf) {
+	if id != p.id && strings.Contains(script, p.id) || !startResumesOnly(script, command, id, resumeOf) {
 		return nil, false
+	}
+	if options != (claudeStartOptions{}) {
+		before, ok := startInvocation(script, command)
+		launch, parsed := parseClaudeMaintenanceArgs(before)
+		if !ok || !parsed || !claudeMaintenanceModel.MatchString(options.model) || !slices.Contains(claudeLaunchEfforts, options.effort) {
+			return nil, false
+		}
+		switch {
+		case launch.model == options.model && launch.effort == options.effort:
+			// The start command names them already.
+		case launch.model != "" || launch.effort != "":
+			return nil, false
+		default:
+			head, rest = script[:len(head)], script[len(head):]
+			at := strings.Index(rest, id) + len(id)
+			script = head + rest[:at] + " --model " + options.model + " --effort " + options.effort + rest[at:]
+			// The four words stand right after the resume argument of the
+			// one invocation, which is otherwise word for word the same.
+			after, ok := startInvocation(script, command)
+			i := slices.IndexFunc(before, func(w string) bool { return w == id || strings.HasSuffix(w, "="+id) })
+			if !ok || i < 1 || !slices.Equal(after, slices.Concat(before[:i+1], []string{"--model", options.model, "--effort", options.effort}, before[i+1:])) ||
+				!startResumesOnly(script, command, id, resumeOf) {
+				return nil, false
+			}
+		}
+		if script == p.script {
+			return nil, true
+		}
 	}
 	words := []string{script}
 	if p.asWords {

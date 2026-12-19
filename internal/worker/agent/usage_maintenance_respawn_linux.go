@@ -427,15 +427,19 @@ func shellCommands(script string) ([][]string, bool) {
 // (the process held it after Claude Code's clear command): tmux then runs
 // the start command with that conversation in place of the old one, and
 // that command becomes the pane's start command. Empty: the start command
-// runs as it is.
-func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original monitorSession, plan paneRespawn, resume string) ops.UsageMaintenanceResult {
+// runs as it is. keeps names the model and effort the start command has to
+// name as well (after Claude Code's exit command); zero leaves them.
+func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original monitorSession, plan paneRespawn, resume string, keeps claudeStartOptions, unlock func()) ops.UsageMaintenanceResult {
 	r := m.receipt
 	uncertain := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: r.Running, AvailableVersion: r.Available}
 	host, hostOK := original.starts.(paneRespawnHost)
 	var replacement []string
-	if resume != "" && resume != plan.id {
-		words, ok := plan.resuming("claude", resume, claudeResumeOf)
-		if _, replaces := original.starts.(paneReplaceHost); !ok || !replaces {
+	if resume == "" {
+		resume = plan.id
+	}
+	if resume != plan.id || keeps != (claudeStartOptions{}) {
+		words, ok := plan.restarting("claude", resume, keeps, claudeResumeOf)
+		if _, replaces := original.starts.(paneReplaceHost); !ok || words != nil && !replaces {
 			return uncertain
 		}
 		replacement, plan.id = words, resume
@@ -489,7 +493,10 @@ func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original 
 	if err != nil {
 		return uncertain
 	}
-	return m.confirmClaudeResumeWithin(ctx, harnessRespawnConfirm)
+	// Nothing more is typed: the pane is free during the long wait for a
+	// start command that may first wait for its environment.
+	unlock()
+	return m.confirmClaudeResumeWithin(ctx, respawnConfirmWindow(ctx))
 }
 
 // paneStartFinished: the pane process is the same process, its start
