@@ -85,6 +85,13 @@ var UsageMaintenanceWaitReasons = []string{
 	"wait_screen",       // the editor is not empty or the screen is not at rest
 	"wait_conversation", // the conversation in the process is not the one that would resume
 	"wait_offer",        // the harness has not offered its own restart yet
+	// The harness shows no restart offer and its terminal's start command
+	// could start it again, but not for this reason:
+	"wait_terminal",      // the terminal host cannot make it leave and start it again
+	"wait_start_mode",    // the start command would start it in another permission mode, or that mode is not known
+	"wait_status_row",    // the model and effort in its status row cannot be read
+	"wait_start_model",   // the start command names another model or effort
+	"wait_start_command", // the start command cannot be extended safely
 }
 
 // ValidWaitReason checks a waiting Reason value.

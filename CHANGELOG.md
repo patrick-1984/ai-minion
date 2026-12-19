@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.37
+
+- Monitor Details name the exact reason why a managed Claude Code session without a restart line is not updated by leaving and starting again, instead of the one sentence "Claude Code has not offered its own restart yet" for every case: its start command would start it in another permission mode than the one shown, the model and effort in its status row cannot be read, its start command names another model or effort, its start command cannot be extended safely, or the terminal host cannot make it leave and start it again. A start command that names only one of model and effort counts as one that cannot be extended. An older Hub with a newer Worker shows "Update installed; restarts when the session is idle" for these cases.
+- This release updates the Hub image, the Linux Worker archives and the Linux packages.
+
 ## v0.35.36
 
 - The exit command now reaches Codex. v0.35.34 and v0.35.35 typed `/quit` and Enter in one burst, which Codex reads as pasted text: the command stayed in the editor and Codex kept running. The command and Enter are now sent half a second apart, each only while the editor row is as expected. If Enter cannot be sent, the typed command is removed again.

@@ -1,4 +1,4 @@
 # Artifacts this release builds (CONTRIBUTING.md, "Releases"). Everything else is
 # carried from the previous published release.
-version=v0.35.36
+version=v0.35.37
 artifacts=hub-image,worker-linux,worker-packages

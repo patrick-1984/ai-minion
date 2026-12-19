@@ -126,6 +126,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 		{"no_offer_status_unknown", "installed", ""},
 		// The start command names another model than the session uses.
 		{"no_offer_other_model", "installed", ""},
+		// The start command names the conversation in a second place.
+		{"no_offer_command_fixed", "installed", ""},
 		// tmux could not pass the start directory on.
 		{"apostrophe_dir", "unsupported", "launch_config"},
 		{"busy_shell", "uncertain", ""},
@@ -203,7 +205,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				kept = "haiku"
 				maintenanceTestWrite(t, filepath.Join(home, "status-row.fixture"), []byte("  Haiku 5.5 medium · project"), 0o600)
 				invocation = launcher + " --resume " + thread
-			case "no_offer_alone_cleared_exits", "no_offer_status_unknown":
+			case "no_offer_alone_cleared_exits", "no_offer_status_unknown", "no_offer_command_fixed":
 				invocation = launcher + " --resume " + thread
 			case "no_offer_other_model":
 				maintenanceTestWrite(t, filepath.Join(home, "status-row.fixture"), []byte("  Haiku 5.5 medium · project"), 0o600)
@@ -211,7 +213,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			if tc.name == "no_offer_status_unknown" {
 				maintenanceTestWrite(t, filepath.Join(home, "status-row.fixture"), []byte("  Opus 5.5 (1M context) medium · project"), 0o600)
 			}
-			if exits || tc.name == "no_offer_status_unknown" || tc.name == "no_offer_other_model" {
+			if exits || tc.name == "no_offer_status_unknown" || tc.name == "no_offer_other_model" || tc.name == "no_offer_command_fixed" {
 				// This layout has the status row and shows "auto mode on".
 				maintenanceTestWrite(t, filepath.Join(home, "layout-2135.fixture"), nil, 0o600)
 			}
@@ -228,6 +230,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			case "late_retry", "late_stuck":
 				// The first restart is typed and does nothing.
 				maintenanceTestWrite(t, filepath.Join(home, "restart-ignored.fixture"), nil, 0o600)
+			case "no_offer_command_fixed":
+				body = "FIXTURE_LOG=" + home + "/" + thread + ".log " + invocation
 			case "cleared_elsewhere":
 				// The conversation id is also part of a path.
 				body = "FIXTURE_LOG=" + home + "/" + thread + ".log " + invocation
@@ -482,8 +486,9 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			if wait := map[string]string{"cleared": "wait_conversation", "alone_unregistered": "wait_conversation", "alone_stale_entry": "wait_conversation",
 				"alone_busy": "wait_activity", "alone_recent": "wait_activity", "alone_young": "wait_activity", "alone_unshared": "wait_shared",
 				"cleared_busy_entry": "wait_activity", "cleared_elsewhere": "wait_conversation",
-				"no_offer_mode_differs": "wait_offer", "no_offer_mode_unknown": "wait_offer",
-				"no_offer_status_unknown": "wait_offer", "no_offer_other_model": "wait_offer"}[tc.name]; got.Reason != wait {
+				"no_offer_mode_differs": "wait_start_mode", "no_offer_mode_unknown": "wait_start_mode",
+				"no_offer_status_unknown": "wait_status_row", "no_offer_other_model": "wait_start_model",
+				"no_offer_command_fixed": "wait_start_command"}[tc.name]; got.Reason != wait {
 				t.Fatalf("waiting reason = %q, want %q", got.Reason, wait)
 			}
 			if tc.name == "busy_shell" {

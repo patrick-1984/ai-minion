@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 )
 
 // The start scripts measured on restored workbench panes (neutral paths and
@@ -157,5 +158,50 @@ func TestMeasuredEditorScreens(t *testing.T) {
 	codex.Lines[0] = "› Ask Codex to do anything"
 	if _, ok := codexMonitorComposer(codex); ok {
 		t.Fatal("a row identical to the editor row was accepted")
+	}
+}
+
+// A screen measured on a managed workbench session that nobody uses: fresh
+// header after /clear, the empty editor between its rules, the status row,
+// and a mode row that ends in the agents hint. No restart offer. Every
+// helper of the exit path reads it; none takes the hint for work.
+func TestMeasuredIdleClaudeScreenWithAgentHint(t *testing.T) {
+	rule := strings.Repeat("─", 62)
+	for name, upper := range map[string]string{"plain rule": rule, "labelled rule": strings.Repeat("─", 55) + " wb-5 ─"} {
+		for _, prompt := range []string{"❯\u00a0", "❯ "} {
+			for _, hint := range []string{" · ← 1 agent", " · ← 2 agents", " · ← for agents", ""} {
+				screen := ops.Screen{Height: 9, Cursor: &ops.Cursor{Row: 5, Col: 2}, Lines: []string{
+					" ▐▛███▜▌   Claude Code v2.1.339", "▝▜█████▛▘  Haiku 5.5 · Claude Max", "  ▘▘ ▝▝    ~/code/example", "",
+					upper, prompt, rule, "  Haiku 5.5 medium · wb-5", "  ⏵⏵ auto mode on (shift+tab to cycle)" + hint}}
+				what := name + ", prompt " + prompt + ", hint " + hint
+				composer, clean, reason := claudeMonitorComposer(screen, "")
+				if prompt == "❯ " {
+					// Releases with the status and mode rows draw the prompt
+					// with a no-break space (measured on four live editors).
+					// An ordinary space belongs to the older layout with
+					// "? for shortcuts" under the rule and is not this editor.
+					if reason == "" {
+						t.Fatalf("%s: an editor of mixed layouts was accepted", what)
+					}
+					continue
+				}
+				if reason != "" {
+					t.Fatalf("%s: the editor was refused: %s", what, reason)
+				}
+				if row, offer := claudeRestartOffer(screen, composer.cursor.Row); row != 0 || offer != "" {
+					t.Fatalf("%s: an offer was read: %d %q", what, row, offer)
+				}
+				if mode := claudePermissionMode(screen, composer.cursor.Row); mode != "auto" {
+					t.Fatalf("%s: mode = %q", what, mode)
+				}
+				if keeps, ok := claudeStatusOptions(screen, composer.cursor.Row); !ok || keeps != (claudeStartOptions{model: "haiku", effort: "medium"}) {
+					t.Fatalf("%s: status row = %+v, %v", what, keeps, ok)
+				}
+				class := agentdetect.Classify(t.Context(), agentdetect.Input{Command: "claude", Screen: clean})
+				if class.Kind != ops.PaneKindAgentPrefix+"claude" || class.State != ops.PaneStateStable || class.Background {
+					t.Fatalf("%s: classified as %+v", what, class)
+				}
+			}
+		}
 	}
 }

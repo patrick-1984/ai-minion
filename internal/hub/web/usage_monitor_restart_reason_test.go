@@ -84,6 +84,18 @@ func TestMonitorNamesWhatTheRestartWaitsFor(t *testing.T) {
 		}
 		seen[label] = true
 	}
+	// What a pane without the restart offer waits for is told apart.
+	for code, part := range map[string]string{
+		"wait_terminal":      "terminal host cannot make it leave",
+		"wait_start_mode":    "another permission mode than the one shown",
+		"wait_status_row":    "status row cannot be read",
+		"wait_start_model":   "another model or effort",
+		"wait_start_command": "cannot be extended safely",
+	} {
+		if label := view(code).MaintenanceLabel(); !strings.Contains(label, part) {
+			t.Fatalf("%s: %q", code, label)
+		}
+	}
 	for _, code := range []string{"lineage", "wait_newer"} {
 		if got := view(code).MaintenanceLabel(); got != general {
 			t.Fatalf("%s: %q", code, got)
