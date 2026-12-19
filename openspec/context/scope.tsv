@@ -2605,6 +2605,7 @@ internal/worker/agent/usage_credential_boundary_test.go	test	worker-usage
 internal/worker/agent/usage_enrollment_verification_test.go	test	worker-usage
 internal/worker/agent/usage_maintenance.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go	test	worker-session-operations
+internal/worker/agent/usage_maintenance_codex_fresh_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_maintenance_codex_restart_linux.go	runtime	worker-session-operations

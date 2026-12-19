@@ -62,6 +62,10 @@ type codexRestartPlan struct {
 	respawn  bool
 	start    string
 	startDir string
+	// fresh: the pane's start script started Codex without a conversation;
+	// line is its own invocation with "resume <id>", typed into the shell
+	// the script execs afterwards.
+	fresh bool
 }
 
 // codexBeforeFinalCheck runs, in tests only, between the verification and
@@ -239,6 +243,34 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		}
 		plan.args = append([]string{launcher, "resume", plan.conversation}, typed...)
 		plan.line = strings.Join(plan.args, " ")
+	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && plan.conversation == "":
+		// Started fresh by the pane's start script: the user's own shell
+		// runs the script's invocation again, resuming the conversation.
+		start, _, startOK := host.UsageMonitorStart(ctx, current.pane)
+		invocation, shell, ok := freshStartInvocation(paneProc.Args[2], "codex")
+		if !startOK || !ok || !sameStartCommand(start, paneProc.Args) || !lineage[0].Foreground() || procCwd(paneProc.PID) != cwd {
+			return codexRestartPlan{}, store.HarnessState{}, restartManual
+		}
+		if _, ok := codexRestartOptions(invocation[1:]); !ok || !codexNoPositional(args) {
+			// A prompt in the script or added by the user's shell would be
+			// submitted again by the replay.
+			return codexRestartPlan{}, store.HarnessState{}, restartManual
+		}
+		for _, word := range invocation {
+			if !codexTypedValue.MatchString(word) {
+				return codexRestartPlan{}, store.HarnessState{}, restartManual
+			}
+		}
+		plan.conversation = codexOpenConversation(current.process.pid, current.process.profile)
+		if !codexConversationID.MatchString(plan.conversation) {
+			return codexRestartPlan{}, store.HarnessState{}, restartManual
+		}
+		plan.fresh = true
+		plan.shell.Command = shell
+		// The script's options stay before the subcommand, where the
+		// original launch had them.
+		plan.args = append(append([]string{invocation[0]}, invocation[1:]...), "resume", plan.conversation)
+		plan.line = strings.Join(plan.args, " ")
 	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && paneProc.Foreground():
 		wrapped, ok := wrappedPane(ctx, current, "codex", plan.conversation, codexResumeOf)
 		if !ok || !codexConversationID.MatchString(plan.conversation) {
@@ -274,12 +306,28 @@ func shellGivesProfile(shell int, p monitorProcess) bool {
 // one positional argument, the conversation id. A launch without resume
 // has no id and its arguments are all options.
 func parseCodexResume(args []string) (string, []string, bool) {
-	if len(args) < 2 || args[1] != "resume" {
+	if len(args) == 0 {
+		// The process ended before its command line was read.
+		return "", nil, false
+	}
+	// Global options may come before the subcommand.
+	at := 1
+	for at < len(args) && args[at] != "resume" {
+		if !strings.HasPrefix(args[at], "-") || args[at] == "--" {
+			return "", args[1:], true
+		}
+		flag, _, inline := strings.Cut(args[at], "=")
+		if codexValueFlag(flag) && !inline {
+			at++
+		}
+		at++
+	}
+	if at >= len(args) {
 		return "", args[1:], true
 	}
 	id := ""
-	var options []string
-	rest := args[2:]
+	options := append([]string(nil), args[1:at]...)
+	rest := args[at+1:]
 	for i := 0; i < len(rest); i++ {
 		arg := rest[i]
 		switch {
@@ -288,21 +336,23 @@ func parseCodexResume(args []string) (string, []string, bool) {
 		case strings.HasPrefix(arg, "-"):
 			options = append(options, arg)
 			flag, _, inline := strings.Cut(arg, "=")
-			switch flag {
-			case "-c", "--config", "-s", "--sandbox", "-m", "--model", "-a", "--ask-for-approval", "-p", "--profile", "-C", "--cd":
-				if !inline {
-					i++
-					if i >= len(rest) {
-						return "", nil, false
-					}
-					options = append(options, rest[i])
+			if codexValueFlag(flag) && !inline {
+				i++
+				if i >= len(rest) {
+					return "", nil, false
 				}
+				options = append(options, rest[i])
 			}
 		case id == "" && codexConversationID.MatchString(arg):
 			id = arg
 		default:
 			return "", nil, false
 		}
+	}
+	if at > 1 && len(options) > at-1 {
+		// Options both before and after resume cannot be rebuilt in
+		// their places; a restart would leave Codex refusing them.
+		return "", nil, false
 	}
 	return id, options, id != ""
 }
@@ -602,11 +652,29 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 	}
 	args := procCommandArgs(dir)
 	_ = dir.Close()
-	if strings.Join(args, "\x00") != strings.Join(plan.args, "\x00") || procCwd(current.process.pid) != plan.cwd {
+	if plan.fresh {
+		// The user's shell may add options (a shell function); the
+		// conversation must be the same.
+		if resumed, _, ok := parseCodexResume(args); !ok || resumed != plan.conversation || !ordinaryCodexArguments(args) {
+			return ""
+		}
+	} else if strings.Join(args, "\x00") != strings.Join(plan.args, "\x00") {
+		return ""
+	}
+	if procCwd(current.process.pid) != plan.cwd {
 		return ""
 	}
 	lineage := maintenanceForegroundLineage(ctx, current)
-	if plan.respawn {
+	if plan.fresh {
+		if len(lineage) < 2 || len(lineage) > 4 || lineage[len(lineage)-1].PID != plan.shell.PID || agentdetect.ProcessBirth(plan.shell.PID) != plan.shellBirth {
+			return ""
+		}
+		for _, shell := range lineage[1:] {
+			if !maintenanceSystemShell(shell.PID) {
+				return ""
+			}
+		}
+	} else if plan.respawn {
 		// The pane process is new; the pane, its start command and the
 		// chain of system shells are the same.
 		if len(lineage) < 2 || lineage[len(lineage)-1].PID != current.pane.PID || current.pane.ID != original.pane.ID {
@@ -653,4 +721,31 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 // paneStart is the pane process of a respawn plan.
 func (p codexRestartPlan) paneStart() paneRespawn {
 	return paneRespawn{pane: p.shell, paneBirth: p.shellBirth, start: p.start, dir: p.startDir, id: p.conversation}
+}
+
+// codexValueFlag: a Codex option that takes the next word as its value.
+func codexValueFlag(flag string) bool {
+	switch flag {
+	case "-c", "--config", "-s", "--sandbox", "-m", "--model", "-a", "--ask-for-approval", "-p", "--profile", "-C", "--cd":
+		return true
+	}
+	return false
+}
+
+// codexNoPositional: the Codex command line has only options (with their
+// values), no prompt, subcommand or other positional argument.
+func codexNoPositional(args []string) bool {
+	if len(args) == 0 {
+		return false
+	}
+	for i := 1; i < len(args); i++ {
+		if args[i] == "--" || !strings.HasPrefix(args[i], "-") {
+			return false
+		}
+		flag, _, inline := strings.Cut(args[i], "=")
+		if codexValueFlag(flag) && !inline {
+			i++
+		}
+	}
+	return true
 }

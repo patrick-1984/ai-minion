@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.32
+
+- A managed Codex session whose terminal was started fresh by a start script (for example `wb-session --wait-ready codex && bash -lic 'codex'; exec bash -l`, the way new workbench sessions are created) is now restarted after an update instead of showing "Started by a command Minion cannot repeat". After Codex leaves with its quit command, the login shell that the script opens runs the script's own `codex` command with `resume <conversation>`, so the user's shell setup applies as before. Nothing is typed if the conversation is not known exactly, the command has a prompt or more than one command, Codex does not leave, or the shell is busy.
+- This release updates the Hub image, the Linux Worker archives and the Linux packages.
+
 ## v0.35.31
 
 - Claude Code is kept current on workbench Workers: the scheduled update no longer skips a native installation that Claude Code itself marks as updating (`autoUpdatesProtectedForNative`).
