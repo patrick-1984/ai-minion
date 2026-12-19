@@ -224,7 +224,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			script := `: restored claude ` + thread + `; test -n "$CLEAN" || exec env -i CLEAN=1 HOME=` + home + ` PATH=/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; ` +
 				`( cd ` + home + ` && { ` + body + `; } )` + end
 			var pane string
-			if tc.name == "apostrophe_dir" {
+			switch tc.name {
+			case "apostrophe_dir":
 				dir := filepath.Join(t.TempDir(), "it's here")
 				if err := os.Mkdir(dir, 0o700); err != nil {
 					t.Fatal(err)
@@ -233,7 +234,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 					t.Fatalf("new session: %v: %s", err, out)
 				}
 				pane = "maintenance:"
-			} else if tc.name == "alone_cleared_line_leaves" {
+			case "alone_cleared_line_leaves":
 				// The workbench shape: one command line that tmux runs with
 				// its default shell and shows quoted as the start command.
 				if out, err := srv.Tmux("set-option", "-g", "default-shell", "/bin/bash"); err != nil {
@@ -243,7 +244,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 					t.Fatalf("new session: %v: %s", err, out)
 				}
 				pane = "maintenance:"
-			} else {
+			default:
 				pane = srv.NewSession("maintenance", "/bin/bash", "-c", script)
 			}
 			srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
@@ -418,7 +419,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				previous := restartLateAfter
 				t.Cleanup(func() { restartLateAfter = previous })
 				restartLateAfter = 0
-				if tc.name == "late_stuck" {
+				switch tc.name {
+				case "late_stuck":
 					// Asked once more, Claude Code does nothing again. The
 					// further looks only observe.
 					for i := range 3 {
@@ -427,11 +429,11 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 						}
 						assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), true, "/restart\n/restart\n")
 					}
-				} else if tc.name == "late_confirmed" || tc.name == "late_alone_silent" {
+				case "late_confirmed", "late_alone_silent":
 					// The restarted process reports at last.
 					close(hold)
 					<-done
-				} else {
+				default:
 					// Claude Code would restart now, were it asked again.
 					if err := os.Remove(filepath.Join(home, "restart-ignored.fixture")); err != nil {
 						t.Fatal(err)
