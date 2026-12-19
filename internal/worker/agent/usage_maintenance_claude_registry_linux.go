@@ -93,8 +93,10 @@ func (m *usageMaintenanceRun) claudeRestartConversation(ctx context.Context, cur
 	registered, known := claudeRegistered(current.process)
 	digest := func(id string) string { return ops.UsageID("claude-state-session", m.grant, id) }
 	var target claudeRestartTarget
-	if known && registered.Status != "idle" {
-		// Claude Code itself does not call the session idle.
+	if known && registered.Status != "idle" && (registered.Status != "" || !found) {
+		// Claude Code itself does not call the session idle. A record
+		// without a status (another Claude Code version) refuses only when
+		// it stands in for lifecycle evidence.
 		return claudeRestartTarget{}, "wait_activity", false
 	}
 	if found {
