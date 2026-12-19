@@ -321,6 +321,21 @@ func TestCodexMonitorComposerRefusesMultilineDraft(t *testing.T) {
 	if _, ok := codexMonitorComposer(real); !ok {
 		t.Fatal("the empty editor of the current layout was refused")
 	}
+	// The layout without a rule under the editor (measured on Codex 0.178
+	// with a new conversation): the dimmed placeholder shows that the whole
+	// editor is empty; the same rows without a placeholder do not.
+	bare := screen("  Local  ^x b cycle", "› Ask Codex to do anything", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
+	bare.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+	if _, ok := codexMonitorComposer(bare); !ok {
+		t.Fatal("the empty editor of the layout without a rule was refused")
+	}
+	bare.Spans = nil
+	if _, ok := codexMonitorComposer(bare); ok {
+		t.Fatal("text in the editor that is not the placeholder was accepted")
+	}
+	if _, ok := codexMonitorComposer(screen("  Local  ^x b cycle", "› ", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")); ok {
+		t.Fatal("an editor without placeholder and without rule was accepted")
+	}
 	draft := screen(rule, "› ", "  second line of a draft", rule, "  ? for shortcuts")
 	if _, ok := codexMonitorComposer(draft); ok {
 		t.Fatal("a multiline draft above the rule was accepted")

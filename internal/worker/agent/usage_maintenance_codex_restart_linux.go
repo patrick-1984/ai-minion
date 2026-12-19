@@ -598,7 +598,12 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 	if !ok || c.Col != start {
 		return monitorComposer{}, false
 	}
+	// placeholder: the editor row shows only dimmed text. Codex draws its
+	// placeholder only while the whole editor is empty, so no further row
+	// can belong to a draft.
+	placeholder := false
 	if text := strings.TrimRight(rest, " "); text != "" {
+		placeholder = true
 		end := start + utf8.RuneCountInString(text)
 		covered := start
 		for _, span := range screen.Spans {
@@ -632,7 +637,10 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 		}
 		break
 	}
-	if !footer {
+	// Without the placeholder the rule under the editor is required; a
+	// layout without that rule (status row and hint only) qualifies by its
+	// placeholder.
+	if !footer && !placeholder {
 		return monitorComposer{}, false
 	}
 	return monitorComposer{cursor: *c, digest: ops.UsageID("codex-monitor-composer", screen.Lines...), row: strings.TrimRight(line, " ")}, true

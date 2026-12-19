@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.35
+
+- A managed Codex session whose screen has no rule under the editor (a new conversation in Codex 0.178: the editor is followed by the status row and the hint) is now recognised as having an empty editor by its dimmed placeholder, so its update restart no longer waits with "the editor holds text or the screen is not at rest".
+- This release updates the Linux Worker archives and the Linux packages.
+
 ## v0.35.34
 
 - A managed session that was left alone now gets its update too. Until now a Codex or Claude Code session was restarted only after a turn in the last hour, so a session nobody used kept its old version for as long as it stayed open. When a session has recorded no activity for an hour, the Worker now takes the conversation from the running program itself (the conversation file Codex holds open, Claude Code's own session record) and restarts it under the same conditions as before: nobody typed in it for 10 minutes, the console allows input, the editor is empty and the screen is at rest. The restart is confirmed the same way when the new program reports no activity.
