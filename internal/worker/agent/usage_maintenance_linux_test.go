@@ -839,8 +839,9 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 			}
 			got := maintenanceTestCall(t, ex, owner, a)
 			host.events.Wait()
-			if tc.name == "no_offer" && got.Reason != "wait_offer" {
-				// Not a pane tmux could start again: it waits for the offer.
+			if tc.name == "no_offer" && got.Reason != "wait_start_shape" {
+				// Not a pane whose start could run it again: it waits for
+				// Claude Code's own offer, and says which kind of start it is.
 				t.Fatalf("a pane without the restart offer waits for %q", got.Reason)
 			}
 			if got.Status != tc.wanted || got.Detail != refusals[tc.name] {

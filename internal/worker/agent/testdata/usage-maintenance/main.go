@@ -226,6 +226,23 @@ func claudeConsole(home, version string) {
 		_ = syscall.Exec(self, append(args, "--resume", strings.TrimSpace(string(other))), append(os.Environ(), "FIXTURE_SWAPPED=1"))
 		os.Exit(6)
 	}
+	// Like Claude Code, a resume of a conversation that has no transcript
+	// under the profile's projects directory for this working directory
+	// ends at once (only where a test asks for that check).
+	if at := slices.Index(os.Args, "--resume"); at > 0 && at+1 < len(os.Args) && fileExists(filepath.Join(home, "claude-transcripts.fixture")) {
+		cwd, _ := os.Getwd()
+		name := strings.Map(func(r rune) rune {
+			if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' {
+				return r
+			}
+			return '-'
+		}, cwd)
+		if info, err := os.Stat(filepath.Join(home, ".claude", "projects", name, os.Args[at+1]+".jsonl")); err != nil || info.Size() == 0 {
+			record(home, "claude-not-found", os.Args[at+1])
+			fmt.Printf("No conversation found with session ID: %s\r\n", os.Args[at+1])
+			os.Exit(1)
+		}
+	}
 	record(home, "claude-start", strings.Join(os.Args[1:], " ")+" @"+version)
 	cmd := exec.Command("/usr/bin/stty", "raw", "-echo")
 	cmd.Stdin = os.Stdin
@@ -279,7 +296,18 @@ func claudeConsole(home, version string) {
 			continue
 		}
 		record(home, "restart", string(draft))
+		if string(draft) == "/exit" && fileExists(filepath.Join(home, "exit-ignored.fixture")) {
+			// The exit command does nothing.
+			draft = nil
+			paint()
+			continue
+		}
 		if string(draft) != "/restart" {
+			// Any other command line ends the fixture, as /exit ends
+			// Claude Code: the terminal goes back to whatever started it.
+			restore := exec.Command("/usr/bin/stty", "sane")
+			restore.Stdin = os.Stdin
+			_ = restore.Run()
 			return
 		}
 		if _, err := os.Stat(filepath.Join(home, "restart-ignored.fixture")); err == nil {

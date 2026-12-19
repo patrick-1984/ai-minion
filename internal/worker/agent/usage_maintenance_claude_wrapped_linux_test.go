@@ -128,6 +128,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 		{"no_offer_other_model", "installed", ""},
 		// The start command names the conversation in a second place.
 		{"no_offer_command_fixed", "installed", ""},
+		// The conversation has no transcript: there is nothing to resume.
+		{"unused", "installed", ""},
 		// tmux could not pass the start directory on.
 		{"apostrophe_dir", "unsupported", "launch_config"},
 		{"busy_shell", "uncertain", ""},
@@ -179,6 +181,12 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			}
 			maintenanceTestWrite(t, filepath.Join(profile, "settings.json"), []byte(settings), 0o600)
 			maintenanceTestWrite(t, filepath.Join(profile, ".credentials.json"), []byte("{}"), 0o600)
+			// Both conversations have been used: Claude Code keeps a
+			// transcript of each, and the fixture resumes only those.
+			maintenanceTestWrite(t, filepath.Join(home, "claude-transcripts.fixture"), nil, 0o600)
+			for _, id := range []string{thread, other} {
+				maintenanceTestWrite(t, filepath.Join(profile, "projects", claudeProjectDir(home), id+".jsonl"), []byte("{}\n"), 0o600)
+			}
 			maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
 			if !strings.Contains(tc.name, "no_offer") {
 				maintenanceTestWrite(t, filepath.Join(home, "offer.fixture"), nil, 0o600)
@@ -364,6 +372,11 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				if err := state.SaveShare(store.ShareSelection{Mode: store.ShareSelect}); err != nil {
 					t.Fatal(err)
 				}
+			case "unused":
+				// Nothing was ever said in the conversation the process holds.
+				if err := os.Remove(filepath.Join(profile, "projects", claudeProjectDir(home), held+".jsonl")); err != nil {
+					t.Fatal(err)
+				}
 			case "alone_busy_at_fence":
 				// Claude Code starts working after every check passed once.
 				t.Cleanup(func() { claudeBeforeFinalCheck = nil })
@@ -488,7 +501,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				"cleared_busy_entry": "wait_activity", "cleared_elsewhere": "wait_conversation",
 				"no_offer_mode_differs": "wait_start_mode", "no_offer_mode_unknown": "wait_start_mode",
 				"no_offer_status_unknown": "wait_status_row", "no_offer_other_model": "wait_start_model",
-				"no_offer_command_fixed": "wait_start_command"}[tc.name]; got.Reason != wait {
+				"no_offer_command_fixed": "wait_start_command", "unused": "wait_unused"}[tc.name]; got.Reason != wait {
 				t.Fatalf("waiting reason = %q, want %q", got.Reason, wait)
 			}
 			if tc.name == "busy_shell" {

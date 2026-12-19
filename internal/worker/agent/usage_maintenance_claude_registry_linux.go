@@ -324,12 +324,21 @@ func (p paneRespawn) restarting(command, id string, options claudeStartOptions, 
 // (bypass, don't ask, plan) are unknown. No configured mode at all is "" and
 // known.
 func (m claudeMaintenanceProcess) startCommandMode(plan paneRespawn) (string, bool) {
-	screen := map[string]string{"default": "default", "manual": "manual", "acceptEdits": "accept-edits", "auto": "auto"}
 	words, ok := startInvocation(plan.script, "claude")
 	if !ok {
 		return "", false
 	}
-	launch, ok := parseClaudeMaintenanceArgs(words)
+	return m.invocationMode(words)
+}
+
+// invocationMode is startCommandMode for the words of the one Claude Code
+// invocation a start will run, command first.
+func (m claudeMaintenanceProcess) invocationMode(words []string) (string, bool) {
+	screen := map[string]string{"default": "default", "manual": "manual", "acceptEdits": "accept-edits", "auto": "auto"}
+	if len(words) == 0 {
+		return "", false
+	}
+	launch, ok := parseClaudeMaintenanceArgs(append([]string{"claude"}, words[1:]...))
 	if !ok {
 		return "", false
 	}
