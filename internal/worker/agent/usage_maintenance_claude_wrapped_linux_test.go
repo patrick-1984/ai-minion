@@ -54,6 +54,16 @@ func TestClaudeStartCommandParsing(t *testing.T) {
 // pane. Refusals first: another conversation in the process than in the
 // start command, two invocations in the start command (both keep today's
 // launch_config answer), and a restart that neither happens nor leaves.
+//
+// After Claude Code's clear command the process holds another conversation
+// than its start command names (cleared_*): with Claude Code's own registry
+// entry of that process the restart is for the current conversation, in
+// place or, when Claude leaves, by a start command that names it instead.
+// Without the entry it waits. A session left alone (alone_*) has no
+// lifecycle event at all: the registry names its conversation and calls it
+// idle, a status line heartbeat does not count as activity, and a restart
+// whose new process records nothing either is confirmed from its registry
+// entry.
 func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 	binary := maintenanceTestBinary(t)
 	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
@@ -66,11 +76,26 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 		{"twice", "unsupported", "launch_config"},
 		{"no_shell_end", "unsupported", "launch_config"},
 		{"cleared", "installed", ""},
+		{"cleared_in_place", "resumed", ""},
+		{"cleared_leaves", "resumed", ""},
+		{"alone_in_place", "resumed", ""},
+		{"alone_leaves", "resumed", ""},
+		{"alone_silent", "resumed", ""},
+		{"alone_cleared_leaves", "resumed", ""},
+		{"alone_cleared_line_leaves", "resumed", ""},
+		{"alone_busy", "installed", ""},
+		{"alone_unregistered", "installed", ""},
+		{"alone_stale_entry", "installed", ""},
+		{"alone_recent", "installed", ""},
 		{"busy_shell", "uncertain", ""},
 		{"stuck", "uncertain", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			thread := "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+			const other = "ebcf1a65-b9f8-4656-8ca0-646e581ff55b"
+			alone := strings.HasPrefix(tc.name, "alone_")
+			cleared := strings.Contains(tc.name, "cleared")
+			leaves := strings.HasSuffix(tc.name, "leaves")
 			maintenanceTestClient(t, func(req *http.Request) (string, bool) {
 				platform := "linux-x64"
 				if runtime.GOARCH == "arm64" {
@@ -116,8 +141,11 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				maintenanceTestWrite(t, filepath.Join(home, "claude-swap.fixture"), []byte("ebcf1a65-b9f8-4656-8ca0-646e581ff55b"), 0o600)
 			case "layout_2135":
 				maintenanceTestWrite(t, filepath.Join(home, "layout-2135.fixture"), nil, 0o600)
-			case "leaves", "fast_exit":
+			case "leaves", "fast_exit", "cleared_leaves", "alone_leaves", "alone_cleared_leaves", "alone_cleared_line_leaves":
 				maintenanceTestWrite(t, filepath.Join(home, "restart-exits.fixture"), nil, 0o600)
+			case "cleared_in_place":
+				// Claude Code restarts into the conversation it holds.
+				maintenanceTestWrite(t, filepath.Join(home, "wrong-resume.fixture"), nil, 0o600)
 			case "busy_shell":
 				// The login shell left behind starts a foreground program.
 				maintenanceTestWrite(t, filepath.Join(home, "restart-exits.fixture"), nil, 0o600)
@@ -133,7 +161,20 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			}
 			script := `test -n "$CLEAN" || exec env -i CLEAN=1 HOME=` + home + ` PATH=/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; ` +
 				`: restored claude ` + thread + `; ( cd ` + home + ` && { ` + body + `; } )` + end
-			pane := srv.NewSession("maintenance", "/bin/bash", "-c", script)
+			var pane string
+			if tc.name == "alone_cleared_line_leaves" {
+				// The workbench shape: one command line that tmux runs with
+				// its default shell and shows quoted as the start command.
+				if out, err := srv.Tmux("set-option", "-g", "default-shell", "/bin/bash"); err != nil {
+					t.Fatalf("default shell: %v: %s", err, out)
+				}
+				if out, err := srv.Tmux("new-session", "-d", "-s", "maintenance", "-x", "200", "-y", "50", "--", script); err != nil {
+					t.Fatalf("new session: %v: %s", err, out)
+				}
+				pane = "maintenance:"
+			} else {
+				pane = srv.NewSession("maintenance", "/bin/bash", "-c", script)
+			}
 			srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
 			if err := os.Remove(filepath.Join(home, "claude-swap.fixture")); err != nil && !os.IsNotExist(err) {
 				t.Fatal(err)
@@ -147,12 +188,18 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				t.Fatal(err)
 			}
 			a, before := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")
-			writeEvents := func(p monitorSession, sessionStart bool) {
+			// Claude Code's own registry entry of a process.
+			register := func(p monitorProcess, id, version, status string) {
 				t.Helper()
-				kinds := []string{"turn_succeeded", "heartbeat"}
-				if sessionStart {
-					kinds = append([]string{"session_start"}, kinds...)
+				_, started, _ := cutLast(p.birth, ":")
+				if tc.name == "alone_stale_entry" {
+					started += "0" // left behind by an earlier process with this pid
 				}
+				maintenanceTestWrite(t, filepath.Join(profile, "sessions", fmt.Sprint(p.pid)+".json"),
+					fmt.Appendf(nil, `{"pid":%d,"sessionId":%q,"procStart":%q,"version":%q,"status":%q}`, p.pid, id, started, version, status), 0o600)
+			}
+			writeKinds := func(p monitorSession, kinds ...string) {
+				t.Helper()
 				for _, kind := range kinds {
 					event := store.HarnessEvent{Harness: "claude", Session: p.session.Name, Pane: p.pane.ID, Created: p.session.Created.Unix(),
 						ProcessPID: p.process.pid, ProcessBirth: p.process.birth, NativeID: ops.UsageID("claude-state-session", grant, thread), At: time.Now(), Kind: kind}
@@ -164,12 +211,38 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 					}
 				}
 			}
-			if tc.name == "cleared" {
-				// /clear started conversation B in the same process.
-				thread = "ebcf1a65-b9f8-4656-8ca0-646e581ff55b"
+			writeEvents := func(p monitorSession, sessionStart bool) {
+				t.Helper()
+				if sessionStart {
+					writeKinds(p, "session_start", "turn_succeeded", "heartbeat")
+					return
+				}
+				writeKinds(p, "turn_succeeded", "heartbeat")
 			}
-			writeEvents(before, false)
-			thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+			// The conversation the process holds, and the restart is for.
+			held := thread
+			if cleared {
+				// /clear started conversation B in the same process.
+				held = other
+			}
+			thread = held
+			switch {
+			case !alone:
+				writeEvents(before, false)
+			case tc.name == "alone_in_place":
+				// The status line repaints on a timer: not an activity.
+				writeKinds(before, "heartbeat")
+			case tc.name == "alone_recent":
+				// The conversation ended a moment ago: nothing is known yet.
+				writeKinds(before, "session_end")
+			}
+			switch {
+			case tc.name == "cleared" || tc.name == "alone_unregistered" || !alone && !cleared:
+			case tc.name == "alone_busy":
+				register(before.process, held, maintenanceClaudeOld, "busy")
+			default:
+				register(before.process, held, maintenanceClaudeOld, "idle")
+			}
 			if tc.name == "fast_exit" {
 				// Claude leaves before the Worker could look at it again.
 				host.afterRestart = func() {
@@ -198,6 +271,12 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 							p, _ := s.ActivePane()
 							pid := usageDetector.Snapshot(usageProcTimeout).ForegroundPID(t.Context(), p.Ref.PID, "claude")
 							if proc, reason := readMonitorProcess("claude", pid); reason == "" {
+								if tc.name == "alone_silent" {
+									// The exporter stays silent: only Claude
+									// Code's registry tells of the new process.
+									register(proc, held, maintenanceClaudeNew, "idle")
+									return
+								}
 								writeEvents(monitorSession{session: s, pane: p.Ref, process: proc}, true)
 								return
 							}
@@ -213,6 +292,10 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				raw, _ := os.ReadFile(filepath.Join(home, "claude-start.fixture"))
 				t.Fatalf("result = %+v, want %s %s; starts %q", got, tc.wanted, tc.detail, raw)
 			}
+			if wait := map[string]string{"cleared": "wait_conversation", "alone_unregistered": "wait_conversation", "alone_stale_entry": "wait_conversation",
+				"alone_busy": "wait_activity", "alone_recent": "wait_activity"}[tc.name]; got.Reason != wait {
+				t.Fatalf("waiting reason = %q, want %q", got.Reason, wait)
+			}
 			if tc.name == "busy_shell" {
 				out, err := srv.Tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
 				if err != nil || strings.TrimSpace(out) != fmt.Sprint(before.pane.PID) {
@@ -227,9 +310,26 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				if after.pane.PID != before.pane.PID || after.process.pid != before.process.pid {
 					t.Fatal("a restart in place changed the pane or process")
 				}
-			case "leaves":
+			case "leaves", "alone_leaves":
 				if after.pane.PID == before.pane.PID || after.pane.ID != before.pane.ID || got.Binding == "" {
 					t.Fatalf("the start command did not run again in the same pane: %+v", got)
+				}
+			case "cleared_in_place", "alone_in_place", "alone_silent":
+				if after.pane.PID != before.pane.PID || after.process.pid != before.process.pid {
+					t.Fatal("a restart in place changed the pane or process")
+				}
+			case "cleared_leaves", "alone_cleared_leaves", "alone_cleared_line_leaves":
+				// tmux ran the start command with the held conversation in
+				// place of the one it named, once, and keeps it as the
+				// pane's start command.
+				start, err := srv.Tmux("display-message", "-p", "-t", pane, "#{pane_start_command}")
+				if err != nil || after.pane.PID == before.pane.PID || after.pane.ID != before.pane.ID || got.Binding == "" ||
+					strings.Contains(start, "f1643221-937d-4479-a6c5-ec9f3a5cc00b") || strings.Count(start, other) != 2 {
+					t.Fatalf("the pane was not started again for the held conversation: %+v, start %q, %v", got, start, err)
+				}
+				after.starts = host
+				if again, ok := claudeWrappedPane(t.Context(), after); !ok || again.id != other {
+					t.Fatalf("the new start command is not the pane's own: %+v", again)
 				}
 			case "stuck":
 				if after.pane.PID != before.pane.PID || after.process != before.process {
@@ -246,7 +346,25 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 					t.Fatalf("the resumed process runs %q", image)
 				}
 			}
-			restarted := tc.name == "in_place" || tc.name == "layout_2135" || tc.name == "leaves" || tc.name == "fast_exit" || tc.name == "stuck" || tc.name == "busy_shell"
+			if tc.wanted == "resumed" {
+				// Exactly one start on the new release, resuming the held
+				// conversation and no other.
+				raw, _ := os.ReadFile(filepath.Join(home, "claude-start.fixture"))
+				starts := 0
+				for _, line := range strings.Split(string(raw), "\n") {
+					if !strings.HasSuffix(line, "@"+maintenanceClaudeNew) {
+						continue
+					}
+					starts++
+					if !strings.Contains(line, "--resume "+held) || leaves && !strings.Contains(line, "--model opus --effort medium") {
+						t.Fatalf("the restarted Claude was started as %q, want conversation %s", line, held)
+					}
+				}
+				if starts != 1 {
+					t.Fatalf("the new release started %d times: %q", starts, raw)
+				}
+			}
+			restarted := tc.wanted == "resumed" || tc.name == "stuck" || tc.name == "busy_shell"
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), restarted, "/restart\n")
 			assertMaintenanceFixtureFile(t, filepath.Join(home, "install.fixture"), false, "")
 		})

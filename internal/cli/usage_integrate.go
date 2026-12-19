@@ -303,6 +303,12 @@ func installClaudeUsageOnce(ctx context.Context, dir string, desired claudeUsage
 		return false, errClaudeNotAccepted
 	}
 	desired.Grant = claudeUsageGrant(grant)
+	// The token of the releases before the owner id joined it. A manifest
+	// that still carries it was written by this Worker for this enrollment.
+	legacyGrant := ""
+	if legacy, err := st.LegacyUsageGrantID(ctx, enrollment.WorkerID); err == nil && legacy != "" {
+		legacyGrant = claudeUsageGrant(legacy)
+	}
 
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return false, err
@@ -380,6 +386,12 @@ func installClaudeUsageOnce(ctx context.Context, dir string, desired claudeUsage
 		other.Account, other.Profile, other.Plan, other.Label, other.Auto = "", "", "", "", false
 		want.Account, want.Profile, want.Plan, want.Label, want.Auto = "", "", "", "", false
 		other.AutoProfileMode, want.AutoProfileMode = "", ""
+		if legacyGrant != "" && want.Grant == legacyGrant {
+			// Same Worker binary and state directory, same enrollment, only
+			// the older token: the refresh below rewrites the manifest with
+			// the current grant, and its hooks are accepted again.
+			want.Grant = other.Grant
+		}
 		if other != want || explicit && !refreshable && (desired.Account != prior.Account || desired.Profile != prior.Profile) {
 			return false, errors.New("this Claude Code profile is bound to a different Minion setup; remove its existing integration before rebinding")
 		}

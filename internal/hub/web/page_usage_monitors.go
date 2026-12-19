@@ -514,6 +514,9 @@ func (m usageMonitorView) MaintenanceLabel() string {
 	case "busy":
 		return "Updating, or waiting until the session is idle to restart"
 	case "installed":
+		if why := waitReasonText(m.UpdateReason, usagePage{}.Harness(m.Harness)); why != "" {
+			return "Update installed; restarts by itself. Waiting: " + why + "."
+		}
 		if m.Harness == "codex" {
 			return "Update installed; restarts when the session is idle. Until then Codex keeps its current version until you restart it."
 		}
@@ -632,6 +635,26 @@ func setUsageMonitor(r *http.Request, c OpCaller) (string, bool) {
 		return "The Hub could not confirm the requested monitoring change.", false
 	}
 	return "", result.ClearUnresolved
+}
+
+// waitReasonText is what an installed update's restart waits for; an
+// unknown code or none gives "".
+func waitReasonText(reason, harness string) string {
+	switch reason {
+	case "wait_typing":
+		return "someone typed in the session in the last 10 minutes"
+	case "wait_shared":
+		return "the session's console is not shared, so Minion may not type in it"
+	case "wait_activity":
+		return harness + " is working, asking something, or was active a moment ago"
+	case "wait_screen":
+		return "the editor holds text or the screen is not at rest"
+	case "wait_conversation":
+		return "the conversation open in " + harness + " is not the one its start command resumes"
+	case "wait_offer":
+		return harness + " has not offered its own restart yet"
+	}
+	return ""
 }
 
 // restartReasonText is the plain sentence of a restart reason code from

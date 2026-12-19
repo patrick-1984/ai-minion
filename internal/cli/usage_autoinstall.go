@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"sync"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
@@ -87,11 +88,14 @@ func autoInstallClaudeExporter(ctx context.Context, res *config.Resolver, stateD
 		switch {
 		case errors.Is(err, errClaudeNotEnrolled), errors.Is(err, errClaudeNotAccepted):
 			pending = true
-		case err == nil, ctx.Err() != nil:
+		case err == nil:
+			claudeExporterConflicts.Delete(dir)
+		case ctx.Err() != nil:
 		case errors.Is(err, errClaudeHooksDisabled), errors.Is(err, errClaudeManaged):
 			agent.SetClaudeExporterIssue(ops.UsageExporterOverridden)
 		default:
 			agent.SetClaudeExporterIssue(ops.UsageExporterConflict)
+			noteClaudeExporterConflict(dir, err)
 		}
 	}
 	return pending
@@ -174,4 +178,20 @@ func runUsageAutoInstall(ctx context.Context, resolver func() *config.Resolver, 
 		case <-time.After(wait):
 		}
 	}
+}
+
+// claudeExporterConflicts remembers the last refusal reported per profile, so
+// a conflict that stays is logged once and not at every pass.
+var claudeExporterConflicts sync.Map
+
+// noteClaudeExporterConflict logs why the automatic installer left a Claude
+// Code profile alone. Until it is resolved that profile's status line and
+// hooks may record nothing.
+func noteClaudeExporterConflict(dir string, err error) {
+	reason := err.Error()
+	if last, ok := claudeExporterConflicts.Swap(dir, reason); ok && last == reason {
+		return
+	}
+	claudeInstallNotice("the Claude Code usage exporter was not installed or refreshed in a profile; its usage and session activity may be missing",
+		"profile", dir, "reason", reason)
 }

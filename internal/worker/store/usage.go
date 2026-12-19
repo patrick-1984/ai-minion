@@ -66,6 +66,19 @@ func (s *Store) UsageConsent(ctx context.Context, workerID string) string {
 	return source
 }
 
+// LegacyUsageGrantID is the grant token of releases before the owner id
+// joined it (v0.20.3 to v0.35.7), for the same effective enrollment. It only
+// recognises a profile integration this Worker wrote with that token, so the
+// integration can be rewritten with the current one. It authorizes nothing.
+func (s *Store) LegacyUsageGrantID(ctx context.Context, workerID string) (string, error) {
+	var token string
+	err := s.db.QueryRowContext(ctx, `SELECT hex(hub_pub)||':'||worker_id||':'||owner FROM effective_usage_enrollment WHERE id=1 AND worker_id=?`, workerID).Scan(&token)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return token, err
+}
+
 // UsageMonitorGrantID verifies the owner and grant in the same enrollment row.
 func (s *Store) UsageMonitorGrantID(ctx context.Context, workerID, ownerID string) (string, error) {
 	var token string

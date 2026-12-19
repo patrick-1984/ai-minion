@@ -460,6 +460,10 @@ func TestUsageMaintenanceKeepsTheManualRestartReason(t *testing.T) {
 	now := time.Now().Truncate(time.Millisecond)
 	f := enableMaintenance(t, s, now)
 	for i, tc := range []struct{ reason, status, want string }{
+		// A waiting reason belongs to a plain installed result only.
+		{"wait_typing", "installed", "wait_typing"},
+		{"wait_typing", "installed_manual", ""},
+		{"lineage", "installed", ""},
 		{"value:-c", "installed_manual", "value:-c"},
 		{"", "installed_manual", ""},           // an older Worker
 		{"newer_code", "installed_manual", ""}, // a newer Worker
@@ -472,6 +476,9 @@ func TestUsageMaintenanceKeepsTheManualRestartReason(t *testing.T) {
 		}
 		res := ops.UsageMaintenanceResult{Status: "installed", Detail: ops.UsageMaintenanceRestartManual, Reason: tc.reason,
 			RunningVersion: "2.1.320", AvailableVersion: "2.1.321"}
+		if tc.status == "installed" {
+			res.Detail = ""
+		}
 		if err := s.FinishUsageMaintenance(ctx, job, res, at); err != nil {
 			t.Fatalf("%q: %v", tc.reason, err)
 		}
@@ -479,7 +486,7 @@ func TestUsageMaintenanceKeepsTheManualRestartReason(t *testing.T) {
 			t.Fatalf("%q stored %q/%q, want %q/%q", tc.reason, m.UpdateStatus, m.UpdateReason, tc.status, tc.want)
 		}
 	}
-	// The reason is read only with installed_manual and cleared with the
+	// The reason is read only with an installed state and cleared with the
 	// maintenance state when updates are switched off.
 	stored := func() string {
 		var reason string
@@ -488,7 +495,7 @@ func TestUsageMaintenanceKeepsTheManualRestartReason(t *testing.T) {
 		}
 		return reason
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET update_status='installed'`); err != nil {
+	if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET update_status='current'`); err != nil {
 		t.Fatal(err)
 	}
 	if m := getMonitor(t, s, f); m.UpdateReason != "" || stored() != "start_invocations" {

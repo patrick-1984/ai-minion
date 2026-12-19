@@ -187,6 +187,39 @@ type claudeEntry struct {
 	SessionID string `json:"sessionId"`
 	// ProcStart is a number or a string in the files.
 	ProcStart json.RawMessage `json:"procStart"`
+	Version   string          `json:"version"`
+	Status    string          `json:"status"`
+}
+
+// ClaudeSession is one entry of Claude Code's session registry
+// (<profile>/sessions/<pid>.json): the conversation a Claude Code process
+// holds now. Claude Code rewrites the entry when the conversation changes
+// (its clear command) and leaves it behind when it exits.
+type ClaudeSession struct {
+	PID int
+	// ProcStart is the start time of that process in clock ticks since boot
+	// (field 22 of /proc/<pid>/stat), which tells a reused pid apart.
+	ProcStart string
+	// SessionID is the conversation: a canonical lower-case UUID.
+	SessionID string
+	// Version is the Claude Code release that wrote the entry and Status its
+	// own view of the session ("idle", "busy"); both may be empty.
+	Version, Status string
+}
+
+// ParseClaudeSession reads one registry file. It refuses an entry without a
+// pid, without a process start time or whose conversation is not a canonical
+// UUID. The caller matches pid and start time against the live process.
+func ParseClaudeSession(raw []byte) (ClaudeSession, bool) {
+	var e claudeEntry
+	if len(raw) > maxRegistryFile || json.Unmarshal(raw, &e) != nil || e.PID <= 0 || e.start() == "" ||
+		len(e.SessionID) != 36 || uuidRE.FindString(e.SessionID) != e.SessionID {
+		return ClaudeSession{}, false
+	}
+	if _, err := strconv.ParseUint(e.start(), 10, 64); err != nil {
+		return ClaudeSession{}, false
+	}
+	return ClaudeSession{PID: e.PID, ProcStart: e.start(), SessionID: e.SessionID, Version: e.Version, Status: e.Status}, true
 }
 
 func (e claudeEntry) start() string {

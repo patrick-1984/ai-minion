@@ -67,3 +67,26 @@ func TestMonitorNamesTheManualRestartReason(t *testing.T) {
 }
 
 const codexTestConversation = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+
+// An installed update whose restart waits says what it waits for: each
+// waiting reason has its own sentence, and a restart reason or an unknown
+// code on a plain installed state keeps the general one.
+func TestMonitorNamesWhatTheRestartWaitsFor(t *testing.T) {
+	view := func(reason string) usageMonitorView {
+		return usageMonitorView{UsageMonitor: ops.UsageMonitor{Harness: "codex", AutoUpdate: true, UpdateStatus: "installed", UpdateReason: reason}}
+	}
+	general := view("").MaintenanceLabel()
+	seen := map[string]bool{}
+	for _, code := range ops.UsageMaintenanceWaitReasons {
+		label := view(code).MaintenanceLabel()
+		if label == general || seen[label] || !strings.HasPrefix(label, "Update installed; restarts by itself. Waiting: ") {
+			t.Fatalf("%s: %q", code, label)
+		}
+		seen[label] = true
+	}
+	for _, code := range []string{"lineage", "wait_newer"} {
+		if got := view(code).MaintenanceLabel(); got != general {
+			t.Fatalf("%s: %q", code, got)
+		}
+	}
+}

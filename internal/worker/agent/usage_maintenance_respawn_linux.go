@@ -35,6 +35,12 @@ type paneRespawn struct {
 	paneBirth  string
 	start, dir string
 	id         string // the conversation the start command resumes
+	// The pane process's shell and its -c script, and whether tmux started
+	// that process from separate words (asWords) or from one command line
+	// run by its default shell: what a start command with another
+	// conversation has to repeat.
+	argv0, script string
+	asWords       bool
 }
 
 // wrappedPane accepts the shape: the harness process runs in the terminal's
@@ -79,8 +85,31 @@ func wrappedPane(ctx context.Context, current monitorSession, command, id string
 	if dir == "" || birth == "" {
 		return paneRespawn{}, "start_unreadable"
 	}
+	words, split := shellWords(start)
 	return paneRespawn{pane: term.PaneRef{ID: current.pane.ID, PID: paneProc.PID, Command: filepath.Base(strings.TrimPrefix(paneProc.Args[0], "-"))},
-		paneBirth: birth, start: start, dir: dir, id: id}, ""
+		paneBirth: birth, start: start, dir: dir, id: id,
+		argv0: paneProc.Args[0], script: paneProc.Args[2], asWords: start != paneProc.Args[2] && split && slices.Equal(words, paneProc.Args)}, ""
+}
+
+// startResumeID reads the one conversation a start script resumes, when the
+// script has the accepted shape for that conversation (startResumesOnly).
+func startResumeID(script, command string, resumeOf func([]string) (string, bool)) (string, bool) {
+	commands, ok := shellCommands(script)
+	if !ok {
+		return "", false
+	}
+	for _, words := range commands {
+		i := commandWord(words)
+		if i >= len(words) || filepath.Base(words[i]) != command {
+			continue
+		}
+		id, ok := resumeOf(append([]string{command}, words[i+1:]...))
+		if !ok || id == "" || !startResumesOnly(script, command, id, resumeOf) {
+			return "", false
+		}
+		return id, true
+	}
+	return "", false
 }
 
 // startCommandReason refuses a start command tmux did not report (read is
@@ -372,10 +401,24 @@ func shellCommands(script string) ([][]string, bool) {
 // pane and the new process is confirmed like a restart in place. If Claude
 // neither restarts nor leaves within the bound, nothing more happens and
 // the result is uncertain.
-func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original monitorSession, plan paneRespawn) ops.UsageMaintenanceResult {
+//
+// resume names the conversation when the start command resumes another one
+// (the process held it after Claude Code's clear command): tmux then runs
+// the start command with that conversation in place of the old one, and
+// that command becomes the pane's start command. Empty: the start command
+// runs as it is.
+func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original monitorSession, plan paneRespawn, resume string) ops.UsageMaintenanceResult {
 	r := m.receipt
 	uncertain := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: r.Running, AvailableVersion: r.Available}
 	host, hostOK := original.starts.(paneRespawnHost)
+	var replacement []string
+	if resume != "" && resume != plan.id {
+		words, ok := plan.resuming("claude", resume, claudeResumeOf)
+		if _, replaces := original.starts.(paneReplaceHost); !ok || !replaces {
+			return uncertain
+		}
+		replacement, plan.id = words, resume
+	}
 	holder, holds := m.state.(interface {
 		HoldWrites(context.Context) (func(), error)
 	})
@@ -415,7 +458,11 @@ func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original 
 		release()
 		return uncertain
 	}
-	err = host.RespawnUsageMonitor(ctx, plan.pane, original.session.HostID, original.session.Name, plan.start, plan.dir)
+	if replacement != nil {
+		err = original.starts.(paneReplaceHost).RespawnUsageMonitorAs(ctx, plan.pane, original.session.HostID, original.session.Name, plan.start, plan.dir, replacement)
+	} else {
+		err = host.RespawnUsageMonitor(ctx, plan.pane, original.session.HostID, original.session.Name, plan.start, plan.dir)
+	}
 	release()
 	if err != nil {
 		return uncertain

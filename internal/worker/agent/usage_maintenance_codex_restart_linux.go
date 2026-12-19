@@ -303,11 +303,8 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		return refuse("lineage")
 	}
 	plan.native = ops.UsageID("codex-thread", m.grant, plan.conversation)
-	evidence, ok := m.codexIdleEvidence(ctx, current, plan.native)
-	if !ok {
-		return plan, evidence, restartLater
-	}
-	return plan, evidence, ""
+	evidence, wait := m.codexIdleEvidence(ctx, current, plan.native, plan.conversation)
+	return plan, evidence, wait
 }
 
 // interactiveRestartReason names the first check of the interactive-shell
@@ -473,14 +470,57 @@ func parseCodexResume(args []string) (string, []string, bool) {
 
 // codexIdleEvidence requires the lifecycle evidence of the same process and
 // conversation to show a finished turn, no wait and a quiet period.
-func (m *usageMaintenanceRun) codexIdleEvidence(ctx context.Context, current monitorSession, native string) (store.HarnessState, bool) {
+//
+// A session left alone has no such evidence: lifecycle events are kept for
+// a limited time only. When the pane recorded no event at all for
+// store.UsageMonitorStateAge, the conversation the process holds open (its
+// rollout file) stands in for it; the screen and editor checks of the
+// restart, which never depend on the evidence, show that Codex is at rest.
+// The answer is "" or the waiting reason.
+func (m *usageMaintenanceRun) codexIdleEvidence(ctx context.Context, current monitorSession, native, conversation string) (store.HarnessState, string) {
 	now := time.Now()
 	s, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "codex", current.session.Created.Unix(), now)
-	if err != nil || !found || s.ProcessPID != current.process.pid || s.ProcessBirth != current.process.birth || s.NativeID != native ||
-		s.State != ops.PaneStateStable || s.Reason != "" || s.PendingSchedules || s.LastEvent.IsZero() || now.Sub(s.LastEvent) < codexRestartQuiet {
-		return store.HarnessState{}, false
+	if err != nil {
+		return store.HarnessState{}, restartLater
 	}
-	return s, true
+	if !found {
+		quiet, ok := m.state.(interface {
+			MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
+		})
+		if !ok {
+			return store.HarnessState{}, "wait_activity"
+		}
+		if silent, err := quiet.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, "codex", current.session.Created.Unix(),
+			now.Add(-store.UsageMonitorStateAge)); err != nil || !silent {
+			return store.HarnessState{}, "wait_activity"
+		}
+		if conversation == "" || codexOpenConversation(current.process.pid, current.process.profile) != conversation {
+			return store.HarnessState{}, "wait_conversation"
+		}
+		return store.HarnessState{}, ""
+	}
+	if s.ProcessPID != current.process.pid || s.ProcessBirth != current.process.birth || s.NativeID != native {
+		return store.HarnessState{}, "wait_conversation"
+	}
+	if s.State != ops.PaneStateStable || s.Reason != "" || s.PendingSchedules || s.LastEvent.IsZero() || now.Sub(s.LastEvent) < codexRestartQuiet {
+		return store.HarnessState{}, "wait_activity"
+	}
+	return s, ""
+}
+
+// restartWaits: the restart is possible and waits (restartLater or a
+// waiting reason of ops.UsageMaintenanceWaitReasons).
+func restartWaits(reason string) bool {
+	return reason == restartLater || ops.ValidWaitReason(reason)
+}
+
+// waiting reports an installed update whose restart waits, with the
+// reason a newer Hub shows.
+func (m *usageMaintenanceRun) waiting(result ops.UsageMaintenanceResult, reason string) ops.UsageMaintenanceResult {
+	if result.Status == "installed" && result.Detail == "" && ops.ValidWaitReason(reason) {
+		result.Reason = reason
+	}
+	return result
 }
 
 // codexMonitorComposer accepts only Codex's empty editor: the cursor right
@@ -563,8 +603,11 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		// This terminal host cannot type into the session.
 		return m.manualRestart(result, "terminal")
 	}
-	if !holds || !m.executor.monitorUnattended(ctx, original) {
+	if !holds {
 		return result
+	}
+	if !m.executor.monitorUnattended(ctx, original) {
+		return m.waiting(result, "wait_typing")
 	}
 	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < harnessRestartExit+codexRestartConfirm+5*time.Second {
 		return result
@@ -581,13 +624,16 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		return m.check(ctx) == "" && m.executor.checkPolicy(ctx, ops.Target{SessionName: name}, true) == nil
 	}
 	plan, evidence, reason := m.planCodexRestart(ctx, original, inst.Launcher)
-	if reason != "" && reason != restartLater {
+	if reason != "" && !restartWaits(reason) {
 		// The update waits for the owner's next start of Codex; the reason
 		// says which check refused the restart.
 		return m.manualRestart(result, reason)
 	}
-	if reason != "" || !shared(ctx, original.session.Name) {
-		return result
+	if reason != "" {
+		return m.waiting(result, reason)
+	}
+	if !shared(ctx, original.session.Name) {
+		return m.waiting(result, "wait_shared")
 	}
 	if deadline, _ := ctx.Deadline(); plan.respawn && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirm+5*time.Second {
 		return result
@@ -597,6 +643,8 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		return result
 	}
 	defer unlock()
+	// screen: the last verification stopped at the editor or screen check.
+	screen := false
 	verify := func() (monitorSession, monitorComposer, bool) {
 		current, reason := m.locate(ctx, true)
 		if reason != "" || current.process != original.process || !current.pane.Same(original.pane) || !m.executor.monitorUnattended(ctx, current) ||
@@ -610,12 +658,16 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		}
 		composer, ok := m.codexComposer(ctx, current)
 		if !ok || !host.ConfirmUsageMonitorIdle(ctx, current.pane, current.session.HostID, composer.cursor, composer.row) {
+			screen = true
 			return monitorSession{}, monitorComposer{}, false
 		}
 		return current, composer, true
 	}
 	current, composer, ok := verify()
 	if !ok {
+		if screen {
+			return m.waiting(result, "wait_screen")
+		}
 		return result
 	}
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
@@ -653,7 +705,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		release()
 		return refused()
 	}
-	if _, ok := m.codexIdleEvidence(ctx, checked, plan.native); !ok || !shared(ctx, checked.session.Name) {
+	if _, wait := m.codexIdleEvidence(ctx, checked, plan.native, plan.conversation); wait != "" || !shared(ctx, checked.session.Name) {
 		release()
 		return refused()
 	}
@@ -827,7 +879,16 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 		return ""
 	}
 	s, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "codex", current.session.Created.Unix(), time.Now())
-	if err != nil || !found || s.NativeID != plan.native || s.ProcessPID != current.process.pid || s.ProcessBirth != current.process.birth ||
+	if err != nil {
+		return ""
+	}
+	if !found {
+		// No lifecycle event from the new process (it reports one only when
+		// its hooks run): the conversation it holds open is the proof.
+		if codexOpenConversation(current.process.pid, current.process.profile) != plan.conversation {
+			return ""
+		}
+	} else if s.NativeID != plan.native || s.ProcessPID != current.process.pid || s.ProcessBirth != current.process.birth ||
 		s.SessionStarted.Before(sent) {
 		return ""
 	}
