@@ -137,11 +137,11 @@ func TestUsageMaintenanceCodexRespawnsWrappedPane(t *testing.T) {
 	before := start("codex-wrapped", resumeLine)
 
 	// Two resumes in the start command: the shape cannot be repeated.
-	if got := call("codex-twice"); got != manual || quits() != 0 {
+	if got := call("codex-twice"); got != withReason(manual, "start_invocations") || quits() != 0 {
 		t.Fatalf("two resumes = %+v (quits %d)", got, quits())
 	}
 	// The process resumes another conversation than its start command.
-	if got := call("codex-swapped"); got != manual || quits() != 0 {
+	if got := call("codex-swapped"); got != withReason(manual, "start_other") || quits() != 0 {
 		t.Fatalf("id mismatch = %+v (quits %d)", got, quits())
 	}
 	// A quit that does not end Codex: no respawn, uncertain.

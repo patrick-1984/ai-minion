@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.33
+
+- When a managed Codex session cannot be restarted after an update, monitor Details now say why instead of "Started by a command Minion cannot repeat". For example: "Not restarted: Codex was started with an option Minion cannot type again (-c). It updates at its next start." The reasons cover Codex being the terminal's own program, a program between the terminal and Codex, a prompt or an option that cannot be typed again (named by its option, never its value), options on both sides of `resume`, the launcher path, another directory or profile, an unknown conversation, the terminal's start command (unreadable, different from the running process, more than one Codex, not a plain command, no login shell at the end, another conversation) and a terminal host without the needed support. An older Worker or an older Hub keeps the old sentence. The new API field `update_reason` of a monitor holds the code.
+- A Codex started from an interactive shell with a `-c` value in double quotes (for example a shell function that always adds `-c sandbox_mode="danger-full-access"`) is now restarted. Every typed word that contains `=` or double quotes is typed inside single quotes, so sh, bash and zsh pass Codex the identical argument. A value with a single quote, backslash, `$`, backtick, `!` or control character, or an empty or quote-only value, still is not typed, and this is checked before Codex is asked to quit.
+- This release updates the Hub image, the Linux Worker archives and the Linux packages.
+
 ## v0.35.32
 
 - A managed Codex session whose terminal was started fresh by a start script (for example `wb-session --wait-ready codex && bash -lic 'codex'; exec bash -l`, the way new workbench sessions are created) is now restarted after an update instead of showing "Started by a command Minion cannot repeat". After Codex leaves with its quit command, the login shell that the script opens runs the script's own `codex` command with `resume <conversation>`, so the user's shell setup applies as before. Nothing is typed if the conversation is not known exactly, the command has a prompt or more than one command, Codex does not leave, or the shell is busy.

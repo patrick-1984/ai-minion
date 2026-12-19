@@ -123,6 +123,7 @@ func (s *usageMonitorScheduler) runMaintenanceAttempt(parent context.Context, j 
 	cancel()
 	<-watched
 	r, valid := reply.(ops.UsageMaintenanceResult)
+	r = r.WithKnownReason()
 	switch {
 	case !dispatched.Load():
 		status := "unavailable"

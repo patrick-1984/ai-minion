@@ -305,11 +305,11 @@ func (h *Host) QuitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, nam
 // ResumeUsageMonitorShell types one command line into the interactive shell
 // that a monitored harness left: the pane's own process, in the foreground,
 // on a detached single-pane window of the same session name. The line must
-// be plain printable text without quotes; the caller builds it from a
+// be literal words (term.LiteralLineValid); the caller builds it from a
 // verified launcher and options. A refusal sends nothing.
 func (h *Host) ResumeUsageMonitorShell(ctx context.Context, shell term.PaneRef, sid, name, line string) error {
 	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || line == "" || hasControl(line) ||
-		strings.ContainsAny(line, `'"`+"`$\\;&|<>(){}*?[]~#!\n") ||
+		!term.LiteralLineValid(line) ||
 		checkPaneID(shell.ID) != nil || shell.Command == "" || hasControl(shell.Command) || shell.PID <= 0 {
 		return term.ErrPaneChanged
 	}
@@ -327,6 +327,21 @@ func (h *Host) ResumeUsageMonitorShell(ctx context.Context, shell term.PaneRef, 
 	return h.sendGuardedLine(ctx, shell, predicate, line, "harness start command")
 }
 
+// quoteLiteralArg quotes a value for a tmux command string like
+// quoteCommandArg, also accepting single quotes: each one is written as
+// "'" between single-quoted parts of the same word. A control character
+// is refused.
+func quoteLiteralArg(v string) (string, error) {
+	parts := strings.Split(v, "'")
+	for i, part := range parts {
+		if strings.ContainsAny(part, "\x00\n\r") || hasControl(part) {
+			return "", fmt.Errorf("value cannot be quoted for a command: %w", ops.ErrInvalidArgument)
+		}
+		parts[i] = "'" + part + "'"
+	}
+	return strings.Join(parts, `"'"`), nil
+}
+
 // sendGuardedLine sends a literal line and Enter only when predicate holds
 // in the same tmux command queue.
 func (h *Host) sendGuardedLine(ctx context.Context, pane term.PaneRef, predicate, line, what string) error {
@@ -338,7 +353,7 @@ func (h *Host) sendGuardedLine(ctx context.Context, pane term.PaneRef, predicate
 	if err != nil {
 		return err
 	}
-	text, err := quoteCommandArg(line)
+	text, err := quoteLiteralArg(line)
 	if err != nil {
 		return term.ErrPaneChanged
 	}

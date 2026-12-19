@@ -41,39 +41,91 @@ type paneRespawn struct {
 // foreground group as a descendant of the pane process through system
 // shells only; the pane process is "<shell> -c <script>" and is what the
 // pane's start command starts; the script runs the harness command exactly
-// once, resuming conversation id, and names no other resume.
-func wrappedPane(ctx context.Context, current monitorSession, command, id string, resumeOf func([]string) (string, bool)) (paneRespawn, bool) {
+// once, resuming conversation id, and names no other resume. Otherwise it
+// returns the code of ops.UsageMaintenanceRestartReasons that refused.
+func wrappedPane(ctx context.Context, current monitorSession, command, id string, resumeOf func([]string) (string, bool)) (paneRespawn, string) {
 	host := current.starts
-	if host == nil || id == "" {
-		return paneRespawn{}, false
+	if host == nil {
+		return paneRespawn{}, "terminal"
+	}
+	if id == "" {
+		return paneRespawn{}, "conversation"
 	}
 	lineage := maintenanceForegroundLineage(ctx, current)
 	if len(lineage) < 2 || len(lineage) > 4 || lineage[0].PID != current.process.pid || lineage[len(lineage)-1].PID != current.pane.PID ||
 		!lineage[0].Foreground() {
-		return paneRespawn{}, false
+		return paneRespawn{}, "lineage"
 	}
 	for _, shell := range lineage[1:] {
 		if !maintenanceSystemShell(shell.PID) {
-			return paneRespawn{}, false
+			return paneRespawn{}, "lineage"
 		}
 	}
 	paneProc := lineage[len(lineage)-1]
 	if len(paneProc.Args) != 3 || paneProc.Args[1] != "-c" {
-		return paneRespawn{}, false
+		return paneRespawn{}, "lineage"
 	}
 	start, dir, ok := host.UsageMonitorStart(ctx, current.pane)
-	if !ok || !sameStartCommand(start, paneProc.Args) || !startResumesOnly(paneProc.Args[2], command, id, resumeOf) {
-		return paneRespawn{}, false
+	if reason := startCommandReason(start, ok, paneProc.Args); reason != "" {
+		return paneRespawn{}, reason
+	}
+	if !startResumesOnly(paneProc.Args[2], command, id, resumeOf) {
+		return paneRespawn{}, startScriptReason(paneProc.Args[2], command, id, resumeOf)
 	}
 	if dir == "" {
 		dir = procCwd(paneProc.PID)
 	}
 	birth := agentdetect.ProcessBirth(paneProc.PID)
 	if dir == "" || birth == "" {
-		return paneRespawn{}, false
+		return paneRespawn{}, "start_unreadable"
 	}
 	return paneRespawn{pane: term.PaneRef{ID: current.pane.ID, PID: paneProc.PID, Command: filepath.Base(strings.TrimPrefix(paneProc.Args[0], "-"))},
-		paneBirth: birth, start: start, dir: dir, id: id}, true
+		paneBirth: birth, start: start, dir: dir, id: id}, ""
+}
+
+// startCommandReason refuses a start command tmux did not report (read is
+// false) or that is not what started the pane process.
+func startCommandReason(start string, read bool, argv []string) string {
+	switch {
+	case !read:
+		return "start_unreadable"
+	case !sameStartCommand(start, argv):
+		return "start_mismatch"
+	}
+	return ""
+}
+
+// startScriptReason names why a start script was refused by
+// startResumesOnly (resumeOf set) or freshStartInvocation (resumeOf nil):
+// it does not end in a login shell, runs the harness more than once,
+// resumes another conversation, or runs it in a way that is not read.
+func startScriptReason(script, command, id string, resumeOf func([]string) (string, bool)) string {
+	commands, ok := shellCommands(script)
+	if !ok || splitsStrings(commands) {
+		return "start_not_plain"
+	}
+	if len(commands) == 0 || !execsShell(commands[len(commands)-1]) {
+		return "start_no_shell"
+	}
+	var invocations [][]string
+	nested := 0
+	for _, words := range commands {
+		i := commandWord(words)
+		if i < len(words) && filepath.Base(words[i]) == command {
+			invocations = append(invocations, append([]string{command}, words[i+1:]...))
+		} else if inner, ok := nestedShellString(words[min(i, len(words)):]); ok && strings.Contains(inner, command) {
+			nested++
+		}
+	}
+	if len(invocations)+nested > 1 {
+		return "start_invocations"
+	}
+	if resumeOf != nil && len(invocations) == 1 {
+		if resumed, ok := resumeOf(invocations[0]); ok && resumed != id {
+			return "start_other"
+		}
+	}
+	return "start_not_plain"
 }
 
 // codexResumeOf reads the conversation of a Codex invocation.

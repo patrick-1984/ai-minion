@@ -450,3 +450,56 @@ func TestUsageMaintenanceRechecksBlockedInstallAfterReconnect(t *testing.T) {
 		t.Fatal("old layout failure kept six-hour delay")
 	}
 }
+
+// An installed update whose restart the Worker left to the owner keeps the
+// Worker's reason code for the label; an older Worker sends none, and a
+// code this Hub does not know is dropped without refusing the result.
+func TestUsageMaintenanceKeepsTheManualRestartReason(t *testing.T) {
+	ctx := t.Context()
+	s := openTest(t)
+	now := time.Now().Truncate(time.Millisecond)
+	f := enableMaintenance(t, s, now)
+	for i, tc := range []struct{ reason, status, want string }{
+		{"value:-c", "installed_manual", "value:-c"},
+		{"", "installed_manual", ""},           // an older Worker
+		{"newer_code", "installed_manual", ""}, // a newer Worker
+		{"start_invocations", "installed_manual", "start_invocations"},
+	} {
+		at := now.Add(time.Duration(i) * 2 * time.Hour)
+		job := claimMaintenance(t, s, at)
+		if ok, err := s.DispatchMaintenance(ctx, job, at); err != nil || !ok {
+			t.Fatalf("missing dispatch: %t %v", ok, err)
+		}
+		res := ops.UsageMaintenanceResult{Status: "installed", Detail: ops.UsageMaintenanceRestartManual, Reason: tc.reason,
+			RunningVersion: "2.1.320", AvailableVersion: "2.1.321"}
+		if err := s.FinishUsageMaintenance(ctx, job, res, at); err != nil {
+			t.Fatalf("%q: %v", tc.reason, err)
+		}
+		if m := getMonitor(t, s, f); m.UpdateStatus != tc.status || m.UpdateReason != tc.want {
+			t.Fatalf("%q stored %q/%q, want %q/%q", tc.reason, m.UpdateStatus, m.UpdateReason, tc.status, tc.want)
+		}
+	}
+	// The reason is read only with installed_manual and cleared with the
+	// maintenance state when updates are switched off.
+	stored := func() string {
+		var reason string
+		if err := s.db.QueryRowContext(ctx, `SELECT update_reason FROM usage_monitors WHERE session_id=?`, getMonitor(t, s, f).SessionID).Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		return reason
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET update_status='installed'`); err != nil {
+		t.Fatal(err)
+	}
+	if m := getMonitor(t, s, f); m.UpdateReason != "" || stored() != "start_invocations" {
+		t.Fatalf("reason read with status %q: %q", m.UpdateStatus, m.UpdateReason)
+	}
+	a := f.args()
+	a.Revision, a.AutoUpdate = getMonitor(t, s, f).Revision, new(false)
+	if err := s.SetUsageMonitor(ctx, f.owner, a, now.Add(10*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if m := getMonitor(t, s, f); m.AutoUpdate || stored() != "" {
+		t.Fatalf("switching updates off kept the reason %q", stored())
+	}
+}

@@ -466,6 +466,7 @@ migration:hub/0071_usage_native_checks	internal/hub/store/migrations/0071_usage_
 migration:hub/0072_usage_context_clear	internal/hub/store/migrations/0072_usage_context_clear.sql
 migration:hub/0073_rdp_desktop_workers	internal/hub/store/migrations/0073_rdp_desktop_workers.sql
 migration:hub/0074_worker_harness_updates	internal/hub/store/migrations/0074_worker_harness_updates.sql
+migration:hub/0075_usage_update_reason	internal/hub/store/migrations/0075_usage_update_reason.sql
 migration:worker/0001_session_counter	internal/worker/store/migrations/0001_session_counter.sql
 migration:worker/0002_share_selection	internal/worker/store/migrations/0002_share_selection.sql
 migration:worker/0003_results_audit	internal/worker/store/migrations/0003_results_audit.sql
