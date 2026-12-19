@@ -2,8 +2,11 @@
 
 ## v0.35.35
 
-- A managed Codex session whose screen has no rule under the editor (a new conversation in Codex 0.178: the editor is followed by the status row and the hint) is now recognised as having an empty editor by its dimmed placeholder, so its update restart no longer waits with "the editor holds text or the screen is not at rest".
-- This release updates the Linux Worker archives and the Linux packages.
+- A managed Codex session whose screen has no rule under the editor (a new conversation in Codex 0.178: the editor is followed by the status row and the hint) is now recognised as having an empty editor by one of Codex's own placeholder texts, so its update restart no longer waits with "the editor holds text or the screen is not at rest".
+- A managed Claude Code session that shows no "restart to apply" line (a session nobody uses never shows it) is now updated when its terminal's start command resumes the conversation, as workbench sessions do: Claude Code leaves with its own exit command and the start command runs again on the installed version. Until now such a session waited for the line indefinitely.
+- A Claude Code session that Claude Code restarted itself stays supported and its restart is confirmed. Claude Code adds `--model`, `--effort` and `--permission-mode` to its own command line at a restart; the Worker refused that command line, reported the restart as not confirmed and would have shown **Custom launch settings** at the next update. The modes default, manual, accept edits and auto are accepted; bypass, don't ask and plan are not.
+- A restart that could not be confirmed no longer pauses the monitor for good. The Hub checks such a monitor again every 15 minutes, and the Worker then confirms the restart from the running program, or, when the old version still runs, tries again under all its checks. Nothing is typed by the confirmation itself. Monitor Details say "Restart not confirmed yet; checking again".
+- This release updates the Hub image, the Linux Worker archives and the Linux packages.
 
 ## v0.35.34
 

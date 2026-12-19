@@ -350,6 +350,41 @@ func TestUsageMaintenanceClaudeLaunchArgs(t *testing.T) {
 			t.Fatalf("known launch options = %+v, %t", got, ok)
 		}
 	}
+	// The command line Claude Code 2.1.353 gave itself at /restart, as
+	// measured: ten words, with the options it adds.
+	measured := []string{"/home/example/.local/bin/claude", "--resume", thread, "--settings", "/opt/example/claude-settings.json",
+		"--model", "haiku", "--effort", "medium", "--permission-mode", "auto"}
+	if got, ok := parseClaudeMaintenanceArgs(measured); !ok || got != (claudeMaintenanceArgs{model: "haiku", effort: "medium", resume: thread,
+		settings: "/opt/example/claude-settings.json", permissionMode: "auto"}) {
+		t.Fatalf("the measured restart command line = %+v, %t", got, ok)
+	}
+	for _, mode := range []string{"default", "manual", "acceptEdits", "auto"} {
+		if got, ok := parseClaudeMaintenanceArgs([]string{"claude", "--permission-mode=" + mode}); !ok || got.permissionMode != mode {
+			t.Errorf("start mode %s refused", mode)
+		}
+	}
+	// The same policy before and after that restart: the options Claude
+	// Code adds or changes are not part of it, the settings file is.
+	home := maintenanceFixtureHome(t, "")
+	policy := func(args ...string) string {
+		t.Helper()
+		launch, ok := parseClaudeMaintenanceArgs(append([]string{"claude"}, args...))
+		if !ok {
+			t.Fatalf("launch %v refused", args)
+		}
+		m := claudeMaintenanceProcess{home: home, profile: filepath.Join(home, ".claude"), cwd: home, launch: launch, startupSettings: "{}"}
+		if !m.readPolicy([]byte("HOME=" + home + "\x00PATH=/usr/bin\x00")) {
+			t.Fatal("policy unreadable")
+		}
+		return m.policy
+	}
+	before := policy("--model", "opus", "--effort", "medium", "--settings", "/opt/example/claude-settings.json", "--resume", thread)
+	if after := policy(measured[1:]...); after != before {
+		t.Fatal("the options Claude Code adds at /restart changed the policy")
+	}
+	if policy("--settings", "/opt/other/claude-settings.json", "--resume", thread) == before || policy("--resume", thread) == before {
+		t.Fatal("another settings file left the policy unchanged")
+	}
 	for _, args := range [][]string{
 		{"claude", "--model", "opus", "--model", "sonnet"},
 		{"claude", "--effort=high", "--effort=auto"},
@@ -365,6 +400,13 @@ func TestUsageMaintenanceClaudeLaunchArgs(t *testing.T) {
 		{"claude", "--continue", "-c"},
 		{"claude", "--continue", "--resume", thread},
 		{"claude", "--resume", thread, "--continue"},
+		{"claude", "--permission-mode", "bypassPermissions"},
+		{"claude", "--permission-mode", "dontAsk"},
+		{"claude", "--permission-mode", "plan"},
+		{"claude", "--permission-mode", "Auto"},
+		{"claude", "--permission-mode="},
+		{"claude", "--permission-mode", "auto", "--permission-mode", "auto"},
+		{"claude", "--resume", thread, "--settings", "/opt/example/claude-settings.json", "--model", "haiku", "--effort", "medium", "--permission-mode", "auto", "--model"},
 	} {
 		if _, ok := parseClaudeMaintenanceArgs(args); ok {
 			t.Errorf("unverified launch options were accepted: %v", args)
@@ -503,7 +545,9 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 		{"private_child_unknown_flag", maintenanceClaudeNew, "unsupported"},
 		{"private_child_protected", maintenanceClaudeNew, "unsupported"},
 		{"private_child_exited_before_keys", maintenanceClaudeNew, "installed"},
-		{"private_child_lost_model", maintenanceClaudeNew, "uncertain"},
+		// Claude Code's own /restart chooses the model and effort options
+		// of the new command line: they are not compared.
+		{"private_child_lost_model", maintenanceClaudeNew, "resumed"},
 		{"private_child_wrong_resume", maintenanceClaudeNew, "uncertain"},
 		{"private_workbench_nested", maintenanceClaudeNew, "resumed"},
 		{"private_workbench_draft", maintenanceClaudeNew, "installed"},
@@ -795,6 +839,10 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 			}
 			got := maintenanceTestCall(t, ex, owner, a)
 			host.events.Wait()
+			if tc.name == "no_offer" && got.Reason != "wait_offer" {
+				// Not a pane tmux could start again: it waits for the offer.
+				t.Fatalf("a pane without the restart offer waits for %q", got.Reason)
+			}
 			if got.Status != tc.wanted || got.Detail != refusals[tc.name] {
 				t.Fatalf("result = %+v, want %s %s", got, tc.wanted, refusals[tc.name])
 			}

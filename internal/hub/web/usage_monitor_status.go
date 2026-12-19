@@ -47,7 +47,8 @@ func (m usageMonitorView) UpdateBlocked() bool {
 		return false
 	}
 	switch m.UpdateStatus {
-	case "unsupported", "installer_layout", "managed", "protected", "launch_config", "worker_update", "not_shared", "signed_out", "changed", "uncertain", "failed":
+	case "unsupported", "installer_layout", "managed", "protected", "launch_config", "worker_update", "not_shared", "signed_out", "changed", "failed":
+		// An unconfirmed restart ("uncertain") is checked again by itself.
 		return true
 	}
 	return false

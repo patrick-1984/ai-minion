@@ -606,3 +606,20 @@ func TestUsageMonitorPaginatedSavedSelections(t *testing.T) {
 		})
 	}
 }
+
+// An unconfirmed restart is checked again by the Hub: the row says so, shows
+// the next check and is not counted as blocked. A changed session still is.
+func TestUsageMonitorUnconfirmedRestartIsCheckedAgain(t *testing.T) {
+	view := func(status string) usageMonitorView {
+		return usageMonitorView{UsageMonitor: ops.UsageMonitor{Harness: "claude", AutoUpdate: true, UpdateStatus: status, NextUpdate: 1}}
+	}
+	if got := view("uncertain").MaintenanceLabel(); got != "Restart not confirmed yet; checking again" {
+		t.Fatalf("label = %q", got)
+	}
+	if view("uncertain").UpdateBlocked() {
+		t.Fatal("an unconfirmed restart counts as blocked")
+	}
+	if !view("changed").UpdateBlocked() || !view("launch_config").UpdateBlocked() {
+		t.Fatal("a held selection is not blocked any more")
+	}
+}

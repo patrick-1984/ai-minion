@@ -121,13 +121,17 @@ func (e *Executor) usageMaintenance(ctx context.Context, rq Request, host usageM
 }
 
 type usageMaintenanceRun struct {
-	executor *Executor
-	host     usageMaintenanceHost
-	state    usageMaintenanceState
-	args     ops.UsageMaintenanceArgs
-	grant    string
-	check    func(context.Context) string
-	receipt  store.UsageMaintenanceReceipt
+	// late: the confirmation runs for a receipt of an earlier attempt;
+	// latePolicy is the policy of the process it verified.
+	late       bool
+	latePolicy string
+	executor   *Executor
+	host       usageMaintenanceHost
+	state      usageMaintenanceState
+	args       ops.UsageMaintenanceArgs
+	grant      string
+	check      func(context.Context) string
+	receipt    store.UsageMaintenanceReceipt
 }
 
 func (m *usageMaintenanceRun) sameSelection() bool {
@@ -152,7 +156,17 @@ func (m *usageMaintenanceRun) runClaude(ctx context.Context) ops.UsageMaintenanc
 		if m.receipt.Attempt == m.args.AttemptID {
 			return m.confirmClaudeResume(ctx)
 		}
-		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
+		// The keys of an earlier attempt may have been typed: nothing is
+		// typed again on the strength of this receipt. Once it is old
+		// enough, a later attempt looks what became of that restart.
+		if !m.receiptStale() {
+			return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
+		}
+		if result, settled := m.lateClaudeResume(ctx); settled {
+			return result
+		}
+		// The restart never took effect and the receipt says "installed"
+		// again: the ordinary flow below decides anew, under all its checks.
 	}
 	if m.sameSelection() && m.receipt.Phase == "resumed" && m.receipt.Attempt == m.args.AttemptID {
 		return m.confirmClaudeResume(ctx)
@@ -414,8 +428,15 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		return m.waiting(result, "wait_screen")
 	}
 	offerRow, offer := claudeRestartOffer(view, composer.cursor.Row)
+	// Without Claude Code's own restart offer (it shows none in a session
+	// nobody uses), a pane whose start command resumes the conversation can
+	// still be restarted: Claude Code leaves by its own exit command and
+	// tmux runs the start command again. Any other pane waits for the offer.
+	exits, leaves := m.host.(claudeExitHost)
 	if offer == "" {
-		return m.waiting(result, "wait_offer")
+		if _, respawns := current.starts.(paneRespawnHost); !isWrapped || !leaves || !respawns {
+			return m.waiting(result, "wait_offer")
+		}
 	}
 	mode := claudePermissionMode(view, composer.cursor.Row)
 	if mode == "" {
@@ -497,7 +518,11 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		release()
 		return m.claudeRestartRefused(ctx, result)
 	}
-	err = m.host.RestartUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row, offerRow, offer)
+	if offer == "" {
+		err = exits.ExitUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row)
+	} else {
+		err = m.host.RestartUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row, offerRow, offer)
+	}
 	release()
 	if err != nil {
 		if errors.Is(err, term.ErrPaneChanged) || errors.Is(err, term.ErrNotFound) {
@@ -515,6 +540,70 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 // claudeBeforeFinalCheck runs, in tests, once the store's write lock is held
 // and before the last checks.
 var claudeBeforeFinalCheck func()
+
+// claudeExitHost types Claude Code's own exit command under the guards of
+// the restart keys.
+type claudeExitHost interface {
+	ExitUsageMonitor(context.Context, term.PaneRef, string, ops.Cursor, string) error
+}
+
+// restartLateAfter is how old a "restarting" receipt of an earlier attempt
+// must be before a later attempt looks what became of that restart. Until
+// then the first attempt may still be confirming it. Tests shorten it.
+var restartLateAfter = 2 * time.Minute
+
+func (m *usageMaintenanceRun) receiptStale() bool {
+	return m.receipt.StartedAt > 0 && time.Since(time.Unix(0, m.receipt.StartedAt)) > restartLateAfter
+}
+
+// lateClaudeResume settles a "restarting" receipt of an earlier attempt
+// without typing anything. It runs the confirmation of a restart once: when
+// the process in the pane is the verified restarted one, the receipt becomes
+// "resumed" for this attempt. When instead the very process of the receipt
+// still runs the old release, the restart never took effect: the receipt
+// goes back to "installed" and settled is false, so that the caller's
+// ordinary flow decides anew. Anything else stays uncertain.
+func (m *usageMaintenanceRun) lateClaudeResume(ctx context.Context) (ops.UsageMaintenanceResult, bool) {
+	r := m.receipt
+	uncertain := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: r.Running, AvailableVersion: r.Available}
+	if m.check(ctx) != "" || r.Running == "" || r.Available == "" {
+		return uncertain, true
+	}
+	if hashes := claudeReleaseHashes(ctx, r.Available); len(hashes) > 0 {
+		m.late = true
+		binding := m.resumedClaudeBinding(ctx, hashes)
+		m.late = false
+		if binding != "" {
+			next := r
+			next.Phase, next.NewBinding, next.Attempt, next.Policy = "resumed", binding, m.args.AttemptID, m.latePolicy
+			if !m.save(ctx, next) {
+				return uncertain, true
+			}
+			return ops.UsageMaintenanceResult{Status: "resumed", Binding: binding, RunningVersion: r.Available, AvailableVersion: r.Available}, true
+		}
+	}
+	// The same process as before the keys (the binding names its birth),
+	// in the same pane and installation, verified to run the old release.
+	current, status := m.locate(ctx, true)
+	if status != "" || maintenancePane(current) != r.Pane {
+		return uncertain, true
+	}
+	install, detail := readClaudeMaintenance(ctx, current)
+	if detail != "" || install.running != r.Running || install.installID() != r.Install {
+		return uncertain, true
+	}
+	running, ok := verifiedRunningClaude(ctx, current, install, claudeReleaseHashes(ctx, r.Running))
+	if !ok {
+		return uncertain, true
+	}
+	_ = running.Close()
+	next := r
+	next.Phase, next.Attempt = "installed", m.args.AttemptID
+	if m.check(ctx) != "" || !m.save(ctx, next) {
+		return uncertain, true
+	}
+	return ops.UsageMaintenanceResult{}, false
+}
 
 func (m *usageMaintenanceRun) claudeRestartRefused(ctx context.Context, result ops.UsageMaintenanceResult) ops.UsageMaintenanceResult {
 	next := m.receipt
@@ -618,16 +707,32 @@ func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes [
 		return ""
 	}
 	install, detail := readClaudeMaintenance(ctx, current)
-	if detail != "" || install.running != r.Available || install.policy != r.Policy || install.installID() != r.Install ||
+	// A late confirmation does not compare the policy of the receipt: an
+	// earlier release wrote another digest (with the model and the effort).
+	// The process, its arguments, its installation and its account are
+	// verified all the same.
+	if detail != "" || install.running != r.Available || !m.late && install.policy != r.Policy || install.installID() != r.Install ||
 		install.launch.resume == "" || ops.UsageID("claude-state-session", m.grant, install.launch.resume) != r.Conversation {
 		return ""
 	}
-	state, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), time.Now())
+	m.latePolicy = install.policy
+	read := m.state.MonitorHarnessState
+	if retained, ok := m.state.(interface {
+		MonitorHarnessStateRetained(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
+	}); m.late && ok {
+		// The start of the restarted process may be hours old by now.
+		read = retained.MonitorHarnessStateRetained
+	}
+	state, found, err := read(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), time.Now())
 	if err != nil {
 		return ""
 	}
 	if found {
-		if state.NativeID != r.Conversation || state.ProcessBirth != current.process.birth ||
+		// Late, the person may have cleared the conversation since: the
+		// harness reported that start as its own clear, in this process,
+		// whose arguments still name the conversation it resumed.
+		cleared := m.late && state.StartedByClear
+		if state.NativeID != r.Conversation && !cleared || state.ProcessBirth != current.process.birth ||
 			state.SessionStarted.UnixNano() < r.StartedAt || state.LastHeartbeat.UnixNano() < r.StartedAt || state.State != ops.PaneStateStable {
 			return ""
 		}

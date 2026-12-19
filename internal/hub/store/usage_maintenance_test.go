@@ -158,8 +158,36 @@ func TestUsageMaintenanceSingleDispatchAndInterruptedRecovery(t *testing.T) {
 	if m.UpdateStatus != "uncertain" || !m.AutoUpdate || m.Binding != j.Binding {
 		t.Fatal("missing uncertain hold")
 	}
-	if got, err := s.ClaimUsageMaintenance(ctx, later.Add(72*time.Hour)); err != nil || got.SessionID != "" {
-		t.Fatal("uncertainty expired into an automatic retry")
+	// The unconfirmed restart is checked again by itself, not at once: the
+	// Worker's receipt of that restart answers the later request without
+	// typing (resumed, installed again, or still uncertain).
+	if want := later.Add(time.Hour + 15*time.Minute).UnixMilli(); m.NextUpdate != want {
+		t.Fatalf("next check of an unconfirmed restart = %d, want %d", m.NextUpdate, want)
+	}
+	if got, err := s.ClaimUsageMaintenance(ctx, later.Add(time.Hour+14*time.Minute)); err != nil || got.SessionID != "" {
+		t.Fatal("an unconfirmed restart was checked again too early")
+	}
+	again, err := s.ClaimUsageMaintenance(ctx, later.Add(time.Hour+16*time.Minute))
+	if err != nil || again.SessionID != j.SessionID || again.Revision != j.Revision || again.Binding != j.Binding || again.AttemptID == "" || again.AttemptID == j.AttemptID {
+		t.Fatalf("an unconfirmed restart was not checked again as a new attempt of the same selection: %+v, %v", again, err)
+	}
+	// The Worker still cannot verify the session: the next look is planned.
+	at := later.Add(time.Hour + 17*time.Minute)
+	if err := s.FinishUsageMaintenance(ctx, again, ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: "2.1.347", AvailableVersion: "2.1.353"}, at); err != nil {
+		t.Fatal(err)
+	}
+	if m := getMonitor(t, s, f); m.UpdateStatus != "uncertain" || m.NextUpdate != at.Add(15*time.Minute).UnixMilli() || m.Binding != j.Binding || m.Revision != j.Revision {
+		t.Fatalf("an uncertain answer did not keep the selection with a next check: %+v", m)
+	}
+	// A hold written by an earlier release (no next check) is taken up.
+	if _, err := s.db.ExecContext(ctx, "UPDATE usage_monitors SET next_update=0 WHERE session_id=?", j.SessionID); err != nil {
+		t.Fatal(err)
+	}
+	if held, err := s.ClaimUsageMaintenance(ctx, at.Add(time.Minute)); err != nil || held.SessionID != j.SessionID || held.Binding != j.Binding {
+		t.Fatalf("an unconfirmed restart of an earlier release was not checked again: %+v, %v", held, err)
+	}
+	if maintenanceRetry("changed") != 0 {
+		t.Fatal("a changed session or account is not a held selection any more")
 	}
 }
 

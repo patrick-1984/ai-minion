@@ -496,7 +496,16 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 	}
 	// A restart that may have been typed is never repeated blindly.
 	if m.sameSelection() && m.receipt.Phase == "restarting" {
-		return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
+		// A later attempt looks what became of a restart that is old
+		// enough, without typing: see lateCodexResume.
+		if m.receipt.Attempt == m.args.AttemptID || !m.receiptStale() {
+			return ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: m.receipt.Running, AvailableVersion: m.receipt.Available}
+		}
+		if result, settled := m.lateCodexResume(ctx); settled {
+			return result
+		}
+		// Codex never left and the receipt says "installed" again: the
+		// ordinary flow below decides anew.
 	}
 	if m.sameSelection() && m.receipt.Phase == "resumed" && m.receipt.Attempt == m.args.AttemptID && m.receipt.NewBinding != "" {
 		return ops.UsageMaintenanceResult{Status: "resumed", Binding: m.receipt.NewBinding, RunningVersion: m.receipt.Available, AvailableVersion: m.receipt.Available}
