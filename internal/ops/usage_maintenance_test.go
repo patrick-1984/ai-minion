@@ -83,6 +83,8 @@ func TestUsageMaintenanceRestartReasonIsClosed(t *testing.T) {
 		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "value"},
 		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "value:sandbox_mode=danger-full-access"},
 		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "option:/opt/example/bin"},
+		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "option:-CSomeDir"},
+		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "value:--unknown-flag"},
 		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "prompt:fix"},
 		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "something else"},
 		{Status: "installed", Reason: "prompt"},
@@ -104,6 +106,19 @@ func TestUsageMaintenanceRestartReasonIsClosed(t *testing.T) {
 	}
 	if err := json.Unmarshal(data, &older); err != nil || older.Status != "installed" || older.Detail != UsageMaintenanceRestartManual {
 		t.Fatalf("an older Hub reads %+v (%v)", older, err)
+	}
+	// The Hub drops a reason it does not know before validating, so a
+	// newer Worker's code never makes the result invalid.
+	for _, r := range []UsageMaintenanceResult{
+		{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "newer_code"},
+		{Status: "installed", Reason: "prompt"},
+	} {
+		if got := r.WithKnownReason(); got.Reason != "" || got.Validate() != nil {
+			t.Errorf("%+v kept as %+v (%v)", r, got, got.Validate())
+		}
+	}
+	if got := (UsageMaintenanceResult{Status: "installed", Detail: UsageMaintenanceRestartManual, Reason: "no_shell"}).WithKnownReason(); got.Reason != "no_shell" {
+		t.Errorf("a known reason was dropped: %+v", got)
 	}
 	var newer UsageMaintenanceResult
 	if err := json.Unmarshal([]byte(`{"status":"installed","detail":"restart_manual"}`), &newer); err != nil || newer.Reason != "" || newer.Validate() != nil {

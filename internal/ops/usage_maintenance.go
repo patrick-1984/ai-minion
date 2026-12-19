@@ -58,6 +58,7 @@ type UsageMaintenanceResult struct {
 // UsageMaintenanceRestartReasons are the codes of Reason.
 var UsageMaintenanceRestartReasons = []string{
 	"lineage",           // another program runs between the terminal and the harness
+	"no_shell",          // the harness is the terminal's own program
 	"prompt",            // a prompt or positional argument would run again
 	"option",            // an option Minion does not type again (":<name>")
 	"value",             // an option value that cannot be typed (":<name>")
@@ -75,12 +76,28 @@ var UsageMaintenanceRestartReasons = []string{
 	"terminal",          // the terminal host cannot restart it
 }
 
-var restartReasonOption = regexp.MustCompile(`^-{1,2}[A-Za-z][A-Za-z-]{0,30}$`)
+// usageMaintenanceReasonOptions are the option names a reason may carry:
+// known Codex options and the neutral "--option" for any other.
+var usageMaintenanceReasonOptions = []string{"--option",
+	"-c", "--config", "--enable", "--disable", "-i", "--image", "-m", "--model", "--oss", "--local-provider",
+	"-p", "--profile", "-s", "--sandbox", "-a", "--ask-for-approval", "--full-auto",
+	"--dangerously-bypass-approvals-and-sandbox", "-C", "--cd", "--search", "--add-dir", "--no-alt-screen",
+	"--remote", "-h", "--help", "-V", "--version"}
+
+// WithKnownReason drops a Reason this version does not know (a newer
+// Worker) or one without an installed restart_manual result: the reason
+// only explains, it never makes a result invalid on the Hub.
+func (r UsageMaintenanceResult) WithKnownReason() UsageMaintenanceResult {
+	if r.Status != "installed" || r.Detail != UsageMaintenanceRestartManual || !ValidRestartReason(r.Reason) {
+		r.Reason = ""
+	}
+	return r
+}
 
 // ValidRestartReason checks a Reason value.
 func ValidRestartReason(reason string) bool {
 	code, option, named := strings.Cut(reason, ":")
-	if named != (code == "option" || code == "value") || named && !restartReasonOption.MatchString(option) {
+	if named != (code == "option" || code == "value") || named && !slices.Contains(usageMaintenanceReasonOptions, option) {
 		return false
 	}
 	return slices.Contains(UsageMaintenanceRestartReasons, code)

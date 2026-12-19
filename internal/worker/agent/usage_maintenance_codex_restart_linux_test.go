@@ -334,6 +334,9 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 	// A command-scoped profile: the shell's own environment names another.
 	start("codex-scoped", "CODEX_HOME="+profile+" "+launcher, "CODEX_HOME="+filepath.Join(home, "other-profile"))
 	start("codex-timeout", "timeout --foreground 600 "+launcher)
+	// Codex as the pane's own program: no shell to start it again.
+	direct := srv.NewSession("codex-direct", append(append([]string(nil), env...), launcher)...)
+	srv.WaitFor(direct, "Codex fixture ", 5*time.Second)
 
 	// Unverified: the signature check of the installed release fails.
 	verifier := verifyCodexStandaloneAsset
@@ -354,6 +357,9 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 	// Another program between the shell and Codex.
 	if got := call("codex-timeout"); got.Status != "installed" || got.Detail != ops.UsageMaintenanceRestartManual || got.Reason != "lineage" || quits() != 0 {
 		t.Fatalf("program in between = %+v (quits %d)", got, quits())
+	}
+	if got := call("codex-direct"); got.Status != "installed" || got.Detail != ops.UsageMaintenanceRestartManual || got.Reason != "no_shell" || quits() != 0 {
+		t.Fatalf("pane program = %+v (quits %d)", got, quits())
 	}
 
 	// Replaced between the checks and the keys: the old Codex ends and a

@@ -78,30 +78,9 @@ var codexRestartQuiet = codexRestartIdle
 
 var codexConversationID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
-// codexTypedValue is the only text allowed in a typed launch: no space,
-// quote, shell expansion or control character.
-var codexTypedValue = regexp.MustCompile(`^[A-Za-z0-9._/:=@+,-]+$`)
-
-// codexQuotableValue is a value that also holds double quotes (a shell
-// function's -c key="value"): it is typed inside single quotes.
-var codexQuotableValue = regexp.MustCompile(`^[A-Za-z0-9._/:=@+,"-]*"[A-Za-z0-9._/:=@+,"-]*$`)
-
-// shellLine joins typed words; a word with double quotes goes inside
-// single quotes, so the shell passes it unchanged.
-func shellLine(words []string) string {
-	out := make([]string, len(words))
-	for i, w := range words {
-		out[i] = w
-		if strings.Contains(w, `"`) {
-			out[i] = "'" + w + "'"
-		}
-	}
-	return strings.Join(out, " ")
-}
-
 // codexRestartOptions keeps only the launch options the maintenance policy
 // accepts (standaloneOrdinaryLaunchOptions) in a form that can be typed
-// bare or, with double quotes, inside single quotes (shellLine). A prompt,
+// as literal words (term.LiteralWord). A prompt,
 // another subcommand or any other option refuses.
 func codexRestartOptions(options []string) ([]string, bool) {
 	if !standaloneOrdinaryLaunchOptions(append([]string{"codex"}, options...)) {
@@ -127,7 +106,7 @@ func codexRestartOptions(options []string) ([]string, bool) {
 			}
 			value = options[i]
 		}
-		if !codexTypedValue.MatchString(value) && !codexQuotableValue.MatchString(value) {
+		if _, ok := term.LiteralWord(value); !ok {
 			return nil, false
 		}
 		out = append(out, flag, value)
@@ -220,6 +199,9 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		return refuse("terminal")
 	}
 	lineage := maintenanceForegroundLineage(ctx, current)
+	if len(lineage) == 1 && lineage[0].PID == current.process.pid && lineage[0].PID == current.pane.PID {
+		return refuse("no_shell")
+	}
 	if len(lineage) < 2 || lineage[0].PID != current.process.pid || lineage[len(lineage)-1].PID != current.pane.PID {
 		return refuse("lineage")
 	}
@@ -265,7 +247,11 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 			return refuse(reason)
 		}
 		plan.args = append([]string{launcher, "resume", plan.conversation}, typed...)
-		plan.line = shellLine(plan.args)
+		// Every word was checked above; the terminal host checks the line
+		// with the same function, so it cannot refuse it after /quit.
+		if plan.line, ok = term.LiteralLine(plan.args); !ok {
+			return refuse("launcher")
+		}
 	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && plan.conversation == "":
 		// Started fresh by the pane's start script: the user's own shell
 		// runs the script's invocation again, resuming the conversation.
@@ -290,10 +276,8 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 			// A prompt added by the user's shell would be submitted again.
 			return refuse("prompt")
 		}
-		for _, word := range invocation {
-			if !codexTypedValue.MatchString(word) {
-				return refuse("start_not_plain")
-			}
+		if _, ok := term.LiteralLine(invocation); !ok {
+			return refuse("start_not_plain")
 		}
 		plan.conversation = codexOpenConversation(current.process.pid, current.process.profile)
 		if !codexConversationID.MatchString(plan.conversation) {
@@ -304,7 +288,7 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		// The script's options stay before the subcommand, where the
 		// original launch had them.
 		plan.args = append(append([]string{invocation[0]}, invocation[1:]...), "resume", plan.conversation)
-		plan.line = strings.Join(plan.args, " ")
+		plan.line, _ = term.LiteralLine(plan.args)
 	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && paneProc.Foreground():
 		if !codexConversationID.MatchString(plan.conversation) {
 			return refuse("conversation")
@@ -334,7 +318,7 @@ func interactiveRestartReason(options []string, optionsOK bool, launcher string,
 	switch {
 	case !optionsOK:
 		return codexOptionsReason(options)
-	case !codexTypedValue.MatchString(launcher) || !filepath.IsAbs(launcher):
+	case !literal(launcher) || !filepath.IsAbs(launcher):
 		return "launcher"
 	case !sameDir:
 		return "directory"
@@ -350,12 +334,29 @@ func interactiveRestartReason(options []string, optionsOK bool, launcher string,
 // codexResumeReason names why a resume command line cannot be repeated.
 func codexResumeReason(args []string) string {
 	at := slices.Index(args, "resume")
-	if at > 1 {
-		for _, arg := range args[at+1:] {
-			if strings.HasPrefix(arg, "-") && arg != "--" {
+	if at < 0 {
+		return "prompt"
+	}
+	positional := false
+	for i := at + 1; i < len(args); i++ {
+		arg := args[i]
+		switch {
+		case arg == "--":
+			return "prompt"
+		case strings.HasPrefix(arg, "-"):
+			if at > 1 {
 				return "options_around"
 			}
+			if flag, _, inline := strings.Cut(arg, "="); codexValueFlag(flag) && !inline {
+				i++
+			}
+		default:
+			positional = true
 		}
+	}
+	if !positional {
+		// "codex resume" without an id opens the picker.
+		return "conversation"
 	}
 	return "prompt"
 }
@@ -385,7 +386,7 @@ func codexOptionsReason(options []string) string {
 			}
 			value = options[i]
 		}
-		if !codexTypedValue.MatchString(value) && !codexQuotableValue.MatchString(value) ||
+		if !literal(value) ||
 			!standaloneOrdinaryLaunchOptions([]string{"codex", flag, value}) {
 			return "value:" + flag
 		}
@@ -875,4 +876,10 @@ func (m *usageMaintenanceRun) manualRestart(result ops.UsageMaintenanceResult, r
 		}
 	}
 	return result
+}
+
+// literal reports whether a word can be typed (term.LiteralWord).
+func literal(word string) bool {
+	_, ok := term.LiteralWord(word)
+	return ok
 }

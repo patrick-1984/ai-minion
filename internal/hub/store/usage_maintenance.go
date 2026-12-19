@@ -33,7 +33,7 @@ func setMonitorMaintenance(ctx context.Context, tx *sql.Tx, job MonitorJob, a op
 	if job.AutoUpdate == enabled {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET revision=?,auto_update=?,update_status=?,
+	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET revision=?,auto_update=?,update_status=?,update_reason='',
 		running_version='',available_version='',last_update_check=0,next_update=?,
 		update_attempt='',update_until=0,update_sent=0,
 		status=CASE WHEN status='checking' THEN 'pending' ELSE status END,
@@ -64,7 +64,7 @@ func (s *Store) ClaimUsageMaintenance(ctx context.Context, now time.Time) (job M
 	at := now.UnixMilli()
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `UPDATE usage_monitors
-			SET update_status=CASE update_sent WHEN 1 THEN 'uncertain' ELSE 'pending' END,
+			SET update_status=CASE update_sent WHEN 1 THEN 'uncertain' ELSE 'pending' END,update_reason='',
 			next_update=CASE update_sent WHEN 1 THEN 0 ELSE ? END,
 			update_attempt='',update_until=0,update_sent=0
 			WHERE auto_update=1 AND update_attempt<>'' AND update_until<=?`, at, at)
@@ -90,13 +90,13 @@ func (s *Store) ClaimUsageMaintenance(ctx context.Context, now time.Time) (job M
 		if !ok {
 			// A temporary gap in profile observation can heal. A different
 			// process is retired by the ordinary monitor's identity check.
-			_, e = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_status='unavailable',
+			_, e = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_status='unavailable',update_reason='',
 				last_update_check=?,next_update=? WHERE session_id=?`, at, now.Add(usageMonitorInterval).UnixMilli(), job.SessionID)
 			return e
 		}
 		job.AttemptID = NewID()
 		_, e = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_attempt=?,update_until=?,
-			update_sent=0,update_status='checking',last_update_check=? WHERE session_id=?`,
+			update_sent=0,update_status='checking',update_reason='',last_update_check=? WHERE session_id=?`,
 			job.AttemptID, now.Add(90*time.Second).UnixMilli(), at, job.SessionID)
 		return e
 	})
@@ -162,8 +162,7 @@ func maintenanceRetry(status string) time.Duration {
 func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.UsageMaintenanceResult, now time.Time) error {
 	// A restart reason only explains: one this Hub does not know (a newer
 	// Worker) is dropped, never a reason to refuse the result.
-	workerReason := r.Reason
-	r.Reason = ""
+	r = r.WithKnownReason()
 	if r.Status != "offline" && r.Status != "worker_update" {
 		if err := r.Validate(); err != nil {
 			return err
@@ -210,14 +209,10 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 		if r.Status == "unsupported" && r.Detail != "" {
 			status = r.Detail
 		}
-		reason := ""
 		if r.Status == "installed" && r.Detail == ops.UsageMaintenanceRestartManual {
 			// Installed; the session updates at the owner's next start. An
 			// older Worker names no reason.
 			status = "installed_manual"
-			if ops.ValidRestartReason(workerReason) {
-				reason = workerReason
-			}
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET update_status=?,update_reason=?,last_update_check=?,next_update=?,
 			running_version=?,available_version=?,update_attempt='',update_until=0,update_sent=0,
@@ -226,7 +221,7 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 			binding=?,revision=?,next_check=CASE WHEN ?='resumed' THEN ? ELSE next_check END,
 			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END
 			WHERE session_id=? AND revision=? AND update_attempt=?`,
-			status, reason, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion,
+			status, r.Reason, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion,
 			previousBinding, handoffUntil, previousBinding, binding, revision,
 			r.Status, now.Add(usageHandoffRetry).UnixMilli(), r.Status, j.SessionID, j.Revision, j.AttemptID)
 		return err

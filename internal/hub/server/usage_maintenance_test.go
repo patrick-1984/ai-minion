@@ -25,6 +25,9 @@ func TestUsageMaintenanceRechecksAndRecordsEvidence(t *testing.T) {
 		{"wrong-owner", "changed", false}, {"no-audit", "failed", false}, {"no-reservation", "unavailable", true},
 		{"uncertain", "uncertain", true}, {"malformed", "uncertain", true}, {"installed", "installed", true},
 		{"confirmed", "resumed", true}, {"withdrawn", "off", true},
+		// A restart reason only explains: a known one is kept, one from a
+		// newer Worker is dropped and the result stays installed.
+		{"named-reason", "installed_manual", true}, {"newer-reason", "installed_manual", true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -94,10 +97,16 @@ func TestUsageMaintenanceRechecksAndRecordsEvidence(t *testing.T) {
 					return nil, context.DeadlineExceeded
 				case "malformed":
 					answer.RunningVersion = "private-text"
-				case "installed":
+				case "installed", "named-reason", "newer-reason":
 					answer.Status = "installed"
 					answer.RunningVersion = "2.1.313"
 					answer.Binding = ""
+					if test.name != "installed" {
+						answer.Detail, answer.Reason = ops.UsageMaintenanceRestartManual, "value:-c"
+					}
+					if test.name == "newer-reason" {
+						answer.Reason = "newer_code"
+					}
 				case "withdrawn":
 					enabled = false
 					args.Revision = job.Revision
@@ -116,6 +125,13 @@ func TestUsageMaintenanceRechecksAndRecordsEvidence(t *testing.T) {
 			result := read()
 			if called != test.called || result.UpdateStatus != test.status {
 				t.Fatalf("call=%t status=%q, want %t/%s", called, result.UpdateStatus, test.called, test.status)
+			}
+			if want := map[string]string{"named-reason": "value:-c"}[test.name]; result.UpdateReason != want {
+				t.Fatalf("reason %q, want %q", result.UpdateReason, want)
+			}
+			// The installed retry (15 minutes after the real finish time).
+			if retry := time.Until(time.UnixMilli(result.NextUpdate)); test.name == "newer-reason" && (retry < 14*time.Minute || retry > 15*time.Minute) {
+				t.Fatalf("retry in %v, want 15 minutes", retry)
 			}
 			if test.called && (len(events) != 2 || events[0] != "reserved") {
 				t.Fatalf("audit trace %v", events)

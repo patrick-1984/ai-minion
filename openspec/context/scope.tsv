@@ -3112,6 +3112,8 @@ internal/worker/term/doc.go	reference	worker-session-host
 internal/worker/term/host.go	runtime	worker-session-host
 internal/worker/term/host_test.go	test	worker-session-host
 internal/worker/term/layout.go	runtime	worker-session-retention
+internal/worker/term/literal.go	runtime	worker-session-operations
+internal/worker/term/literal_test.go	test	worker-session-operations
 internal/worker/term/sanitize.go	runtime	worker-session-host
 internal/worker/term/sanitize_test.go	test	worker-session-host
 internal/worker/term/screen_builder.go	runtime	worker-session-host

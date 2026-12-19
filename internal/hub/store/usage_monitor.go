@@ -36,7 +36,7 @@ const monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,
 	 AND json_extract(t.body,'$.stopped_at') IS NULL THEN 'unavailable'
 	 ELSE 'ended' END FROM usage_sessions t WHERE t.id=m.session_id AND t.worker_id=m.worker_id),'ended'),
 	m.login_required,m.last_check,m.last_evidence,m.last_prompt,m.next_check,m.owner_id,m.attempt_id,
-	m.private_prompt,m.auto_update,m.update_status,m.update_reason,m.running_version,m.available_version,m.last_update_check,m.next_update,
+	m.private_prompt,m.auto_update,m.update_status,CASE m.update_status WHEN 'installed_manual' THEN m.update_reason ELSE '' END,m.running_version,m.available_version,m.last_update_check,m.next_update,
 	m.keep_small,m.clear_status,m.last_clear,m.last_clear_check,m.next_clear,
 	coalesce((SELECT json_extract(a.body,'$.native_label') FROM usage_accounts a
 		WHERE a.worker_id=m.worker_id AND a.account_id=m.account_id
@@ -238,7 +238,7 @@ func resumeUsageMonitor(ctx context.Context, tx *sql.Tx, old MonitorJob, row ops
 	}
 	return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET
 		binding=?,account_id=?,provider=?,auth_mode=?,private_prompt=?,revision=?,status='pending',next_check=?,last_check=0,
-		update_status='off',last_update_check=0,running_version='',available_version='',next_update=0,
+		update_status='off',update_reason='',last_update_check=0,running_version='',available_version='',next_update=0,
 		next_clear=CASE WHEN keep_small=1 AND clear_status<>'uncertain' AND ?>0 THEN ? ELSE 0 END
 		WHERE owner_id=? AND worker_id=? AND session_id=? AND revision=?
 		AND attempt_id='' AND update_attempt='' AND clear_attempt='' AND auto_update=0 AND next_check=0`,

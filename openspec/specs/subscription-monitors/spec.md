@@ -1067,7 +1067,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 #### Scenario: Name why a Codex restart is left to the owner
 
-- **WHEN** a Codex restart is refused because the launch cannot be repeated (another program in between, a prompt, an option or value that cannot be typed, options around resume, launcher, directory, profile, conversation, the start command, or no terminal support)
+- **WHEN** a Codex restart is refused because the launch cannot be repeated (Codex is the pane's own program, another program in between, a prompt, an option or value that cannot be typed, options around resume, launcher, directory, profile, conversation, the start command, or no terminal support)
 - **THEN** a Hub that asked for details receives installed with restart_manual and a closed reason code naming at most an option; it stores the code and monitor Details show one plain sentence for it; an older Hub ignores the code and an older Worker's result keeps the generic sentence
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestCodexRestartReasonsNameTheRefusingCheck](../../../internal/worker/agent/usage_maintenance_restart_reasons_linux_test.go)

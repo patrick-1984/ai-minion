@@ -305,11 +305,11 @@ func (h *Host) QuitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, nam
 // ResumeUsageMonitorShell types one command line into the interactive shell
 // that a monitored harness left: the pane's own process, in the foreground,
 // on a detached single-pane window of the same session name. The line must
-// be plain printable words (resumeLineWords); the caller builds it from a
+// be literal words (term.LiteralLineValid); the caller builds it from a
 // verified launcher and options. A refusal sends nothing.
 func (h *Host) ResumeUsageMonitorShell(ctx context.Context, shell term.PaneRef, sid, name, line string) error {
 	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || line == "" || hasControl(line) ||
-		!resumeLineWords(line) ||
+		!term.LiteralLineValid(line) ||
 		checkPaneID(shell.ID) != nil || shell.Command == "" || hasControl(shell.Command) || shell.PID <= 0 {
 		return term.ErrPaneChanged
 	}
@@ -325,26 +325,6 @@ func (h *Host) ResumeUsageMonitorShell(ctx context.Context, shell term.PaneRef, 
 	}
 	predicate := "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
 	return h.sendGuardedLine(ctx, shell, predicate, line, "harness start command")
-}
-
-// resumeLineWords accepts words separated by single spaces with no shell
-// syntax, where a word holding double quotes is enclosed in single quotes
-// (the shell passes it unchanged). No other quote, expansion, escape,
-// operator or control character is accepted, quoted or not.
-func resumeLineWords(line string) bool {
-	for word := range strings.SplitSeq(line, " ") {
-		if inner, ok := strings.CutPrefix(word, "'"); ok && len(word) > 2 {
-			inner, ok = strings.CutSuffix(inner, "'")
-			if !ok || !strings.Contains(inner, `"`) {
-				return false
-			}
-			word = strings.ReplaceAll(inner, `"`, "")
-		}
-		if word == "" || strings.ContainsAny(word, `'"`+"`$\\;&|<>(){}*?[]~#! \t\n") || hasControl(word) {
-			return false
-		}
-	}
-	return true
 }
 
 // quoteLiteralArg quotes a value for a tmux command string like

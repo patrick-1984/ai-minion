@@ -645,6 +645,8 @@ func restartReasonText(reason, harness string) string {
 	switch code {
 	case "lineage":
 		return "another program runs between the terminal and " + harness
+	case "no_shell":
+		return harness + " is the terminal's own program; there is no shell to start it again"
 	case "prompt":
 		return harness + " was started with a prompt or argument that would run again"
 	case "option":

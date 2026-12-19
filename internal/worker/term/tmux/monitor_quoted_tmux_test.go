@@ -29,9 +29,12 @@ func TestResumeUsageMonitorShellTypesSingleQuotedWord(t *testing.T) {
 		`codex -c 'a" b'`,    // a space inside
 		`codex  -c x`,        // an empty word
 		`codex -c 'a"';id`,   // an operator after the word
+		`codex -m '""'`,      // a quote-only value
+		`codex -c model=x`,   // a bare assignment
+		`codex =sh`,          // a bare "=word"
 	}
 	for _, line := range refused {
-		if resumeLineWords(line) {
+		if term.LiteralLineValid(line) {
 			t.Errorf("line %q accepted", line)
 		}
 	}
@@ -55,7 +58,7 @@ func TestResumeUsageMonitorShellTypesSingleQuotedWord(t *testing.T) {
 			t.Fatalf("line %q = %v, want refused", line, err)
 		}
 	}
-	const line = `codex resume f1643221-937d-4479-a6c5-ec9f3a5cc00b -c 'sandbox_mode="danger-full-access"'`
+	const line = `codex resume f1643221-937d-4479-a6c5-ec9f3a5cc00b -c 'sandbox_mode="danger-full-access"' -c 'model=example'`
 	if err := h.ResumeUsageMonitorShell(t.Context(), pane.Ref, s.HostID, s.Name, line); err != nil {
 		t.Fatalf("quoted line = %v", err)
 	}

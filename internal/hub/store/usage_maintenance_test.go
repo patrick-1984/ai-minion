@@ -479,4 +479,27 @@ func TestUsageMaintenanceKeepsTheManualRestartReason(t *testing.T) {
 			t.Fatalf("%q stored %q/%q, want %q/%q", tc.reason, m.UpdateStatus, m.UpdateReason, tc.status, tc.want)
 		}
 	}
+	// The reason is read only with installed_manual and cleared with the
+	// maintenance state when updates are switched off.
+	stored := func() string {
+		var reason string
+		if err := s.db.QueryRowContext(ctx, `SELECT update_reason FROM usage_monitors WHERE session_id=?`, getMonitor(t, s, f).SessionID).Scan(&reason); err != nil {
+			t.Fatal(err)
+		}
+		return reason
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE usage_monitors SET update_status='installed'`); err != nil {
+		t.Fatal(err)
+	}
+	if m := getMonitor(t, s, f); m.UpdateReason != "" || stored() != "start_invocations" {
+		t.Fatalf("reason read with status %q: %q", m.UpdateStatus, m.UpdateReason)
+	}
+	a := f.args()
+	a.Revision, a.AutoUpdate = getMonitor(t, s, f).Revision, new(false)
+	if err := s.SetUsageMonitor(ctx, f.owner, a, now.Add(10*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if m := getMonitor(t, s, f); m.AutoUpdate || stored() != "" {
+		t.Fatalf("switching updates off kept the reason %q", stored())
+	}
 }

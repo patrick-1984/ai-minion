@@ -43,7 +43,7 @@ func TestMonitorNamesTheManualRestartReason(t *testing.T) {
 	if got := view("codex", "value:-c").MaintenanceLabel(); got != "Update installed. Not restarted: Codex was started with an option Minion cannot type again (-c). It updates at its next start." {
 		t.Fatalf("value label = %q", got)
 	}
-	for _, reason := range []string{"", "newer_code", "value:sandbox_mode=x", "option"} {
+	for _, reason := range []string{"", "newer_code", "value:sandbox_mode=x", "option", "option:-CSomeDir"} {
 		if got := view("codex", reason).MaintenanceLabel(); got != generic {
 			t.Errorf("reason %q = %q, want the generic sentence", reason, got)
 		}

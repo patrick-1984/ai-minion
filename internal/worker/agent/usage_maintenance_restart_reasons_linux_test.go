@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
 
 // Every refusal of a Codex restart names the check that refused it with a
@@ -41,10 +42,13 @@ func TestCodexRestartReasonsNameTheRefusingCheck(t *testing.T) {
 	check("prompt", interactive([]string{"fix the bug"}, launcher, true, same, id), "prompt")
 	check("after --", interactive([]string{"--", "-m"}, launcher, true, same, id), "prompt")
 	check("profile option", interactive([]string{"--profile", "work"}, launcher, true, same, id), "option:--profile")
-	check("odd option", interactive([]string{"-Z"}, launcher, true, same, id), "option:-Z")
+	check("odd option", interactive([]string{"-Z"}, launcher, true, same, id), "option:--option")
+	check("image option", interactive([]string{"-i", "a.png"}, launcher, true, same, id), "option:-i")
 	check("unnamed option", interactive([]string{"--x9=1"}, launcher, true, same, id), "option:--option")
 	check("single quote", interactive([]string{"-c", `model='quoted'`}, launcher, true, same, id), "value:-c")
 	check("shell syntax", interactive([]string{"-m", "a;rm"}, launcher, true, same, id), "value:-m")
+	check("quote-only value", interactive([]string{"-m", `""`}, launcher, true, same, id), "value:-m")
+	check("attached short option", interactive([]string{"-CSomeDir"}, launcher, true, same, id), "option:--option")
 	check("routing", interactive([]string{"--config=model_provider=custom"}, launcher, true, same, id), "value:--config")
 	check("launcher", interactive(nil, "codex", true, same, id), "launcher")
 	check("launcher space", interactive(nil, "/opt/example dir/codex", true, same, id), "launcher")
@@ -54,6 +58,8 @@ func TestCodexRestartReasonsNameTheRefusingCheck(t *testing.T) {
 
 	check("options around resume", codexResumeReason([]string{"codex", "-m", "x", "resume", id, "-s", "read-only"}), "options_around")
 	check("resume prompt", codexResumeReason([]string{"codex", "resume", id, "more"}), "prompt")
+	check("resume picker", codexResumeReason([]string{"codex", "resume"}), "conversation")
+	check("resume picker with options", codexResumeReason([]string{"codex", "resume", "-m", "gpt-6.2-sol"}), "conversation")
 	check("subcommand", codexOptionsReason([]string{"exec", "x"}), "prompt")
 	check("remote", codexOptionsReason([]string{"--remote", "ws://example.invalid"}), "option:--remote")
 
@@ -90,8 +96,8 @@ func TestCodexRestartReasonsNameTheRefusingCheck(t *testing.T) {
 	var m usageMaintenanceRun
 	_, _, reason := m.planCodexRestart(t.Context(), monitorSession{}, launcher)
 	check("terminal", reason, "terminal")
-	// lineage is produced by the real-terminal refusal test.
-	produced["lineage"] = true
+	// lineage and no_shell are produced by the real-terminal refusal test.
+	produced["lineage"], produced["no_shell"] = true, true
 
 	for _, code := range ops.UsageMaintenanceRestartReasons {
 		if !produced[code] {
@@ -131,7 +137,7 @@ func TestCodexShellLineQuotesDoubleQuotedWords(t *testing.T) {
 	if !ok {
 		t.Fatal("a double-quoted preference was refused")
 	}
-	line := shellLine(append([]string{"/opt/example/bin/codex", "resume", codexRestartConversation}, typed...))
+	line, _ := term.LiteralLine(append([]string{"/opt/example/bin/codex", "resume", codexRestartConversation}, typed...))
 	if want := `/opt/example/bin/codex resume ` + codexRestartConversation + ` -c 'sandbox_mode="danger-full-access"' -m gpt-6.2-sol`; line != want {
 		t.Fatalf("line = %q, want %q", line, want)
 	}
@@ -139,7 +145,7 @@ func TestCodexShellLineQuotesDoubleQuotedWords(t *testing.T) {
 	if !ok || words[4] != `sandbox_mode="danger-full-access"` {
 		t.Fatalf("the shell reads %q", words)
 	}
-	for _, value := range []string{`model='x'`, `model="a\b"`, `model="$HOME"`, "model=\"`id`\"", "model=\"a\nb\"", "model=\"a\x01\""} {
+	for _, value := range []string{`""`, `"`, "", `model='x'`, `model="a\b"`, `model="$HOME"`, "model=\"`id`\"", "model=\"a\nb\"", "model=\"a\x01\""} {
 		if _, ok := codexRestartOptions([]string{"-c", value}); ok {
 			t.Errorf("value %q accepted", value)
 		}
