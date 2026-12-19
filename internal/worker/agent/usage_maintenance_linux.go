@@ -359,7 +359,15 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	defer unlock()
 	current, reason := m.locate(ctx, true)
 	if reason != "" || current.process != original.process || !current.pane.Same(original.pane) ||
-		!claudeMaintenanceForeground(ctx, current) || m.check(ctx) != "" {
+		!claudeMaintenanceForeground(ctx, current) {
+		return result
+	}
+	// What the restart waits for is named for the Hub where a code fits.
+	shared := func() bool { return m.check(ctx) == "not_shared" }
+	if m.check(ctx) != "" {
+		if shared() {
+			return m.waiting(result, "wait_shared")
+		}
 		return result
 	}
 	fresh, detail := readClaudeMaintenance(ctx, current)
@@ -372,35 +380,57 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	}
 	defer func() { _ = installed.Close() }()
 	if installedVersion != result.AvailableVersion || !matchMaintenanceBinary(ctx, installed, hashes) ||
-		fresh.confirmAccount(ctx, installed, m.args.Monitor) != "" || m.executor.monitorAuthReason(ctx, current) != "" ||
-		m.executor.monitorIdle(ctx, current) != "" {
+		fresh.confirmAccount(ctx, installed, m.args.Monitor) != "" || m.executor.monitorAuthReason(ctx, current) != "" {
 		return result
 	}
-	evidence, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), time.Now())
-	if err != nil || !found || evidence.NativeID == "" || evidence.ProcessBirth != current.process.birth {
+	switch m.executor.monitorIdleHost(ctx, current) {
+	case "":
+	case "busy":
+		return m.waiting(result, "wait_typing")
+	default:
 		return result
 	}
-	if isWrapped && evidence.NativeID != ops.UsageID("claude-state-session", m.grant, wrapped.id) {
-		// The process holds another conversation than its start command
-		// names (after /clear). Only its exact id could be resumed, and the
-		// Worker knows it only as a digest: it updates at its next start.
+	// The conversation the process holds: from the lifecycle evidence, or,
+	// for a session left alone, from Claude Code's own registry. When the
+	// pane's start command names another one (after /clear), tmux would
+	// have to resume this one by its id (target.respawn).
+	target, wait, ok := m.claudeRestartConversation(ctx, current, wrapped, isWrapped)
+	if !ok {
+		return m.waiting(result, wait)
+	}
+	if target.unobserved && !m.ordinaryInput(ctx, current) {
+		// Without lifecycle evidence the keys need a session that allows
+		// ordinary input, as a context clear does.
+		return m.waiting(result, "wait_shared")
+	}
+	holder, holds := m.state.(interface {
+		HoldWrites(context.Context) (func(), error)
+	})
+	if !holds {
 		return result
 	}
 	composer, view, ok := m.claudeComposer(ctx, current)
 	if !ok {
-		return result
+		return m.waiting(result, "wait_screen")
 	}
 	offerRow, offer := claudeRestartOffer(view, composer.cursor.Row)
 	if offer == "" {
-		return result
+		return m.waiting(result, "wait_offer")
 	}
 	mode := claudePermissionMode(view, composer.cursor.Row)
-	if mode == "" || m.check(ctx) != "" {
+	if mode == "" {
+		return result
+	}
+	if m.check(ctx) != "" {
+		if shared() {
+			return m.waiting(result, "wait_shared")
+		}
 		return result
 	}
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
 		Running: result.RunningVersion, Available: result.AvailableVersion, Install: fresh.installID(),
-		Pane: maintenancePane(current), Conversation: evidence.NativeID, Policy: fresh.policy, PermissionMode: mode, StartedAt: time.Now().UnixNano()}
+		Pane: maintenancePane(current), Conversation: target.conversation, Policy: fresh.policy, PermissionMode: mode, StartedAt: time.Now().UnixNano(),
+		Unobserved: target.unobserved}
 	if !m.save(ctx, next) {
 		return result
 	}
@@ -409,7 +439,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	}
 	checked, reason := m.locate(ctx, true)
 	if reason != "" || checked.process != current.process || !checked.pane.Same(current.pane) ||
-		!claudeMaintenanceForeground(ctx, checked) || m.executor.monitorIdle(ctx, checked) != "" {
+		!claudeMaintenanceForeground(ctx, checked) || m.executor.monitorIdleHost(ctx, checked) != "" {
 		return m.claudeRestartRefused(ctx, result)
 	}
 	checkedInstall, detail := readClaudeMaintenance(ctx, checked)
@@ -430,7 +460,46 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 			return m.claudeRestartRefused(ctx, result)
 		}
 	}
-	if err := m.host.RestartUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row, offerRow, offer); err != nil {
+	// Hold the store's write lock from the last evidence read through the
+	// keys: a lifecycle event (a turn, a wakeup, a /clear) or a share change
+	// lands before, and refuses, or after the keys.
+	release, err := holder.HoldWrites(ctx)
+	if err != nil {
+		return m.claudeRestartRefused(ctx, result)
+	}
+	if claudeBeforeFinalCheck != nil {
+		claudeBeforeFinalCheck()
+	}
+	final := func() bool {
+		// The exact process, still the pane's foreground and unattended.
+		last, reason := m.locate(ctx, true)
+		if reason != "" || last.process != checked.process || !last.pane.Same(checked.pane) ||
+			agentdetect.ProcessBirth(checked.process.pid) != checked.process.birth ||
+			!claudeMaintenanceForeground(ctx, last) || m.executor.monitorIdleHost(ctx, last) != "" {
+			return false
+		}
+		// The same conversation by the same evidence (or the same silence).
+		if again, _, ok := m.claudeRestartConversation(ctx, last, wrapped, isWrapped); !ok || again != target {
+			return false
+		}
+		if m.check(ctx) != "" || target.unobserved && !m.ordinaryInput(ctx, last) {
+			return false
+		}
+		// The same empty editor, offer and permission mode.
+		now, screen, ok := m.claudeComposer(ctx, last)
+		if !ok || now.digest != composer.digest || now.cursor != composer.cursor || now.row != composer.row {
+			return false
+		}
+		row, text := claudeRestartOffer(screen, now.cursor.Row)
+		return row == offerRow && text == offer && claudePermissionMode(screen, now.cursor.Row) == mode
+	}
+	if !final() {
+		release()
+		return m.claudeRestartRefused(ctx, result)
+	}
+	err = m.host.RestartUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row, offerRow, offer)
+	release()
+	if err != nil {
 		if errors.Is(err, term.ErrPaneChanged) || errors.Is(err, term.ErrNotFound) {
 			return m.claudeRestartRefused(ctx, result)
 		}
@@ -438,10 +507,14 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		return result
 	}
 	if isWrapped {
-		return m.finishWrappedClaude(ctx, current, wrapped)
+		return m.finishWrappedClaude(ctx, current, wrapped, target.respawn)
 	}
 	return m.confirmClaudeResume(ctx)
 }
+
+// claudeBeforeFinalCheck runs, in tests, once the store's write lock is held
+// and before the last checks.
+var claudeBeforeFinalCheck func()
 
 func (m *usageMaintenanceRun) claudeRestartRefused(ctx context.Context, result ops.UsageMaintenanceResult) ops.UsageMaintenanceResult {
 	next := m.receipt
@@ -550,8 +623,17 @@ func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes [
 		return ""
 	}
 	state, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), time.Now())
-	if err != nil || !found || state.NativeID != r.Conversation || state.ProcessBirth != current.process.birth ||
-		state.SessionStarted.UnixNano() < r.StartedAt || state.LastHeartbeat.UnixNano() < r.StartedAt || state.State != ops.PaneStateStable {
+	if err != nil {
+		return ""
+	}
+	if found {
+		if state.NativeID != r.Conversation || state.ProcessBirth != current.process.birth ||
+			state.SessionStarted.UnixNano() < r.StartedAt || state.LastHeartbeat.UnixNano() < r.StartedAt || state.State != ops.PaneStateStable {
+			return ""
+		}
+	} else if !m.claudeUnobservedResume(ctx, current) {
+		// Without events from the restarted process only a restart that
+		// began without them can be confirmed, from Claude Code's registry.
 		return ""
 	}
 	composer, screen, ok := m.claudeComposer(ctx, current)

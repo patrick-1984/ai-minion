@@ -1083,6 +1083,33 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 <!-- transition {"id":"subscription-monitors.codex-fresh-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-codex","outcome":"resumed","guard":"the start script started Codex fresh","expect":{"sameConversation":true,"typedThroughUserShell":true,"keysAfterFailedExit":0},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_respawn_linux.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_fresh_linux_test.go::TestUsageMaintenanceCodexFreshStartPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
 
+#### Scenario: Restart a Codex session that was left alone
+
+- **WHEN** an update is installed for a managed Codex whose process is at least an hour old and whose pane recorded no lifecycle event for an hour and keeps no open work from an older one, its launch can be repeated, and the process holds exactly the conversation that would resume open
+- **THEN** the Worker restarts it under the same conditions as a session with recent evidence (nobody typed for 10 minutes, ordinary input allowed, empty editor, screen at rest) and confirms the new process by the conversation it holds open when it reports no lifecycle event; an event within the hour that does not show a finished turn, another conversation, a draft, a recent key or an unshared console type nothing, and the result names what the restart waits for
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartsIdleManagedSession](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-alone-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-codex","outcome":"resumed","guard":"the session recorded no lifecycle event for an hour","expect":{"sameConversation":true,"evidenceRequired":false,"waitingReasonNamed":true},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/store/harness_state.go","internal/ops/usage_maintenance.go","internal/hub/web/page_usage_monitors.go","internal/hub/store/usage_monitor.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRestartsIdleManagedSession","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
+#### Scenario: Restart a Claude Code session that was left alone
+
+- **WHEN** an update is installed for a managed Claude Code whose process is at least an hour old and whose pane recorded no lifecycle event for an hour and keeps no open work from an older one, and Claude Code's own session record of exactly this process (same pid and start time, a file of the user in the profile) names its conversation and says it is idle
+- **THEN** the Worker restarts it without lifecycle evidence, under every other condition of a restart (nobody typed for 10 minutes, ordinary input allowed, empty editor, screen at rest, Claude Code's own restart offer, verified installation and account), and confirms a restart that began without evidence by the new process's session record; a missing, foreign or stale record, or a record that is not idle, types nothing
+
+[Source](../../../internal/worker/agent/usage_maintenance_claude_registry_linux.go) · [TestClaudeRegisteredConversation](../../../internal/worker/agent/usage_maintenance_claude_registry_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.claude-alone-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-claude","outcome":"resumed","guard":"the session recorded no lifecycle event for an hour","expect":{"sameConversation":true,"evidenceRequired":false,"staleRecordAccepted":false},"source":["code:internal/worker/agent/usage_maintenance_claude_registry_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/keep/tools.go","internal/worker/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_claude_registry_linux_test.go::TestClaudeRegisteredConversation","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
+#### Scenario: Restart a Claude Code session into the conversation it holds after a clear
+
+- **WHEN** the process of a managed Claude Code holds another conversation than its terminal's start command names, and its own session record names that conversation
+- **THEN** a restart in place resumes the held conversation, and when Claude Code leaves, the terminal's start command runs again with the held conversation in place of the old one, exactly once; a start command that cannot be rewritten to resume only that conversation types nothing
+
+[Source](../../../internal/worker/agent/usage_maintenance_claude_registry_linux.go) · [TestClaudeStartCommandForHeldConversation](../../../internal/worker/agent/usage_maintenance_claude_registry_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.claude-cleared-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-claude","outcome":"resumed","guard":"the process holds another conversation than its start command","expect":{"heldConversationResumed":true,"startsOnNewRelease":1},"source":["code:internal/worker/agent/usage_maintenance_claude_registry_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_respawn_linux.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_claude_registry_linux_test.go::TestClaudeStartCommandForHeldConversation","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
 #### Scenario: Accept only launch options that can be typed unchanged
 
 - **WHEN** the running Codex was started with a prompt, an argument after --, a value that needs quoting, shell syntax, an unaccepted or routing option, or by a non-interactive shell

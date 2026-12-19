@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -308,6 +309,12 @@ type usageMaintenanceTestHost struct {
 	*tmux.Host
 	beforeRestart func()
 	afterRestart  func()
+	// eventsAfterRestart stands in for the lifecycle hooks of the restarted
+	// process. It runs beside the caller, which holds the store's write
+	// lock until the restart keys are delivered: like a real hook, its
+	// writes land once the lock is free. The test waits on events.
+	eventsAfterRestart func()
+	events             sync.WaitGroup
 }
 
 func (h *usageMaintenanceTestHost) RestartUsageMonitor(ctx context.Context, p term.PaneRef, sid string, cursor ops.Cursor, row string, offerRow int, offer string) error {
@@ -317,6 +324,9 @@ func (h *usageMaintenanceTestHost) RestartUsageMonitor(ctx context.Context, p te
 	err := h.Host.RestartUsageMonitor(ctx, p, sid, cursor, row, offerRow, offer)
 	if err == nil && h.afterRestart != nil {
 		h.afterRestart()
+	}
+	if record := h.eventsAfterRestart; err == nil && record != nil {
+		h.events.Go(record)
 	}
 	return err
 }
@@ -759,7 +769,7 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 			// An older live session can still provide fresh conversation and
 			// idle evidence when its initial startup event has aged out.
 			writeEvents(current, thread, false)
-			host.afterRestart = func() {
+			host.eventsAfterRestart = func() {
 				srv.WaitFor(selected, "Claude fixture "+maintenanceClaudeNew, 5*time.Second)
 				_, resumed := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")
 				if tc.name == "wrong_conversation" {
@@ -784,6 +794,7 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 				}
 			}
 			got := maintenanceTestCall(t, ex, owner, a)
+			host.events.Wait()
 			if got.Status != tc.wanted || got.Detail != refusals[tc.name] {
 				t.Fatalf("result = %+v, want %s %s", got, tc.wanted, refusals[tc.name])
 			}
@@ -1001,11 +1012,12 @@ func TestUsageMaintenanceClaudeSharedWorkbenchTmux(t *testing.T) {
 				account, _ := subscriptionAccount("Anthropic", nativeAccount{AccountID: p.account}, time.Now().UnixMilli())
 				a.Monitor.AccountID = account.ID
 				writeEvents(process, false)
-				host.afterRestart = func() {
+				host.eventsAfterRestart = func() {
 					srv.WaitFor(p.pane, "Claude fixture "+maintenanceClaudeNew, 5*time.Second)
 					_, next := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", p.start.session.Name)
 					writeEvents(next, true)
 				}
+				defer host.events.Wait()
 				return maintenanceTestCall(t, ex, owner, a)
 			}
 			if got := maintain(pair[0]); got.Status != tc.status || got.Detail != tc.detail {

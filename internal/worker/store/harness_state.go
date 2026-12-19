@@ -223,6 +223,30 @@ func (s *Store) MonitorHarnessState(ctx context.Context, session, pane, harness 
 	return s.harnessStateWithin(ctx, session, pane, harness, created, now, UsageMonitorStateAge, UsageMonitorStateAge)
 }
 
+// MonitorHarnessQuiet reports that the pane's harness recorded no lifecycle
+// event at all since the given time: a session left alone, which says
+// nothing about its state and nothing against it either. A heartbeat is the
+// Claude Code status line repainting (also on a timer, with nobody there)
+// and is not a lifecycle event.
+func (s *Store) MonitorHarnessQuiet(ctx context.Context, session, pane, harness string, created int64, since time.Time) (bool, error) {
+	var events int
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM harness_events WHERE session=? AND pane=? AND created=? AND harness=? AND at>=? AND kind<>'heartbeat')`,
+		session, pane, created, harness, since.UnixNano()).Scan(&events)
+	return err == nil && events == 0, err
+}
+
+// harnessRetained is how far back MonitorHarnessStateRetained looks: the
+// time lifecycle events are kept.
+const harnessRetained = 24 * time.Hour
+
+// MonitorHarnessStateRetained projects the pane's state from every
+// lifecycle event still kept, however old. It never shows that a session is
+// at rest now; it shows work that an older event left open (a pending
+// schedule, a dialog, a turn that did not end).
+func (s *Store) MonitorHarnessStateRetained(ctx context.Context, session, pane, harness string, created int64, now time.Time) (HarnessState, bool, error) {
+	return s.harnessStateWithin(ctx, session, pane, harness, created, now, harnessRetained, harnessRetained)
+}
+
 func (s *Store) harnessStateWithin(ctx context.Context, session, pane, harness string, created int64, now time.Time, maxAge, silence time.Duration) (HarnessState, bool, error) {
 	// An old turn in a long-lived pane cannot displace newer observations
 	// from the bounded replay. A session-start fence remains effective even

@@ -308,6 +308,35 @@ func claudeWrappedPane(ctx context.Context, current monitorSession) (paneRespawn
 		return paneRespawn{}, false
 	}
 	pane, reason := wrappedPane(ctx, current, "claude", launch.resume, claudeResumeOf)
+	if reason == "" {
+		return pane, true
+	}
+	// The start command may name another conversation than the process's
+	// own arguments: Claude Code restarted in place into the conversation
+	// its clear command had started. The pane has the same shape when Claude
+	// Code's registry tells which conversation this very process holds; a
+	// respawn then names that one (paneRespawn.resuming). Without the
+	// registry entry the launch stays unsupported.
+	if _, known := claudeRegistered(current.process); !known || current.starts == nil {
+		return paneRespawn{}, false
+	}
+	start, _, ok := current.starts.UsageMonitorStart(ctx, current.pane)
+	if !ok {
+		return paneRespawn{}, false
+	}
+	script := start
+	if words, split := shellWords(start); split && len(words) == 1 {
+		script = words[0]
+	} else if split && len(words) == 3 && words[1] == "-c" {
+		script = words[2]
+	}
+	named, ok := startResumeID(script, "claude", claudeResumeOf)
+	if !ok || named == launch.resume {
+		return paneRespawn{}, false
+	}
+	// Every check of the shape again, now for the conversation the start
+	// command names, including that this command started the pane process.
+	pane, reason = wrappedPane(ctx, current, "claude", named, claudeResumeOf)
 	return pane, reason == ""
 }
 

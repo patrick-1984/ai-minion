@@ -83,6 +83,11 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	// The shell function shape of a workbench: a -c value with double quotes.
 	srv.SendKeys(session, launcher+` -c 'sandbox_mode="danger-full-access"'`, "Enter")
 	srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+	// A session left alone: no lifecycle evidence is ever recorded for it.
+	quiet := srv.NewSession("codex-quiet", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+	srv.WaitFor(quiet, "$", 5*time.Second)
+	srv.SendKeys(quiet, launcher, "Enter")
+	srv.WaitFor(quiet, "Codex fixture "+running, 5*time.Second)
 	time.Sleep(200 * time.Millisecond)
 	const resumedArgs = "resume " + codexRestartConversation + ` -c sandbox_mode="danger-full-access" @`
 
@@ -105,7 +110,7 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	call := func(name string) (ops.UsageMaintenanceResult, monitorSession) {
 		t.Helper()
 		a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
-		return maintenanceAfterInstall(t, ex, owner, a), before
+		return withoutWait(maintenanceAfterInstall(t, ex, owner, a)), before
 	}
 	installed := ops.UsageMaintenanceResult{Status: "installed", RunningVersion: running, AvailableVersion: available}
 
@@ -125,10 +130,10 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	if got, _ := call("codex-unknown"); got != installed || quitRecorded() {
 		t.Fatalf("unknown conversation = %+v", got)
 	}
-	// No lifecycle evidence: the update installs (beside the running
-	// process), nothing is typed.
-	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
-		t.Fatalf("without evidence = %+v (quit typed %v)", got, quitRecorded())
+	// A session without any lifecycle event whose process started a moment
+	// ago has had no time to report one: nothing is typed.
+	if got, _ := call("codex-quiet"); got != installed || quitRecorded() || maintenanceTestWait != "wait_activity" {
+		t.Fatalf("young silent session = %+v, waits for %q", got, maintenanceTestWait)
 	}
 	if raw, _ := os.ReadFile(filepath.Join(home, "update.fixture")); string(raw) != available+"\n" {
 		t.Fatalf("the vendor updater ran %q, want once", raw)
@@ -144,12 +149,18 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
 		t.Fatalf("foreign conversation = %+v", got)
 	}
+	if maintenanceTestWait != "wait_conversation" {
+		t.Fatalf("foreign conversation waits for %q", maintenanceTestWait)
+	}
 	// A running turn of the right conversation: refused.
 	evidence("codex-restart", before, native, "session_start", start.Add(100*time.Millisecond))
 	evidence("codex-restart", before, native, "turn_start", start.Add(200*time.Millisecond))
 	time.Sleep(300 * time.Millisecond)
 	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
 		t.Fatalf("busy turn = %+v", got)
+	}
+	if maintenanceTestWait != "wait_activity" {
+		t.Fatalf("busy turn waits for %q", maintenanceTestWait)
 	}
 	evidence("codex-restart", before, native, "turn_end", time.Now())
 	time.Sleep(300 * time.Millisecond)
@@ -158,6 +169,9 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	srv.WaitFor(session, "› draft", 5*time.Second)
 	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
 		t.Fatalf("draft = %+v", got)
+	}
+	if maintenanceTestWait != "wait_screen" {
+		t.Fatalf("draft waits for %q", maintenanceTestWait)
 	}
 	for range 5 {
 		srv.SendKeys(session, "BSpace")
@@ -185,6 +199,9 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	}
 	if got, _ := call("codex-restart"); got != installed || quitRecorded() {
 		t.Fatalf("unshared = %+v", got)
+	}
+	if maintenanceTestWait != "wait_shared" {
+		t.Fatalf("unshared waits for %q", maintenanceTestWait)
 	}
 	if err := state.SaveShare(store.ShareSelection{Mode: store.ShareAll}); err != nil {
 		t.Fatal(err)
@@ -249,6 +266,33 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	if quits, _ := os.ReadFile(filepath.Join(home, "quit.fixture")); strings.Count(string(quits), "\n") != 1 {
 		t.Fatalf("/quit was typed %d times", strings.Count(string(quits), "\n"))
 	}
+	// The session left alone: no turn and no lifecycle event for the whole
+	// window, by a process older than it. The conversation its process
+	// holds open stands in for the evidence before the restart and confirms
+	// the new process after it.
+	savedAlone := restartAloneAfter
+	restartAloneAfter = 2 * time.Second
+	t.Cleanup(func() { restartAloneAfter = savedAlone })
+	idle, _ := call("codex-quiet")
+	if idle.Status != "resumed" || idle.RunningVersion != available || idle.Binding == "" {
+		t.Fatalf("idle session = %+v, screen:\n%s", idle, srv.Capture(quiet))
+	}
+	if quits, _ := os.ReadFile(filepath.Join(home, "quit.fixture")); strings.Count(string(quits), "\n") != 2 {
+		t.Fatalf("/quit was typed %d times", strings.Count(string(quits), "\n"))
+	}
+}
+
+// maintenanceTestWait is the waiting reason of the last call that went
+// through withoutWait, which removes it so that the result still compares
+// with a plain installed one.
+var maintenanceTestWait string
+
+func withoutWait(r ops.UsageMaintenanceResult) ops.UsageMaintenanceResult {
+	maintenanceTestWait = ""
+	if ops.ValidWaitReason(r.Reason) {
+		maintenanceTestWait, r.Reason = r.Reason, ""
+	}
+	return r
 }
 
 // The editor must be empty as a whole: a multiline draft whose first row

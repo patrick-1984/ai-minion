@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/config"
@@ -87,11 +89,14 @@ func autoInstallClaudeExporter(ctx context.Context, res *config.Resolver, stateD
 		switch {
 		case errors.Is(err, errClaudeNotEnrolled), errors.Is(err, errClaudeNotAccepted):
 			pending = true
-		case err == nil, ctx.Err() != nil:
+		case err == nil:
+			claudeExporterConflicts.Delete(dir)
+		case ctx.Err() != nil:
 		case errors.Is(err, errClaudeHooksDisabled), errors.Is(err, errClaudeManaged):
 			agent.SetClaudeExporterIssue(ops.UsageExporterOverridden)
 		default:
 			agent.SetClaudeExporterIssue(ops.UsageExporterConflict)
+			noteClaudeExporterConflict(dir, claudeExporterConflictCode(err))
 		}
 	}
 	return pending
@@ -174,4 +179,45 @@ func runUsageAutoInstall(ctx context.Context, resolver func() *config.Resolver, 
 		case <-time.After(wait):
 		}
 	}
+}
+
+// claudeExporterConflicts remembers the last refusal reported per profile, so
+// a conflict that stays is logged once and not at every pass.
+var claudeExporterConflicts sync.Map
+
+// claudeExporterConflictCode names why the installer left a profile alone,
+// as one of a fixed set of codes: the error text may quote settings content
+// and is not logged.
+func claudeExporterConflictCode(err error) string {
+	text := ""
+	if err != nil {
+		text = err.Error()
+	}
+	switch {
+	case errors.Is(err, errClaudeSettingsChanged), errors.Is(err, errClaudeSettingsConflict):
+		return "settings_changed_meanwhile"
+	case strings.Contains(text, "different Minion setup"):
+		return "other_minion_setup"
+	case strings.Contains(text, "status line changed since integration"):
+		return "status_line_changed"
+	case strings.Contains(text, "settings cannot be verified"):
+		return "unverified_exporter"
+	case strings.Contains(text, "JSON object"), strings.Contains(text, "read Claude Code settings"):
+		return "settings_unreadable"
+	case strings.Contains(text, "file size"):
+		return "settings_too_large"
+	}
+	return "other"
+}
+
+// noteClaudeExporterConflict logs that the automatic installer left a
+// Claude Code profile alone, with the reason code only: no profile path and
+// no error text. Until it is resolved that profile's status line and hooks
+// may record nothing.
+func noteClaudeExporterConflict(dir, code string) {
+	if last, ok := claudeExporterConflicts.Swap(dir, code); ok && last == code {
+		return
+	}
+	claudeInstallNotice("the Claude Code usage exporter was not installed or refreshed in a profile; its usage and session activity may be missing",
+		"reason", code)
 }

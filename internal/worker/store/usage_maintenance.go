@@ -15,6 +15,11 @@ type UsageMaintenanceReceipt struct {
 	Running, Available, Install, Pane, Conversation  string
 	Policy, PermissionMode, Executable               string
 	StartedAt                                        int64
+	// Unobserved marks a Claude Code restart that began without lifecycle
+	// evidence (a session left alone): its conversation came from Claude
+	// Code's own session registry. Omitted when false, so receipts written
+	// before this field compare equal.
+	Unobserved bool `json:",omitempty"`
 }
 
 func (s *Store) UsageMaintenanceReceipt(ctx context.Context, grant, session string) (UsageMaintenanceReceipt, error) {

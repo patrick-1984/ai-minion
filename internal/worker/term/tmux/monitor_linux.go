@@ -414,6 +414,24 @@ func (h *Host) UsageMonitorStart(ctx context.Context, pane term.PaneRef) (string
 // checked in the same tmux command queue. It types nothing. A refusal
 // changes nothing.
 func (h *Host) RespawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name, command, dir string) error {
+	return h.respawnUsageMonitor(ctx, pane, sid, name, command, dir, nil)
+}
+
+// RespawnUsageMonitorAs is RespawnUsageMonitor with a start command given
+// by the caller: the pane must still have the start command it was planned
+// for, and under the same guards tmux runs replacement instead, which
+// becomes the pane's start command. One word is a command line for tmux's
+// default shell; several words are run as they are. Every word is passed
+// literally (single quotes); a word that cannot be is refused before
+// anything changes.
+func (h *Host) RespawnUsageMonitorAs(ctx context.Context, pane term.PaneRef, sid, name, command, dir string, replacement []string) error {
+	if len(replacement) == 0 {
+		return term.ErrPaneChanged
+	}
+	return h.respawnUsageMonitor(ctx, pane, sid, name, command, dir, replacement)
+}
+
+func (h *Host) respawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name, command, dir string, replacement []string) error {
 	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || command == "" ||
 		dir == "" || !strings.HasPrefix(dir, "/") || checkPaneID(pane.ID) != nil || pane.PID <= 0 || pane.Command == "" || hasControl(pane.Command) {
 		return term.ErrPaneChanged
@@ -429,6 +447,17 @@ func (h *Host) RespawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, 
 	quotedDir, err := quoteCommandArg(dir)
 	if err != nil {
 		return term.ErrPaneChanged
+	}
+	run := ""
+	if len(replacement) > 0 {
+		run = " --"
+		for _, word := range replacement {
+			// Never the bare pane-id form: every word is quoted.
+			if word == "" || strings.ContainsAny(word, "'\x00\n\r") || hasControl(word) {
+				return term.ErrPaneChanged
+			}
+			run += " '" + word + "'"
+		}
 	}
 	conditions := []string{
 		fmt.Sprintf("#{==:#{pane_pid},%d}", pane.PID),
@@ -450,7 +479,7 @@ func (h *Host) RespawnUsageMonitor(ctx context.Context, pane term.PaneRef, sid, 
 		return err
 	}
 	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
-		"respawn-pane -k -t "+quoted+" -c "+quotedDir+" ; display-message -p "+okToken,
+		"respawn-pane -k -t "+quoted+" -c "+quotedDir+run+" ; display-message -p "+okToken,
 		"display-message -p "+refusedToken)
 	if lines := strings.Fields(string(out)); len(lines) > 0 {
 		switch lines[len(lines)-1] {

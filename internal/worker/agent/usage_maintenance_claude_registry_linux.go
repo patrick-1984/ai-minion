@@ -1,0 +1,243 @@
+//go:build linux && !android
+
+package agent
+
+import (
+	"context"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
+	"github.com/patrick-1984/ai-minion/internal/worker/keep"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
+)
+
+// claudeRegistered reads the conversation a Claude Code process holds now
+// from Claude Code's own session registry in that process's profile
+// (<profile>/sessions/<pid>.json). Claude Code rewrites the entry when its
+// clear command starts another conversation, and leaves entries of dead
+// processes behind. The entry counts only when it is a regular file of the
+// Worker's user in an owned sessions directory, names this pid and this
+// process's start time, and carries a canonical conversation id.
+func claudeRegistered(p monitorProcess) (keep.ClaudeSession, bool) {
+	if p.pid <= 0 || p.birth == "" || !filepath.IsAbs(p.profile) {
+		return keep.ClaudeSession{}, false
+	}
+	dir := filepath.Join(filepath.Clean(p.profile), "sessions")
+	if !ownedMaintenanceDir(dir) {
+		return keep.ClaudeSession{}, false
+	}
+	path := filepath.Join(dir, strconv.Itoa(p.pid)+".json")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 64<<10 {
+		return keep.ClaudeSession{}, false
+	}
+	if owner, ok := info.Sys().(*syscall.Stat_t); !ok || int(owner.Uid) != os.Geteuid() || info.Mode().Perm()&0o022 != 0 {
+		return keep.ClaudeSession{}, false
+	}
+	raw, ok := readProfileFile(path)
+	if !ok {
+		return keep.ClaudeSession{}, false
+	}
+	entry, ok := keep.ParseClaudeSession(raw)
+	// The birth ends in the start time the registry records.
+	_, started, cut := cutLast(p.birth, ":")
+	if !ok || !cut || entry.PID != p.pid || entry.ProcStart != started || agentdetect.ProcessBirth(p.pid) != p.birth {
+		return keep.ClaudeSession{}, false
+	}
+	return entry, true
+}
+
+func cutLast(s, sep string) (string, string, bool) {
+	i := strings.LastIndex(s, sep)
+	if i < 0 {
+		return s, "", false
+	}
+	return s[:i], s[i+len(sep):], true
+}
+
+// claudeRestartTarget is the conversation a guarded restart is for.
+type claudeRestartTarget struct {
+	// conversation is its grant-scoped digest, as in the lifecycle evidence.
+	conversation string
+	// respawn is the plain conversation id tmux has to resume when the
+	// pane's start command names another one (after Claude Code's clear
+	// command); empty when the start command already resumes it.
+	respawn string
+	// unobserved: no lifecycle evidence, the id is the registry's.
+	unobserved bool
+}
+
+// claudeRestartConversation decides which conversation the process holds and
+// whether its activity allows a restart. With lifecycle evidence today's
+// rules apply, and Claude Code's own registry must name the same
+// conversation when it can be read. For a session left alone (leftAlone: an
+// old enough process, no lifecycle event for restartAloneAfter, no work
+// left open by an older one) the registry alone names the conversation. A
+// registry entry that does not call the session idle refuses on both paths.
+// A wait code of ops.UsageMaintenanceWaitReasons tells why not; ok is false
+// then.
+func (m *usageMaintenanceRun) claudeRestartConversation(ctx context.Context, current monitorSession, wrapped paneRespawn, isWrapped bool) (claudeRestartTarget, string, bool) {
+	now := time.Now()
+	evidence, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), now)
+	if err != nil {
+		return claudeRestartTarget{}, "", false
+	}
+	registered, known := claudeRegistered(current.process)
+	digest := func(id string) string { return ops.UsageID("claude-state-session", m.grant, id) }
+	var target claudeRestartTarget
+	if known && registered.Status != "idle" && (registered.Status != "" || !found) {
+		// Claude Code itself does not call the session idle. A record
+		// without a status (another Claude Code version) refuses only when
+		// it stands in for lifecycle evidence.
+		return claudeRestartTarget{}, "wait_activity", false
+	}
+	if found {
+		if monitorIdleEvidence(current, evidence, true, now) != "" || evidence.NativeID == "" || evidence.ProcessBirth != current.process.birth {
+			return claudeRestartTarget{}, "wait_activity", false
+		}
+		if known && digest(registered.SessionID) != evidence.NativeID {
+			// The hooks and the registry disagree: one of them is behind.
+			return claudeRestartTarget{}, "wait_conversation", false
+		}
+		target.conversation = evidence.NativeID
+	} else {
+		if wait := m.leftAlone(ctx, current, "claude", now); wait != "" {
+			return claudeRestartTarget{}, wait, false
+		}
+		if !known {
+			return claudeRestartTarget{}, "wait_conversation", false
+		}
+		target.conversation, target.unobserved = digest(registered.SessionID), true
+	}
+	if isWrapped && target.conversation != digest(wrapped.id) {
+		// The process holds another conversation than its start command
+		// names. tmux can resume it only by its plain id, with a start
+		// command that names it instead.
+		host, hostOK := current.starts.(paneReplaceHost)
+		if _, ok := wrapped.resuming("claude", registered.SessionID, claudeResumeOf); !known || !hostOK || !ok ||
+			!host.UsageMonitorInputSupported() || digest(registered.SessionID) != target.conversation {
+			return claudeRestartTarget{}, "wait_conversation", false
+		}
+		target.respawn = registered.SessionID
+	}
+	return target, "", true
+}
+
+// claudeUnobservedResume confirms a restart that began without lifecycle
+// evidence when the restarted process recorded none either (its exporter is
+// silent): the registry entry of the new process, written by the release
+// the restart was for, names the conversation of the receipt. The caller has
+// verified the process, its launch arguments and its screen.
+//
+// Any lifecycle event since the restart began that does not project to a
+// state (a session end, for example) refuses: only complete silence lets
+// the registry stand in.
+func (m *usageMaintenanceRun) claudeUnobservedResume(ctx context.Context, current monitorSession) bool {
+	r := m.receipt
+	quiet, ok := m.state.(interface {
+		MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
+	})
+	if !r.Unobserved || !ok {
+		return false
+	}
+	if silent, err := quiet.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(),
+		time.Unix(0, r.StartedAt)); err != nil || !silent {
+		return false
+	}
+	registered, known := claudeRegistered(current.process)
+	return known && registered.Version == r.Available &&
+		ops.UsageID("claude-state-session", m.grant, registered.SessionID) == r.Conversation
+}
+
+// ordinaryInput reports whether the session allows ordinary input: the
+// access map alone never opens an unshared console for a restart that has
+// no lifecycle evidence.
+func (m *usageMaintenanceRun) ordinaryInput(ctx context.Context, current monitorSession) bool {
+	return m.executor.checkPolicy(ctx, ops.Target{SessionName: current.session.Name}, true) == nil
+}
+
+// paneReplaceHost respawns a pane with another start command under the
+// guards of RespawnUsageMonitor.
+type paneReplaceHost interface {
+	paneRespawnHost
+	UsageMonitorInputSupported() bool
+	RespawnUsageMonitorAs(context.Context, term.PaneRef, string, string, string, string, []string) error
+}
+
+// startMarker is an inert marker command at the very start of a start
+// script: ":" with plain words, closed by ";" (workbench panes name the
+// harness and the conversation they restored there).
+var startMarker = regexp.MustCompile(`^: (?:[A-Za-z0-9._-]+ )*[A-Za-z0-9._-]+;`)
+
+// resuming returns the start command, as the words tmux has to run, that
+// differs from this pane's own only in the conversation it resumes. Exactly
+// two places may name the old id and are changed: a word of the inert
+// marker at the very start of the script, and the value of the harness
+// invocation's resume argument. Everything else stays byte for byte. An old
+// id anywhere else (a path, another argument, a second marker) refuses: it
+// is not known what that occurrence means. Both ids must be canonical
+// UUIDs, the new script must still run the harness exactly once resuming
+// exactly id, and it must be passable to tmux literally. With the id the
+// pane already resumes it returns nil: tmux runs the start command as it is.
+func (p paneRespawn) resuming(command, id string, resumeOf func([]string) (string, bool)) ([]string, bool) {
+	if id == p.id {
+		return nil, true
+	}
+	canonical := func(s string) bool {
+		entry, ok := keep.ParseClaudeSession([]byte(`{"pid":1,"procStart":"1","sessionId":"` + s + `"}`))
+		return ok && entry.SessionID == s
+	}
+	if !canonical(id) || !canonical(p.id) || p.script == "" || p.argv0 == "" {
+		return nil, false
+	}
+	if !startResumesOnly(p.script, command, p.id, resumeOf) {
+		return nil, false
+	}
+	head := startMarker.FindString(p.script)
+	rest := p.script[len(head):]
+	if head != "" {
+		words := strings.Fields(strings.TrimSuffix(strings.TrimPrefix(head, ": "), ";"))
+		named := 0
+		for i, w := range words {
+			if w == p.id {
+				named++
+				words[i] = id
+			}
+		}
+		// At most one whole word; never as a part of another word.
+		if named > 1 || strings.Count(head, p.id) != named {
+			return nil, false
+		}
+		head = ": " + strings.Join(words, " ") + ";"
+	}
+	// Past the marker the old id occurs once. The parsed invocation of the
+	// changed script resumes id only if that occurrence was the value of
+	// its resume argument: any other single occurrence leaves the invocation
+	// on the old conversation and is refused here.
+	if strings.Count(rest, p.id) != 1 {
+		return nil, false
+	}
+	script := head + strings.Replace(rest, p.id, id, 1)
+	if strings.Contains(script, p.id) || !startResumesOnly(script, command, id, resumeOf) {
+		return nil, false
+	}
+	words := []string{script}
+	if p.asWords {
+		words = []string{p.argv0, "-c", script}
+	}
+	// tmux takes each word in single quotes: see quoteCommandArg.
+	if slices.ContainsFunc(words, func(w string) bool {
+		return w == "" || strings.ContainsAny(w, "'\x00\n\r") || strings.ContainsFunc(w, func(r rune) bool { return r < 0x20 || r == 0x7f || r >= 0x80 && r < 0xa0 })
+	}) {
+		return nil, false
+	}
+	return words, true
+}

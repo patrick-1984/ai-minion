@@ -144,6 +144,15 @@ Native integration SHALL require explicit enrollment acceptance and current loca
 
 <!-- transition {"id":"worker-usage.install-claude","from":"worker-usage.integration-accepted","to":"worker-usage.claude-integrated","actor":"operator","event":"install-claude","outcome":"installed","requires":["installed","refused","conflict"],"expect":{"existing_settings_preserved":true,"duplicate_hooks":0},"source":["code:internal/cli/usage_integrate.go","cli:worker config usage integrate claude","setting:usage_claude_exporter","worker:exporter","cli:worker config usage integrate"],"paths":["internal/cli/usage_autoinstall.go"],"test":"internal/cli/usage_integrate_test.go::TestUsageIntegrateClaudePreservesProfileSettingsAndIsIdempotent","via":["test"],"logs":[],"noLog":"The test rereads the settings and manifest after two installs."} -->
 
+#### Scenario: Renew a Claude usage producer that holds an older registration token
+
+- **WHEN** the producer's manifest holds the registration token of the older formula for the same Worker enrollment, and its binary, state directory and shell are the Worker's own
+- **THEN** the Worker rewrites the manifest with the current token at its next installation pass and the producer's samples and events are recorded again without restarting Claude Code; a manifest of another setup stays a conflict, is not rewritten, and the conflict is logged once
+
+[Source](../../../internal/cli/usage_integrate.go) · [TestUsageIntegrateClaudeRefreshesOlderGrantToken](../../../internal/cli/usage_integrate_grant_test.go)
+
+<!-- transition {"id":"worker-usage.claude-renew-token","from":"worker-usage.claude-integrated","to":"worker-usage.claude-integrated","actor":"worker","event":"install-claude","outcome":"token-renewed","stay":"The producer stays installed with the current token.","expect":{"manifest_rewritten":true,"foreign_manifest_rewritten":false,"samples_recorded_after":true},"source":["code:internal/cli/usage_integrate.go"],"paths":["internal/cli/usage_autoinstall.go","internal/worker/store/usage.go"],"test":"internal/cli/usage_integrate_grant_test.go::TestUsageIntegrateClaudeRefreshesOlderGrantToken","via":["test"],"logs":[],"noLog":"The test reads the manifest and the recorded samples."} -->
+
 #### Scenario: Leave unsafe settings and unaccepted profiles unchanged
 
 - **WHEN** a Claude profile cannot be safely edited

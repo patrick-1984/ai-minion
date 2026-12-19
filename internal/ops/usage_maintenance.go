@@ -76,6 +76,22 @@ var UsageMaintenanceRestartReasons = []string{
 	"terminal",          // the terminal host cannot restart it
 }
 
+// UsageMaintenanceWaitReasons are the codes of Reason on an installed
+// result without a Detail: the restart is possible and waits for this.
+var UsageMaintenanceWaitReasons = []string{
+	"wait_typing",       // someone typed in the attached session a moment ago
+	"wait_shared",       // the session does not allow ordinary input
+	"wait_activity",     // the harness is working, asking, or was active a moment ago
+	"wait_screen",       // the editor is not empty or the screen is not at rest
+	"wait_conversation", // the conversation in the process is not the one that would resume
+	"wait_offer",        // the harness has not offered its own restart yet
+}
+
+// ValidWaitReason checks a waiting Reason value.
+func ValidWaitReason(reason string) bool {
+	return slices.Contains(UsageMaintenanceWaitReasons, reason)
+}
+
 // usageMaintenanceReasonOptions are the option names a reason may carry:
 // known Codex options and the neutral "--option" for any other.
 var usageMaintenanceReasonOptions = []string{"--option",
@@ -88,10 +104,22 @@ var usageMaintenanceReasonOptions = []string{"--option",
 // Worker) or one without an installed restart_manual result: the reason
 // only explains, it never makes a result invalid on the Hub.
 func (r UsageMaintenanceResult) WithKnownReason() UsageMaintenanceResult {
-	if r.Status != "installed" || r.Detail != UsageMaintenanceRestartManual || !ValidRestartReason(r.Reason) {
+	if !r.reasonPlaced() {
 		r.Reason = ""
 	}
 	return r
+}
+
+// reasonPlaced: a restart reason belongs to restart_manual, a waiting
+// reason to an installed result without a Detail.
+func (r UsageMaintenanceResult) reasonPlaced() bool {
+	if r.Status != "installed" {
+		return false
+	}
+	if r.Detail == UsageMaintenanceRestartManual {
+		return ValidRestartReason(r.Reason)
+	}
+	return r.Detail == "" && ValidWaitReason(r.Reason)
 }
 
 // ValidRestartReason checks a Reason value.
@@ -110,7 +138,7 @@ func (r UsageMaintenanceResult) Validate() error {
 		(r.Status != "unsupported" || r.Detail != "managed" && r.Detail != "protected" && r.Detail != "launch_config" && r.Detail != "installer_layout") {
 		return invalid("detail", "unknown or misplaced maintenance detail")
 	}
-	if r.Reason != "" && (r.Detail != UsageMaintenanceRestartManual || !ValidRestartReason(r.Reason)) {
+	if r.Reason != "" && !r.reasonPlaced() {
 		return invalid("reason", "unknown or misplaced restart reason")
 	}
 	if r.RunningVersion != "" && !harnessVersion.MatchString(r.RunningVersion) ||
