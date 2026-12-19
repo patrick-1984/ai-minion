@@ -494,7 +494,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 			// The start command names a model or effort of its own that
 			// is not the session's, or it cannot be changed safely.
 			if named, found := startInvocation(wrapped.script, "claude"); found {
-				if launch, parsed := parseClaudeMaintenanceArgs(named); parsed && (launch.model != "" || launch.effort != "") &&
+				if launch, parsed := parseClaudeMaintenanceArgs(named); parsed && launch.model != "" && launch.effort != "" &&
 					(launch.model != keeps.model || launch.effort != keeps.effort) {
 					return m.waiting(result, "wait_start_model")
 				}

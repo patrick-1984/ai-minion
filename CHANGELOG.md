@@ -2,7 +2,7 @@
 
 ## v0.35.37
 
-- Monitor Details name the exact reason why a managed Claude Code session without a restart line is not updated by leaving and starting again, instead of the one sentence "Claude Code has not offered its own restart yet" for every case: its start command would start it in another permission mode than the one shown, the model and effort in its status row cannot be read, its start command names another model or effort, its start command cannot be extended safely, or the terminal host cannot make it leave and start it again. An older Hub keeps the general sentence.
+- Monitor Details name the exact reason why a managed Claude Code session without a restart line is not updated by leaving and starting again, instead of the one sentence "Claude Code has not offered its own restart yet" for every case: its start command would start it in another permission mode than the one shown, the model and effort in its status row cannot be read, its start command names another model or effort, its start command cannot be extended safely, or the terminal host cannot make it leave and start it again. A start command that names only one of model and effort counts as one that cannot be extended. An older Hub with a newer Worker shows "Update installed; restarts when the session is idle" for these cases.
 - This release updates the Hub image, the Linux Worker archives and the Linux packages.
 
 ## v0.35.36

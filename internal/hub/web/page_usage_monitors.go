@@ -656,7 +656,7 @@ func waitReasonText(reason, harness string) string {
 	case "wait_terminal":
 		return harness + " has not offered its own restart, and this terminal host cannot make it leave and start it again"
 	case "wait_start_mode":
-		return "its start command would start " + harness + " in another permission mode than the one shown, or that mode cannot be told from the command and the settings. It restarts once the session shows the mode its start gives"
+		return "its start command would start " + harness + " in another permission mode than the one shown, or the Worker cannot tell that mode from the command and the settings. It restarts once both are known to be the same"
 	case "wait_status_row":
 		return "the model and effort in its status row cannot be read, so a new start could not keep them"
 	case "wait_start_model":
