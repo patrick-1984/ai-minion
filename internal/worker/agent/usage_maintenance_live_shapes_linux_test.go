@@ -48,6 +48,9 @@ func TestMeasuredWorkbenchStartScripts(t *testing.T) {
 		if startResumesOnly(strings.Replace(script, "command -v "+tc.harness+" >/dev/null", "command "+tc.harness, 1), tc.harness, id, tc.resumeOf) {
 			t.Errorf("%s: an invocation behind command was not counted", tc.harness)
 		}
+		if startResumesOnly(strings.Replace(script, "command -v "+tc.harness+" >/dev/null", "env -S "+tc.harness, 1), tc.harness, id, tc.resumeOf) {
+			t.Errorf("%s: a script using env -S was accepted", tc.harness)
+		}
 		if sameStartCommand(tmuxQuoted(script+" "), argv) {
 			t.Errorf("%s: another start command matched", tc.harness)
 		}

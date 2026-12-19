@@ -463,7 +463,7 @@ func codexConsole(home, profile, version string) {
 		if len(draft) > 0 {
 			text = string(draft)
 		}
-		fmt.Printf("\x1b[2J\x1b[HCodex fixture %s\r\n\r\n› %s\r\n\r\n  ⏎ send   ⌃J newline   ⌃C quit", version, text)
+		fmt.Printf("\x1b[2J\x1b[HCodex fixture %s\r\n\r\n› %s\r\n%s\r\n  ⏎ send   ⌃J newline   ⌃C quit", version, text, strings.Repeat("─", 65))
 		fmt.Printf("\x1b[3;%dH", 3+len(draft))
 	}
 	paint()

@@ -121,6 +121,12 @@ func startResumesOnly(script, command, id string, resumeOf func([]string) (strin
 				return false
 			}
 		}
+		// env -S runs its value as a command line that is not read here.
+		if slices.ContainsFunc(words, func(w string) bool { return filepath.Base(w) == "env" }) && slices.ContainsFunc(words, func(w string) bool {
+			return strings.HasPrefix(w, "-S") || strings.HasPrefix(w, "--split-string")
+		}) {
+			return false
+		}
 		i := commandWord(words)
 		if i >= len(words) || filepath.Base(words[i]) != command {
 			continue
@@ -150,9 +156,16 @@ func commandWord(words []string) int {
 			i++
 			for i < len(words) && (strings.HasPrefix(words[i], "-") || shellAssignment(words[i])) {
 				switch words[i] {
-				case "-u", "--unset", "-C", "--chdir", "-S", "--split-string":
+				case "-u", "--unset", "-C", "--chdir":
 					// These take the next word as their value.
 					i++
+				case "-S", "--split-string":
+					// Its value is itself a command line: treat the
+					// word as the program so the caller refuses it.
+					return i
+				}
+				if strings.HasPrefix(words[i], "-S") || strings.HasPrefix(words[i], "--split-string=") {
+					return i
 				}
 				i++
 			}

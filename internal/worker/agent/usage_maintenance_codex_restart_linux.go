@@ -362,7 +362,7 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 		}
 		// Codex draws a rule under the editor; older layouts show the
 		// hint directly.
-		if strings.Trim(row, "─") == "" || strings.Contains(row, "⏎") || strings.Contains(row, "? for shortcuts") {
+		if strings.Trim(row, "─") == "" {
 			footer = true
 		}
 		break
