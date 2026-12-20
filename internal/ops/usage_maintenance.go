@@ -92,6 +92,8 @@ var UsageMaintenanceWaitReasons = []string{
 	"wait_status_row",    // the model and effort in its status row cannot be read
 	"wait_start_model",   // the start command names another model or effort
 	"wait_start_command", // the start command cannot be extended safely
+	"wait_start_shape",   // no restart offer, and the terminal's start is of no kind that can start it again
+	"wait_unused",        // the conversation was never used: there is nothing to resume yet
 }
 
 // ValidWaitReason checks a waiting Reason value.

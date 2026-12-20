@@ -372,7 +372,15 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	// A pane whose own start command resumes this conversation can be
 	// started again by tmux if Claude leaves instead of restarting in place.
 	wrapped, isWrapped := claudeWrappedPane(ctx, original)
-	if deadline, _ := ctx.Deadline(); isWrapped && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirmMin+5*time.Second {
+	// A pane that was started fresh (its start command names no
+	// conversation) and ends in a login shell: that shell can start Claude
+	// Code again with the conversation.
+	var started claudeFreshStart
+	isFresh := false
+	if !isWrapped {
+		started, isFresh = claudeFreshPane(ctx, original)
+	}
+	if deadline, _ := ctx.Deadline(); (isWrapped || isFresh) && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirmMin+5*time.Second {
 		return result
 	}
 	unlock, err := m.executor.locks.Lock(ctx, PaneKey(original.pane.ID), 0)
@@ -444,11 +452,17 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	// still be restarted: Claude Code leaves by its own exit command and
 	// tmux runs the start command again. Any other pane waits for the offer.
 	exits, leaves := m.host.(claudeExitHost)
+	// typed: the exit of a fresh-start pane, after which a command line is
+	// typed into its login shell.
+	typed := offer == "" && isFresh
 	if offer == "" {
-		if !isWrapped {
-			return m.waiting(result, "wait_offer")
-		}
-		if _, respawns := current.starts.(paneRespawnHost); !leaves || !respawns {
+		_, respawns := current.starts.(paneRespawnHost)
+		_, types := m.host.(claudeShellHost)
+		switch {
+		case !isWrapped && !isFresh:
+			// Neither kind of start: only Claude Code's own offer helps.
+			return m.waiting(result, "wait_start_shape")
+		case !leaves || isWrapped && !respawns || isFresh && !types:
 			return m.waiting(result, "wait_terminal")
 		}
 	}
@@ -456,11 +470,15 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if mode == "" {
 		return result
 	}
+	startedWords := started.words()
 	// The start command decides the permission mode of a Claude Code that
 	// tmux starts again. The exit is sent only when that is known to be the
 	// mode on the screen: never a start into a more permissive one.
 	startsInMode := func(install claudeMaintenanceProcess) bool {
 		started, known := install.startCommandMode(wrapped)
+		if typed {
+			started, known = install.invocationMode(startedWords)
+		}
 		if known && started == "" {
 			// Neither the script nor the settings name a mode. The session
 			// then starts as its launcher makes every session start; a
@@ -480,15 +498,50 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	// person chose: the exit is sent only when the status row tells both
 	// and the start command can name them.
 	var keeps claudeStartOptions
-	held := wrapped.id
-	if target.respawn != "" {
-		held = target.respawn
+	// The held conversation by its plain id. Every restart resumes it by
+	// that id, Claude Code's own /restart included, so it must be known and
+	// (below) have something to resume. The evidence names it only as a
+	// digest: the id comes from the start command, the process's own
+	// arguments or Claude Code's record of this process, whichever the
+	// digest confirms.
+	held := ""
+	recorded, _ := claudeRegistered(current.process)
+	for _, id := range []string{target.respawn, recorded.SessionID, wrapped.id, fresh.launch.resume} {
+		if id != "" && ops.UsageID("claude-state-session", m.grant, id) == target.conversation {
+			held = id
+			break
+		}
+	}
+	if held == "" {
+		return m.waiting(result, "wait_conversation")
 	}
 	if offer == "" {
 		var ok bool
 		if keeps, ok = claudeStatusOptions(view, composer.cursor.Row); !ok {
 			return m.waiting(result, "wait_status_row")
 		}
+	}
+	// line is what the login shell of a fresh-start pane gets after the exit.
+	line := ""
+	if typed {
+		// The plain id of the held conversation is Claude Code's own record
+		// of this process; with lifecycle evidence both name the same.
+		registered, known := claudeRegistered(current.process)
+		if !known || ops.UsageID("claude-state-session", m.grant, registered.SessionID) != target.conversation {
+			return m.waiting(result, "wait_conversation")
+		}
+		held = registered.SessionID
+		var wait string
+		if line, wait = started.line(held, keeps); wait != "" {
+			return m.waiting(result, wait)
+		}
+		// A command line typed into a shell needs a session that allows
+		// ordinary input, with or without lifecycle evidence.
+		if !m.ordinaryInput(ctx, current) {
+			return m.waiting(result, "wait_shared")
+		}
+	}
+	if offer == "" && isWrapped {
 		words, ok := wrapped.restarting("claude", held, keeps, claudeResumeOf)
 		if !ok {
 			// The start command names a model or effort of its own that
@@ -525,6 +578,17 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if !respawnable(current) {
 		result.Status, result.Detail = "unsupported", maintenanceLaunchConfig
 		return result
+	}
+	// Every restart resumes the conversation by its id: Claude Code's own
+	// /restart, a respawn by tmux and a line typed into the shell alike. A
+	// conversation that was never used has nothing to resume: Claude Code
+	// would end with "No conversation found" and leave the terminal at a
+	// shell. So nothing is typed before its transcript is seen.
+	resumable := func(install claudeMaintenanceProcess) bool {
+		return claudeTranscript(install.profile, install.cwd, held)
+	}
+	if !resumable(fresh) {
+		return m.waiting(result, "wait_unused")
 	}
 	if m.check(ctx) != "" {
 		if shared() {
@@ -565,6 +629,11 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 			return m.claudeRestartRefused(ctx, result)
 		}
 	}
+	if typed {
+		if again, ok := claudeFreshPane(ctx, checked); !ok || again != started {
+			return m.claudeRestartRefused(ctx, result)
+		}
+	}
 	// Hold the store's write lock from the last evidence read through the
 	// keys: a lifecycle event (a turn, a wakeup, a /clear) or a share change
 	// lands before, and refuses, or after the keys.
@@ -601,8 +670,20 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		}
 		// The respawn is still possible, and after an exit still gives the
 		// mode on the screen (a settings file may have changed).
-		if !respawnable(last) {
+		if !respawnable(last) || !resumable(checkedInstall) {
 			return false
+		}
+		if typed {
+			// The same start, the same line, the same conversation in
+			// Claude Code's own record, and a session that may be typed in.
+			again, ok := claudeFreshPane(ctx, last)
+			registered, known := claudeRegistered(last.process)
+			if !ok || again != started || !known || registered.SessionID != held || !m.ordinaryInput(ctx, last) {
+				return false
+			}
+			if now, wait := again.line(held, keeps); wait != "" || now != line {
+				return false
+			}
 		}
 		if offer != "" {
 			return true
@@ -617,10 +698,23 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		release()
 		return m.claudeRestartRefused(ctx, result)
 	}
-	if offer == "" {
-		err = exits.ExitUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row)
-	} else {
+	// Where the keys rest on the session allowing ordinary input, that was
+	// decided for a session of this name: the terminal host sends them only
+	// while the session still has it, in the same command queue.
+	name := ""
+	if target.unobserved || typed {
+		name = current.session.Name
+	}
+	named, names := m.host.(claudeNamedRestartHost)
+	switch {
+	case offer == "":
+		err = exits.ExitUsageMonitor(ctx, current.pane, current.session.HostID, name, composer.cursor, composer.row)
+	case name == "":
 		err = m.host.RestartUsageMonitor(ctx, current.pane, current.session.HostID, composer.cursor, composer.row, offerRow, offer)
+	case names:
+		err = named.RestartUsageMonitorNamed(ctx, current.pane, current.session.HostID, name, composer.cursor, composer.row, offerRow, offer)
+	default:
+		err = term.ErrPaneChanged
 	}
 	release()
 	if err != nil {
@@ -632,6 +726,9 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	}
 	if isWrapped {
 		return m.finishWrappedClaude(ctx, current, wrapped, target.respawn, keeps, unlock)
+	}
+	if typed {
+		return m.finishFreshClaude(ctx, current, started, line, unlock)
 	}
 	return m.confirmClaudeResume(ctx)
 }
@@ -661,7 +758,14 @@ func sameClaudeMode(a, b string) bool {
 // claudeExitHost types Claude Code's own exit command under the guards of
 // the restart keys.
 type claudeExitHost interface {
-	ExitUsageMonitor(context.Context, term.PaneRef, string, ops.Cursor, string) error
+	// The name, when not empty, is the session name the keys are bound to.
+	ExitUsageMonitor(context.Context, term.PaneRef, string, string, ops.Cursor, string) error
+}
+
+// claudeNamedRestartHost sends the restart keys only to a session that
+// still has the given name.
+type claudeNamedRestartHost interface {
+	RestartUsageMonitorNamed(context.Context, term.PaneRef, string, string, ops.Cursor, string, int, string) error
 }
 
 // restartLateAfter is how old a "restarting" receipt of an earlier attempt

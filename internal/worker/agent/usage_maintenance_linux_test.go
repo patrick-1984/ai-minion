@@ -331,6 +331,39 @@ func (h *usageMaintenanceTestHost) RestartUsageMonitor(ctx context.Context, p te
 	return err
 }
 
+// The keys that are bound to a session name go through the same hooks.
+func (h *usageMaintenanceTestHost) RestartUsageMonitorNamed(ctx context.Context, p term.PaneRef, sid, name string, cursor ops.Cursor, row string, offerRow int, offer string) error {
+	if h.beforeRestart != nil {
+		h.beforeRestart()
+	}
+	err := h.Host.RestartUsageMonitorNamed(ctx, p, sid, name, cursor, row, offerRow, offer)
+	if err == nil && h.afterRestart != nil {
+		h.afterRestart()
+	}
+	if record := h.eventsAfterRestart; err == nil && record != nil {
+		h.events.Go(record)
+	}
+	return err
+}
+
+func (h *usageMaintenanceTestHost) ExitUsageMonitor(ctx context.Context, p term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+	if h.beforeRestart != nil {
+		h.beforeRestart()
+	}
+	return h.Host.ExitUsageMonitor(ctx, p, sid, name, cursor, row)
+}
+
+// maintenanceTestClaudeConversation writes what Claude Code keeps of a used
+// conversation: its record of the process that holds it and the transcript
+// under the profile's projects directory for the process's directory.
+func maintenanceTestClaudeConversation(t *testing.T, p monitorProcess, id string) {
+	t.Helper()
+	_, started, _ := cutLast(p.birth, ":")
+	maintenanceTestWrite(t, filepath.Join(p.profile, "sessions", fmt.Sprint(p.pid)+".json"),
+		fmt.Appendf(nil, `{"pid":%d,"sessionId":%q,"procStart":%q,"version":%q,"status":"idle"}`, p.pid, id, started, maintenanceClaudeOld), 0o600)
+	maintenanceTestWrite(t, filepath.Join(p.profile, "projects", claudeProjectDir(procCwd(p.pid)), id+".jsonl"), []byte("{}\n"), 0o600)
+}
+
 func TestUsageMaintenanceClaudeLaunchArgs(t *testing.T) {
 	const thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
 	if got, ok := parseClaudeMaintenanceArgs([]string{"claude", "--model", "opus[1m]"}); !ok || got.model != "opus[1m]" {
@@ -812,6 +845,9 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 			const thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
 			// An older live session can still provide fresh conversation and
 			// idle evidence when its initial startup event has aged out.
+			// Claude Code's own record of the process and the transcript of
+			// the conversation it holds: without them nothing is restarted.
+			maintenanceTestClaudeConversation(t, current.process, thread)
 			writeEvents(current, thread, false)
 			host.eventsAfterRestart = func() {
 				srv.WaitFor(selected, "Claude fixture "+maintenanceClaudeNew, 5*time.Second)
@@ -839,8 +875,9 @@ exec -a "$0" "$XDG_DATA_HOME/claude/versions/` + maintenanceClaudeOld + `" "$@"
 			}
 			got := maintenanceTestCall(t, ex, owner, a)
 			host.events.Wait()
-			if tc.name == "no_offer" && got.Reason != "wait_offer" {
-				// Not a pane tmux could start again: it waits for the offer.
+			if tc.name == "no_offer" && got.Reason != "wait_start_shape" {
+				// Not a pane whose start could run it again: it waits for
+				// Claude Code's own offer, and says which kind of start it is.
 				t.Fatalf("a pane without the restart offer waits for %q", got.Reason)
 			}
 			if got.Status != tc.wanted || got.Detail != refusals[tc.name] {
@@ -1059,6 +1096,7 @@ func TestUsageMaintenanceClaudeSharedWorkbenchTmux(t *testing.T) {
 				a, process := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", p.start.session.Name)
 				account, _ := subscriptionAccount("Anthropic", nativeAccount{AccountID: p.account}, time.Now().UnixMilli())
 				a.Monitor.AccountID = account.ID
+				maintenanceTestClaudeConversation(t, process.process, "f1643221-937d-4479-a6c5-ec9f3a5cc00b")
 				writeEvents(process, false)
 				host.eventsAfterRestart = func() {
 					srv.WaitFor(p.pane, "Claude fixture "+maintenanceClaudeNew, 5*time.Second)

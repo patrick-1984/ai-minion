@@ -661,6 +661,10 @@ func waitReasonText(reason, harness string) string {
 		return "the model and effort in its status row cannot be read, so a new start could not keep them"
 	case "wait_start_model":
 		return "its start command names another model or effort than the session uses now. It restarts once the session uses the ones of its start command"
+	case "wait_start_shape":
+		return harness + " has not offered its own restart, and its terminal was not started by a command that runs it once and then leaves a login shell, so Minion cannot start it again there. It restarts once " + harness + " offers its restart"
+	case "wait_unused":
+		return "the session has no conversation to resume yet; it updates once it has been used"
 	case "wait_start_command":
 		return "its start command cannot be extended safely to keep the conversation, model and effort"
 	}

@@ -535,16 +535,39 @@ func paneStartFinished(ctx context.Context, plan paneRespawn) bool {
 // invocation's words and the shell the script execs. A nested string with
 // more than one command, an expansion, a redirection or quoting is not
 // read; nor is any other nested string naming the harness.
+//
+// The words are typed again later, so nothing may stand before the harness
+// or before the nested shell that the typed line would not repeat: an
+// assignment (a profile directory for this one command) or a wrapper (env,
+// command, exec). And the script's control flow must show that its last
+// command, the exec of the shell, is reached whenever the harness has left
+// and that the harness cannot run a second time (freshStartFlow).
 func freshStartInvocation(script, command string) ([]string, string, bool) {
 	commands, ok := shellCommands(script)
-	if !ok || len(commands) == 0 || !execsShell(commands[len(commands)-1]) || splitsStrings(commands) {
+	if !ok || len(commands) == 0 || !execsShell(commands[len(commands)-1]) || splitsStrings(commands) || !freshStartFlow(script) {
 		return nil, "", false
 	}
 	var found [][]string
-	for _, words := range commands {
+	harness := -1
+	for at, words := range commands {
+		if harness >= 0 && at < len(commands)-1 && len(words) > 0 && words[0] == "exec" {
+			// Another exec after the harness: the last command may never run.
+			return nil, "", false
+		}
 		i := commandWord(words)
 		if i >= len(words) {
 			continue
+		}
+		if inner, nested := nestedShellString(words[i:]); i != 0 && nested && strings.Contains(inner, command) {
+			// An assignment or wrapper before the nested shell would be
+			// lost by the replay as well.
+			return nil, "", false
+		}
+		if filepath.Base(words[i]) == command || func() bool {
+			inner, nested := nestedShellString(words[i:])
+			return nested && strings.Contains(inner, command)
+		}() {
+			harness = at
 		}
 		if filepath.Base(words[i]) == command {
 			if i != 0 {
@@ -576,6 +599,113 @@ func freshStartInvocation(script, command string) ([]string, string, bool) {
 		return nil, "", false
 	}
 	return found[0], filepath.Base(commands[len(commands)-1][1]), true
+}
+
+// freshStartFlow reports whether a start script's control flow is plain
+// enough to know what happens after the harness: the last command stands by
+// itself at the top level, after ";" or a line break (not after "&&" or
+// "||", which would make it depend on how the command before ended, and not
+// inside a group or a compound command), no loop can run anything a second
+// time, and nothing leaves the script early (exit, return). Quoted text is
+// not looked at.
+func freshStartFlow(script string) bool {
+	rs := []rune(strings.TrimRight(script, " \t\n"))
+	depth, last, lastSep := 0, -1, ""
+	var word strings.Builder
+	words := 0 // words of the current command
+	endWord := func() bool {
+		w := word.String()
+		word.Reset()
+		if w == "" {
+			return true
+		}
+		first := words == 0
+		words++
+		switch w {
+		case "while", "until", "for", "select", "done", "exit", "return", "break", "continue", "function", "case", "esac", "trap":
+			if first {
+				return false
+			}
+		case "{", "if":
+			if first {
+				depth++
+				words = 0
+			}
+		case "}", "fi":
+			if first {
+				depth--
+				words = 0
+			}
+		case "then", "else", "elif", "do":
+			if first {
+				words = 0
+			}
+		}
+		return depth >= 0
+	}
+	for i := 0; i < len(rs); i++ {
+		r := rs[i]
+		switch {
+		case r == '\\':
+			i++
+			word.WriteRune('x')
+		case r == '\'':
+			for i++; i < len(rs) && rs[i] != '\''; i++ {
+			}
+			word.WriteRune('x')
+		case r == '"':
+			for i++; i < len(rs) && rs[i] != '"'; i++ {
+				if rs[i] == '\\' {
+					i++
+				}
+			}
+			word.WriteRune('x')
+		case r == '#' && word.Len() == 0:
+			for i < len(rs) && rs[i] != '\n' {
+				i++
+			}
+			i--
+		case r == ' ' || r == '\t':
+			if !endWord() {
+				return false
+			}
+		case r == '(' || r == ')':
+			if !endWord() {
+				return false
+			}
+			if r == '(' {
+				depth++
+			} else {
+				depth--
+			}
+			if depth < 0 {
+				return false
+			}
+			words = 0
+		case r == ';' || r == '\n' || r == '&' || r == '|':
+			if !endWord() {
+				return false
+			}
+			sep := string(r)
+			if (r == '&' || r == '|') && i+1 < len(rs) && rs[i+1] == r {
+				sep += string(r)
+				i++
+			}
+			if depth == 0 {
+				last, lastSep = i, sep
+			}
+			words = 0
+		default:
+			word.WriteRune(r)
+		}
+	}
+	if !endWord() || depth != 0 {
+		return false
+	}
+	// What follows the last top-level separator is the last command, whole
+	// (a script without one is a single command or one group).
+	tail, ok := shellCommands(string(rs[last+1:]))
+	return ok && len(tail) == 1 && execsShell(tail[0]) && (last < 0 || lastSep == ";" || lastSep == "\n")
 }
 
 // nestedShellString returns the command string of "<system shell>

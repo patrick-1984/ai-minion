@@ -185,7 +185,18 @@ func (h *Host) RestartUsageMonitor(ctx context.Context, pane term.PaneRef, sid s
 	if offer == "" || hasControl(offer) || offerRow == cursor.Row || offerRow < 0 {
 		return term.ErrPaneChanged
 	}
-	return h.harnessCommand(ctx, pane, sid, cursor, row, fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(offer)), offerRow+1), "/restart")
+	return h.harnessCommand(ctx, pane, sid, "", cursor, row, fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(offer)), offerRow+1), "/restart")
+}
+
+// RestartUsageMonitorNamed is RestartUsageMonitor for keys that rest on a
+// decision about the session of this name (its sharing): the name is
+// checked in the same tmux command queue as the keys, so a rename between
+// the decision and the keys refuses them.
+func (h *Host) RestartUsageMonitorNamed(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row string, offerRow int, offer string) error {
+	if name == "" || hasControl(name) || offer == "" || hasControl(offer) || offerRow == cursor.Row || offerRow < 0 {
+		return term.ErrPaneChanged
+	}
+	return h.harnessCommand(ctx, pane, sid, name, cursor, row, fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(offer)), offerRow+1), "/restart")
 }
 
 // ExitUsageMonitor types Claude Code's fixed local exit command. It has the
@@ -193,13 +204,19 @@ func (h *Host) RestartUsageMonitor(ctx context.Context, pane term.PaneRef, sid s
 // not on the screen: the same pane process, the exact empty editor row and
 // cursor, an unattended single-pane session, all checked in the tmux command
 // queue that sends the keys. A refusal sends nothing.
-func (h *Host) ExitUsageMonitor(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string) error {
-	return h.harnessCommand(ctx, pane, sid, cursor, row, "", "/exit")
+//
+// A name that is not empty binds the keys to the session of that name, as
+// RestartUsageMonitorNamed does.
+func (h *Host) ExitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+	if hasControl(name) {
+		return term.ErrPaneChanged
+	}
+	return h.harnessCommand(ctx, pane, sid, name, cursor, row, "", "/exit")
 }
 
 // harnessCommand sends one fixed command and Enter under the composer
 // predicate and an optional further condition.
-func (h *Host) harnessCommand(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row, also, command string) error {
+func (h *Host) harnessCommand(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row, also, command string) error {
 	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) ||
 		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 || command != "/restart" && command != "/exit" {
 		return term.ErrPaneChanged
@@ -223,7 +240,11 @@ func (h *Host) harnessCommand(ctx context.Context, pane term.PaneRef, sid string
 	composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
 	want := "111"
 	if also != "" {
-		want = "1111"
+		want += "1"
+	}
+	if name != "" {
+		also += "#{==:#{session_name}," + formatEscape(name) + "}"
+		want += "1"
 	}
 	predicate := "#{==:" + composer + also + "#{==:#{window_panes},1}#{==:#{session_windows},1}," + want + "}"
 	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.35.38
+
+- A managed Claude Code session whose terminal was started fresh (for example `wb-session --wait-ready claude && bash -lic 'claude'; exec bash -l`, the way new workbench sessions are created) is now updated too. Claude Code leaves with its own exit command, and the login shell that the start script opens runs the script's own `claude` command with the conversation, model and effort the session had. Until now such a session waited with "Claude Code has not offered its own restart yet". This path needs a console that allows input, like the one for Codex.
+- A session whose conversation cannot be resumed is left running. Claude Code keeps no record of a conversation that never received any input, so starting it again with that conversation would end at a shell. Before Claude Code is made to leave, on every path, the Worker now checks that the conversation's record exists; otherwise Monitor Details say that the session has no conversation to resume yet and updates once it has been used.
+- A terminal that was started neither by a command that resumes the conversation nor by one that starts Claude Code once and then opens a login shell gets its own sentence in Monitor Details.
+- This release updates the Hub image, the Linux Worker archives and the Linux packages.
+
 ## v0.35.37
 
 - Monitor Details name the exact reason why a managed Claude Code session without a restart line is not updated by leaving and starting again, instead of the one sentence "Claude Code has not offered its own restart yet" for every case: its start command would start it in another permission mode than the one shown, the model and effort in its status row cannot be read, its start command names another model or effort, its start command cannot be extended safely, or the terminal host cannot make it leave and start it again. A start command that names only one of model and effort counts as one that cannot be extended. An older Hub with a newer Worker shows "Update installed; restarts when the session is idle" for these cases.

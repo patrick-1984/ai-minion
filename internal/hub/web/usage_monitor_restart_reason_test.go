@@ -91,6 +91,8 @@ func TestMonitorNamesWhatTheRestartWaitsFor(t *testing.T) {
 		"wait_status_row":    "status row cannot be read",
 		"wait_start_model":   "another model or effort",
 		"wait_start_command": "cannot be extended safely",
+		"wait_start_shape":   "then leaves a login shell",
+		"wait_unused":        "no conversation to resume yet",
 	} {
 		if label := view(code).MaintenanceLabel(); !strings.Contains(label, part) {
 			t.Fatalf("%s: %q", code, label)
