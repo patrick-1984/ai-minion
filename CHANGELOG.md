@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.35.39
+
+- A person can start a session on a Minion Android Worker without first allowing hidden sessions in their account settings. Until now a new account was refused there ("New sessions on ... would be hidden"), so a freshly joined phone or tablet had no session, and sessions of other Workers had nothing to reach on it. Every session of the Android app lives in the app's own tmux server, so the account switch had no visible alternative on Android. The Hub setting `hidden_sessions` (allowed, disabled) and an explicit choice on the Worker page still decide first. A Hub fix; the Android app needs no update.
+
 ## v0.35.38
 
 - A managed Claude Code session whose terminal was started fresh (for example `wb-session --wait-ready claude && bash -lic 'claude'; exec bash -l`, the way new workbench sessions are created) is now updated too. Claude Code leaves with its own exit command, and the login shell that the start script opens runs the script's own `claude` command with the conversation, model and effort the session had. Until now such a session waited with "Claude Code has not offered its own restart yet". This path needs a console that allows input, like the one for Codex.

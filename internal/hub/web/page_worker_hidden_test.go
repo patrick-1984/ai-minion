@@ -6,6 +6,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 )
 
 // The Hidden sessions panel: the owner sees and changes the Worker's own
@@ -54,4 +55,11 @@ func TestWorkerHiddenPanel(t *testing.T) {
 	f.reply(ops.OpAccountPrefs, ops.AccountPrefsResult{HiddenSessions: config.HiddenSessionsDisabled})
 	rec = get(t, s, "/w/w1/hidden-sessions", "X-Test-Session", "alice:user")
 	mustHave(t, rec.Body.String(), "data-hidden-hub-note", "disabled hidden sessions for everybody")
+
+	w.OS, w.SessionHost = "android", transport.SessionHostTmux
+	w.SessionHostReason = transport.HostReasonText(transport.HostReasonAndroidManaged)
+	f.reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{w, wBobInfo}})
+	rec = get(t, s, "/w/w1/hidden-sessions", "X-Test-Session", "alice:user")
+	mustHave(t, rec.Body.String(), `value="default" checked> Default</label>`,
+		"Without a choice here, new sessions are allowed on this worker.", "disabled hidden sessions for everybody")
 }

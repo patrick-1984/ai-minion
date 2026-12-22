@@ -21,11 +21,12 @@ authorized to operate this Worker.
    **Sign in to a Hub**, enter the Hub URL and sign in (on Android TV with the
    QR code). Then approve the Worker on the Hub. The pairing code and the join
    token of earlier releases are retired.
-4. To create a shell, enable hidden sessions in **Account > Sessions** if
-   your Hub allows that choice, or make the device Unattended on its Worker
-   page (which allows them for that Worker). The device's terminal server is
-   private to the app. Its sessions count as hidden, and a Hub administrator
-   can disable them.
+4. To create a shell, choose **New session** on the device's Worker page in
+   the Hub (Hub v0.35.39 or later; an older Hub first needs hidden sessions
+   enabled in **Account > Sessions**, or the device made Unattended). The
+   device's terminal server is private to the app. Its sessions count as
+   hidden: a Hub administrator can disable them for everybody, and the
+   Worker's owner can refuse them on its Worker page.
 
 Personal use needs no device controller or debugging connection. Android asks for
 confirmation when you install a new app. Minion can request silent updates for

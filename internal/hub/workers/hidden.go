@@ -125,7 +125,8 @@ func (v hostVisibility) mayRefuse(hub string) bool {
 // hidden and the exact fix.
 func HiddenSessionRefusal(workerName string, f transport.WorkerFacts, pol HiddenSessionsPolicy) string {
 	vis := newSessionsHost(f)
-	if pol.Allows() || !vis.mayRefuse(pol.Hub) {
+	androidDefault := pol.Hub == config.HiddenSessionsUserControlled && pol.Worker == nil && ManagedAndroidSessionHost(f)
+	if pol.Allows() || androidDefault || !vis.mayRefuse(pol.Hub) {
 		return ""
 	}
 	if workerName == "" {
@@ -167,6 +168,12 @@ func HiddenSessionRefusal(workerName string, f transport.WorkerFacts, pol Hidden
 		return msg + ". Hidden sessions are refused on this Worker (its owner or an administrator can allow them on its Worker page, Hidden sessions)."
 	}
 	return msg + ", or allow hidden sessions on this Worker (its Worker page, Hidden sessions) or for all your Workers in your settings (Account > Sessions)."
+}
+
+// ManagedAndroidSessionHost identifies the app's built-in tmux server.
+func ManagedAndroidSessionHost(f transport.WorkerFacts) bool {
+	return f.OS == "android" && f.SessionHost == transport.SessionHostTmux &&
+		f.SessionHostReasonCode == transport.HostReasonAndroidManaged
 }
 
 // hiddenSessionCheck returns the check of a session_create that refuses a
