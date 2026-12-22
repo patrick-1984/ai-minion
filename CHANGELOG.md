@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.40
+
+- A session that holds a grant to every session of a Minion Android Worker, at level Control with Install apps, can install an app there when the Worker has no terminal session at all, including app v0.35.12. Until now the Worker was not listed for such a session, and the install was refused, until it had a shared session.
+- The same holds for Minion files: with Receive files or Send files on such a grant, a session can list, pull or push files in the Android Worker's Minion files folder without a target session (`minion files ... --target <worker id>`). This needs the Android app of this release; an older app answers that it must be updated. Owners and API keys can now also pull from that folder without a session.
+
 ## v0.35.39
 
 - A person can start a session on a Minion Android Worker without first allowing hidden sessions in their account settings. Until now a new account was refused there ("New sessions on ... would be hidden"), so a freshly joined phone or tablet had no session, and sessions of other Workers had nothing to reach on it. Every session of the Android app lives in the app's own tmux server, so the account switch had no visible alternative on Android. The Hub setting `hidden_sessions` (allowed, disabled) and an explicit choice on the Worker page still decide first. A Hub fix; the Android app needs no update.

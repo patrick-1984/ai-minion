@@ -98,10 +98,12 @@ func accessFacts(ctx context.Context, env *Env, st *store.Store, svc *workers.Se
 		return api.AccessFacts{}, err
 	}
 	live := api.AccessLive{Online: map[string]bool{}, AgentOnly: map[string]bool{}, Sessions: map[string][]string{},
-		Leases: map[[3]string]bool{}}
+		ManagedAndroid: map[string]bool{}, MinionFiles: map[string]bool{}, Leases: map[[3]string]bool{}}
 	for _, o := range svc.Registry().List() {
 		live.Online[o.WorkerID] = true
 		live.AgentOnly[o.WorkerID] = o.HasFeature(proto.FeatureSendTextAgentOnly)
+		live.ManagedAndroid[o.WorkerID] = workers.ManagedAndroidSessionHost(o.Facts)
+		live.MinionFiles[o.WorkerID] = o.HasFeature(proto.FeatureFilesWorkerGrantV1)
 	}
 	if hub, err := Require[*workers.EventHub](env); err == nil {
 		for _, ws := range hub.All() {

@@ -64,14 +64,17 @@ On an Android Worker the Worker id alone (no `:session`) names the Worker's **Mi
 ```sh
 minion files push --target <android-worker-id> ./example.apk
 minion files ls --target <android-worker-id>
+minion files pull --target <android-worker-id> example.apk
 ```
 
-This works on a new Worker with no session, with sharing off and when a pane sits in a subfolder. The Worker
-decides it for its owner, an administrator or an API key that names the file actions, separately from session
-grants. The target must be the Worker id (a UUIDv7), not its name. `WORKER:SESSION` works as before. Only the
-Android app's Worker announces it (`files.worker_scope.v1`). From a session without a Hub client it is refused: the
-Minion files folder of a Worker is reached with a Hub client (`MINION_HUB_URL` and `MINION_API_KEY_FILE`), and the
-grants of a session do not cover it.
+This works on a new Worker with no session, with sharing off and when a pane sits in a subfolder. Use the Worker
+id (a UUIDv7) for this area. Use `WORKER:SESSION` for the terminal's folder.
+
+An owner, administrator or API key with the file actions can list and push with older Android Workers that
+announce `files.worker_scope.v1`. Pulling from Minion files and reaching it from a calling session require
+`files.worker_grant.v1` on the Android Worker. A calling session needs a grant to every shared session on the
+target Worker, with Receive files for list or pull, or Control and Send files for push. The grant's file flags
+apply to this folder even when the target has no shared terminal.
 
 Inside a session of a Worker (no Hub configured in that shell, the CLI talks to the local daemon) the caller end is
 that session's own folder. That path needs the calling session to hold file authority through the Hub: see

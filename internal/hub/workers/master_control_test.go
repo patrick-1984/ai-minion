@@ -300,7 +300,10 @@ func TestMasterFinalAdmissionDoesNotOutliveLeaseWhileStoreWaits(t *testing.T) {
 	}
 	call := r.call(ops.OpSendText)
 	admitted := make(chan error, 1)
-	go func() { _, err := m.admitMaster(ctx, call, nil, r.backend.on, "build", masterAuth{}); admitted <- err }()
+	go func() {
+		_, err := m.admitMaster(ctx, call, nil, r.backend.on, CallRequest{Session: "build"}, masterAuth{})
+		admitted <- err
+	}()
 	select {
 	case <-checked:
 	case <-ctx.Done():

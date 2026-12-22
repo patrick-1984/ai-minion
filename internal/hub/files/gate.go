@@ -24,8 +24,7 @@ type decision struct {
 // re-decisions and of the commit gate. A lookup that fails refuses (fail
 // closed, internal).
 func (s *Service) decideEnds(ctx context.Context, p authz.Principal, direction, targetWorker, targetSession, callerWorker, callerSession string) (decision, error) {
-	// No target session: the Worker-scoped Minion files folder (AND-17),
-	// decided on the Worker, separately from session grants.
+	// No target session: decide on the Worker-scoped Minion files folder.
 	var res authz.Resource = authz.WorkerResource{ID: targetWorker}
 	if targetSession != "" {
 		res = authz.SessionResource{WorkerID: targetWorker, Name: targetSession}

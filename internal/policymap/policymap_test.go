@@ -528,9 +528,8 @@ func TestPolicyMapEvaluateInventory(t *testing.T) {
 	}
 }
 
-// AND-17: a file_list or file_push of the Worker's Minion files folder is
-// decided on the Worker by the caller's own standing (a user, an API key);
-// session rules never count, also a direct grant with both file flags.
+// The Minion files folder uses Worker scope and a named destination grant
+// cannot reach it.
 func TestPolicyMapEvaluateWorkerScope(t *testing.T) {
 	m := sampleMap()
 	write := []ops.Action{ops.ActionFileWrite}
@@ -556,7 +555,60 @@ func TestPolicyMapEvaluateWorkerScope(t *testing.T) {
 	if _, err := Evaluate(&m, Request{Op: ops.OpFilePush, Origin: userOrigin("u-alice"), Session: "t1", Actions: write, WorkerScope: true}); err == nil {
 		t.Fatal("a Worker-scoped request with a session was allowed")
 	}
-	if _, err := Evaluate(&m, Request{Op: ops.OpFilePull, Origin: userOrigin("u-alice"), Actions: []ops.Action{ops.ActionFileRead}, WorkerScope: true}); err == nil {
-		t.Fatal("a Worker-scoped pull was allowed")
+	if _, err := Evaluate(&m, Request{Op: ops.OpFilePull, Origin: userOrigin("u-alice"), Actions: []ops.Action{ops.ActionFileRead}, WorkerScope: true}); err != nil {
+		t.Fatalf("owner pull: %v", err)
+	}
+	m.user("u-alice").Keys = append(m.user("u-alice").Keys,
+		Key{KeyID: "files", Actions: write},
+		Key{KeyID: "bound-files", Actions: write, WorkerID: peerA})
+	if _, err := Evaluate(&m, Request{Op: ops.OpFilePush, Origin: keyOrigin("u-alice", "files", ""), Actions: write, WorkerScope: true}); err != nil {
+		t.Fatalf("unbound key push: %v", err)
+	}
+	if _, err := Evaluate(&m, Request{Op: ops.OpFilePush, Origin: keyOrigin("u-alice", "bound-files", peerA), Actions: write, WorkerScope: true}); err == nil {
+		t.Fatal("a Worker-bound API key pushed")
+	}
+}
+
+func TestPolicyMapEvaluateMinionFilesDirectGrant(t *testing.T) {
+	tests := []struct {
+		name   string
+		rule   Rule
+		source string
+		proof  string
+		op     string
+		want   ops.Action
+	}{
+		{"claimed list", Rule{Kind: KindDirect, Level: LevelView, Flags: []ops.RuleFlag{ops.FlagFilesPull}}, "s", claimed, ops.OpFileList, ops.ActionFileRead},
+		{"verified pull", Rule{SourceSession: "s", Kind: KindDirect, Level: LevelView, Flags: []ops.RuleFlag{ops.FlagFilesPull}}, "s", verified, ops.OpFilePull, ops.ActionFileRead},
+		{"control push", Rule{Kind: KindDirect, Level: LevelControl, Flags: []ops.RuleFlag{ops.FlagFilesPush}}, "s", claimed, ops.OpFilePush, ops.ActionFileWrite},
+		{"view push", Rule{Kind: KindDirect, Level: LevelView, Flags: []ops.RuleFlag{ops.FlagFilesPush}}, "s", verified, ops.OpFilePush, ""},
+		{"missing flag", Rule{Kind: KindDirect, Level: LevelControl}, "s", verified, ops.OpFileList, ""},
+		{"named target", Rule{TargetSession: "t", Kind: KindDirect, Level: LevelControl, Flags: []ops.RuleFlag{ops.FlagFilesPush}}, "s", claimed, ops.OpFilePush, ""},
+		{"other source session", Rule{SourceSession: "other", Kind: KindDirect, Level: LevelControl, Flags: []ops.RuleFlag{ops.FlagFilesPull}}, "s", claimed, ops.OpFilePull, ""},
+		{"bare Worker", Rule{Kind: KindDirect, Level: LevelControl, Flags: []ops.RuleFlag{ops.FlagFilesPull}}, "", claimed, ops.OpFileList, ""},
+		{"nomination", Rule{Kind: KindControl, VerifiedSource: true, Level: LevelControl, Flags: []ops.RuleFlag{ops.FlagFilesPush}}, "s", verified, ops.OpFilePush, ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			m := sampleMap()
+			m.peer(peerA).Rules = []Rule{tt.rule}
+			d, err := Evaluate(&m, Request{Op: tt.op, Origin: workerOrigin(peerA, tt.source, tt.proof), Actions: all, WorkerScope: true})
+			if tt.want == "" {
+				if err == nil {
+					t.Fatalf("allowed: %+v", d)
+				}
+				return
+			}
+			if err != nil || !d.Granted || d.ShellOK || !slices.Equal(d.Actions, []ops.Action{tt.want}) {
+				t.Fatalf("decision = %+v, %v", d, err)
+			}
+		})
+	}
+	m := sampleMap()
+	peer := m.peer(peerA)
+	peer.WorkerID = m.WorkerID
+	peer.Rules = []Rule{{Kind: KindDirect, Level: LevelControl, Flags: []ops.RuleFlag{ops.FlagFilesPush}}}
+	if _, err := Evaluate(&m, Request{Op: ops.OpFilePush, Origin: workerOrigin(m.WorkerID, "s", claimed), Actions: all, WorkerScope: true}); err == nil {
+		t.Fatal("the target Worker used a peer's grant to push to itself")
 	}
 }

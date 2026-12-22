@@ -33,6 +33,9 @@ type AccessWorker struct {
 	// AgentOnly: the connected Worker announces send_text.agent_only, which
 	// a Message level needs to deliver its prompt.
 	AgentOnly bool
+	// ManagedAndroid and MinionFiles describe the device-scoped routes on
+	// the current Android connection.
+	ManagedAndroid, MinionFiles bool
 	// Sessions are the live session names the Hub lists for the Worker.
 	Sessions []string
 }
@@ -65,10 +68,11 @@ type AccessFacts struct {
 // AccessLive is the part of the facts that is not in the store, by Worker id
 // (Leases: by Worker id, session name and incarnation id).
 type AccessLive struct {
-	Online    map[string]bool
-	AgentOnly map[string]bool
-	Sessions  map[string][]string
-	Leases    map[[3]string]bool
+	Online                      map[string]bool
+	AgentOnly                   map[string]bool
+	ManagedAndroid, MinionFiles map[string]bool
+	Sessions                    map[string][]string
+	Leases                      map[[3]string]bool
 }
 
 // AccessFactsFrom joins one store snapshot with the live state.
@@ -85,7 +89,8 @@ func AccessFactsFrom(s store.AccessSnapshot, live AccessLive) AccessFacts {
 		u := s.Users[w.OwnerID]
 		f.Workers = append(f.Workers, AccessWorker{ID: w.ID, Name: w.Name, Owner: u.Username, OwnerID: w.OwnerID,
 			OwnerAdmin: u.Admin, OwnerActive: u.Active, Pending: w.Pending, Online: live.Online[w.ID],
-			AgentOnly: live.AgentOnly[w.ID], Sessions: live.Sessions[w.ID]})
+			AgentOnly: live.AgentOnly[w.ID], Sessions: live.Sessions[w.ID],
+			ManagedAndroid: live.ManagedAndroid[w.ID], MinionFiles: live.MinionFiles[w.ID]})
 	}
 	return f
 }
@@ -965,6 +970,8 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 		pass(ops.AccessCheckSharing, ops.AccessCodeShared, "sessions of one Worker reach each other")
 	case !known:
 		add(ops.AccessCheckSharing, ops.AccessCheckUnknown, ops.AccessCodeShareUnknown, t.Name+" is offline: what it shares is not known", "")
+	case whole && n == 0 && t.ManagedAndroid && len(t.Sessions) == 0 && e.f.Shares[t.ID].Rule.Mode == ops.ShareModeAll:
+		fail(ops.AccessCheckSharing, ops.AccessCodeNoSharedSession, "the Worker reports no terminal sessions. Its sharing rule includes new sessions", workerFixFor(e, own, t.ID))
 	case whole && n == 0:
 		fail(ops.AccessCheckSharing, ops.AccessCodeNoSharedSession, t.Name+" shares no session: a grant would reach nothing", workerFixFor(e, own, t.ID))
 	case whole:
@@ -1008,7 +1015,7 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 	res.Checks = append(res.Checks, ops.AccessCheck{ID: ops.AccessCheckPreviewOnly, State: ops.AccessCheckUnknown,
 		Code: ops.AccessBlockedPreviewOnlyUnknown, Text: "the target Worker decides this and does not report it"})
 
-	apps := false
+	apps, files, filesUpdate := false, false, false
 	for _, g := range covering {
 		name := a.TargetSession
 		if name == "" {
@@ -1040,13 +1047,25 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 				r.Blockers = append(r.Blockers, ops.AccessBlockedNotShared)
 			}
 		}
-		// The note holds for a grant by name; the verified path of a tied
-		// grant admits an app install only with a shared session.
-		apps = apps || g.AppsInstall && g.Level == authz.LevelControl && !g.Tied()
+		apps = apps || g.AppsInstall && g.Level == authz.LevelControl &&
+			(!g.Tied() || t.ManagedAndroid && g.TargetSession == "")
+		if whole && t.ManagedAndroid && g.TargetSession == "" && (g.FilesPull || g.FilesPush && g.Level == authz.LevelControl) {
+			if t.MinionFiles {
+				files = true
+			} else {
+				filesUpdate = true
+			}
+		}
 		res.Grants = append(res.Grants, r)
 	}
 	if apps {
-		res.Notes = append(res.Notes, "Install apps works on the Worker itself, without a shared session.")
+		res.Notes = append(res.Notes, "Install apps uses device permission without a shared target session.")
+	}
+	if files {
+		res.Notes = append(res.Notes, "Minion files uses the grant's file permissions without a shared target session.")
+	}
+	if filesUpdate {
+		res.Notes = append(res.Notes, "Update the Android Worker to use this grant for Minion files without a session.")
 	}
 	return res, true
 }

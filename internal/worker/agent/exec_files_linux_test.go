@@ -28,6 +28,8 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/policymap"
 	"github.com/patrick-1984/ai-minion/internal/proto"
+	"github.com/patrick-1984/ai-minion/internal/transport"
+	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
@@ -1023,6 +1025,9 @@ func TestFilesWorkerScopedMinionFiles(t *testing.T) {
 	if !fx.files.WorkerScope() {
 		t.Fatal("a Worker with a Minion files folder does not serve the Worker scope")
 	}
+	if !proto.HasFeature(fx.ex.Features(), proto.FeatureFilesWorkerGrantV1) {
+		t.Fatal("the Minion files grant feature was not announced")
+	}
 	worker := ops.Target{WorkerID: ops.NewUUIDv7()}
 	pushArea := func(name string, body []byte) (ops.FileReceipt, error) {
 		t.Helper()
@@ -1077,6 +1082,28 @@ func TestFilesWorkerScopedMinionFiles(t *testing.T) {
 	if names := listArea(); !slices.Contains(names, "notepad.apk") || !slices.Contains(names, "nested") {
 		t.Fatalf("list = %v", names)
 	}
+	leg, _ := legArgs(t)
+	pull := ops.FilePullArgs{Target: worker, Area: ops.FileAreaMinionFiles, Path: "notepad.apk", FileLegArgs: leg}
+	if _, err := fx.exec(ops.OpFilePull, fileRead, pull); err != nil {
+		t.Fatalf("pull from Minion files without a session: %v", err)
+	}
+	if resp, got := fx.get(fx.legServer(fx.link), leg, nil); resp.StatusCode != http.StatusOK || !bytes.Equal(got, body) {
+		t.Fatalf("pull from Minion files: status %d, body %q", resp.StatusCode, got)
+	}
+	fx.mode.Store(ops.FileModeReceiveOnly)
+	pull.FileLegArgs, _ = legArgs(t)
+	if _, err := fx.exec(ops.OpFilePull, fileRead, pull); err == nil {
+		t.Fatal("pull from a receive-only Worker was allowed")
+	} else if code, _ := codeOf(t, err); code != proto.CodeFilesDisabled {
+		t.Fatalf("pull from a receive-only Worker: %v", err)
+	}
+	fx.mode.Store(ops.FileModeOn)
+	pull.Path = "../notepad.apk"
+	if _, err := fx.exec(ops.OpFilePull, fileRead, pull); err == nil {
+		t.Fatal("pull outside Minion files was allowed")
+	} else if code, _ := codeOf(t, err); code != proto.CodePathOutsideRoot {
+		t.Fatalf("pull outside Minion files: %v", err)
+	}
 	fx.files.DropConn(fx.link)
 
 	// Another Worker named in the target is refused.
@@ -1112,10 +1139,50 @@ func TestFilesWorkerScopedMinionFiles(t *testing.T) {
 	if plain.files.WorkerScope() {
 		t.Fatal("a desktop Worker claims the Worker scope")
 	}
+	if proto.HasFeature(plain.ex.Features(), proto.FeatureFilesWorkerGrantV1) {
+		t.Fatal("a desktop Worker announced the Minion files grant feature")
+	}
 	if _, err := plain.exec(ops.OpFileList, fileRead, ops.FileListArgs{Target: worker, Area: ops.FileAreaMinionFiles}); err == nil {
 		t.Fatal("a desktop Worker served the Minion files area")
 	} else if code, _ := codeOf(t, err); code != proto.CodeUnsupportedOp {
 		t.Fatalf("desktop refusal = %s", code)
+	}
+}
+
+func TestLocalSessionForwardsMinionFilesArea(t *testing.T) {
+	fx := newFxFixture(t)
+	fx.write("example.txt", "file content")
+	h := startCallHub(t, func(st *transport.Stream, _ map[string]json.RawMessage) {
+		reply(st, proto.NewError(proto.CodeForbidden, "test Hub received the call").Frame())
+	})
+	cc := NewCallClient(CallConfig{})
+	t.Cleanup(h.link(cc))
+	l := localExecutor{ex: fx.ex, log: discardLogger(), calls: func() PipeCaller { return cc }}
+	pane := fx.host.addSession("caller", "bash").ID
+	target := ops.Target{WorkerID: ops.NewUUIDv7()}
+	area := ops.FileAreaMinionFiles
+	for i, tt := range []struct {
+		op   string
+		args any
+	}{
+		{ops.OpFileList, ops.FileListArgs{Target: target, Area: area}},
+		{ops.OpFilePull, ops.FilePullArgs{Target: target, Area: area, Path: "example.txt", To: "copy.txt"}},
+		{ops.OpFilePush, ops.FilePushArgs{Target: target, Area: area, Path: "example.txt"}},
+	} {
+		raw := mustJSON(t, tt.args)
+		wire := localapi.QualifiedOp(tt.op, ops.LocalRequiredFeatures(tt.op, raw))
+		rq := localapiRequest(wire, raw)
+		rq.Pane = pane
+		if _, err := l.Execute(t.Context(), rq, func(json.RawMessage) {}); proto.CodeOf(err) != proto.CodeForbidden ||
+			!strings.Contains(err.Error(), "test Hub received the call") {
+			t.Fatalf("%s: %v", tt.op, err)
+		}
+		req := h.requestAt(i)
+		if string(req["op"]) != `"`+tt.op+`"` || string(req["source_session"]) != `"caller"` ||
+			!ops.IsWorkerScopedFileOp(tt.op, req["args"]) || fileTarget(req["args"]) != target ||
+			strings.Contains(string(req["args"]), "copy.txt") {
+			t.Fatalf("%s request: %v", tt.op, req)
+		}
 	}
 }
 

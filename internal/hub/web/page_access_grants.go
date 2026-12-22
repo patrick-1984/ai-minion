@@ -228,7 +228,9 @@ func (g GrantRow) Warnings() []string {
 	case g.TerminalGone():
 		out = append(out, "This grant works only from one terminal, which is not running, and no other prepared terminal of "+g.SourceSession+" runs now. Once one runs it can be tied to it; or revoke the grant.")
 	}
-	if g.TargetSession == "" && g.TargetKnown && g.TargetShares == 0 {
+	if g.TargetSession == "" && g.TargetKnown && g.TargetShares == 0 && g.TargetAndroid {
+		out = append(out, g.TargetWorker()+" shares no terminal sessions now. The grant reaches a terminal once the Worker shares it.")
+	} else if g.TargetSession == "" && g.TargetKnown && g.TargetShares == 0 {
 		out = append(out, g.TargetWorker()+" shares no session now: this grant reaches nothing until it shares one.")
 	}
 	if g.IsSuspended() && g.SuspendCause == "converted_owner_rule" {
@@ -1271,6 +1273,8 @@ func readGrantAdd(f url.Values, u pageUser, sources, targets []GrantWorkerOption
 			switch {
 			case !o.Known && o.Name != o.ID:
 				g.Warnings = append(g.Warnings, o.Name+" is offline: what it shares is not known.")
+			case o.Known && len(o.Sessions) == 0 && o.Android:
+				g.Warnings = append(g.Warnings, o.Name+" shares no terminal sessions now. The saved grant covers future shared terminals.")
 			case o.Known && len(o.Sessions) == 0:
 				g.Warnings = append(g.Warnings, o.Name+" shares no session now. The grant is saved and reaches nothing until "+o.Name+" shares a session.")
 			}
@@ -1307,9 +1311,10 @@ func readGrantAdd(f url.Values, u pageUser, sources, targets []GrantWorkerOption
 	}
 	if g.Flags.Apps {
 		a.AppsInstall = &g.Flags.Apps
-		// A grant by name installs on the Worker itself; the verified path
-		// of a grant tied to a terminal needs a shared session of the target.
-		if len(g.Warnings) > 0 && !a.Verified {
+		// Verified device access without a shared target session needs a
+		// wildcard grant. A grant by name already supports device access.
+		wholeWorker := !slices.ContainsFunc(a.Targets, func(t ops.GrantTarget) bool { return t.SessionName != "" })
+		if len(g.Warnings) > 0 && (!a.Verified || wholeWorker) {
 			g.Warnings = append(g.Warnings, "Install apps works without a shared session.")
 		}
 	}

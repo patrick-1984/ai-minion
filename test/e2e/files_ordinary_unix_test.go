@@ -129,3 +129,57 @@ func TestFilesOrdinarySessionOneStepGrant(t *testing.T) {
 		t.Fatal("a refused push published")
 	}
 }
+
+func TestMinionFilesWildcardGrantOnEmptyWorker(t *testing.T) {
+	e := startFilesE2E(t)
+	a := e.startWorker("source-box", fxWorkerOptions{master: true}, "wb-2")
+	folder := realDir(t, t.TempDir())
+	b := e.startWorker("android-box", fxWorkerOptions{minionFiles: folder})
+	ctx := ctxT(t)
+	tgt := target(b, "")
+	if ws, ok := e.ph.events.Sessions(b.id); !ok || len(ws.Sessions) != 0 {
+		t.Fatalf("destination sessions: %+v", ws)
+	}
+	writeFile(t, folder, "report.txt", []byte("report"))
+	writeFile(t, a.dirs["wb-2"], "payload.txt", []byte("payload"))
+	yes := true
+	args := ops.GrantSetArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
+		SourceScope: ops.GrantSourceWorker, SourceWorkerID: a.id, Targets: []ops.GrantTarget{{WorkerID: b.id}},
+		Level: ops.GrantLevelControl, FilesPull: &yes, FilesPush: &yes}
+	caller := ordinaryCaller(t, a, "wb-2")
+	push := ops.FilePushArgs{Target: tgt, Area: ops.FileAreaMinionFiles, Path: "payload.txt", As: "received.txt"}
+	pull := ops.FilePullArgs{Target: tgt, Area: ops.FileAreaMinionFiles, Path: "report.txt"}
+	if _, err := agent.CallerPush(ctx, caller, push); err == nil {
+		t.Fatal("push was authorized without a grant")
+	}
+	code, body := e.ph.do("POST", "/api/v1/ops/"+ops.OpGrantSet, args, e.owner)
+	var grant ops.GrantSetResult
+	if code != http.StatusOK || json.Unmarshal([]byte(body), &grant) != nil || len(grant.CreatedIDs) != 1 {
+		t.Fatalf("grant: %d %s", code, body)
+	}
+	var list ops.FileListResult
+	if err := ordinaryCall(ctx, a, "wb-2", ops.OpFileList, ops.FileListArgs{Target: tgt, Area: ops.FileAreaMinionFiles}, &list); err != nil ||
+		len(list.Entries) != 1 || list.Entries[0].Name != "report.txt" {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	if res, err := agent.CallerPull(ctx, caller, pull); err != nil || res.Outcome != ops.OutcomeDelivered {
+		t.Fatalf("pull = %+v, %v", res, err)
+	}
+	if res, err := agent.CallerPush(ctx, caller, push); err != nil || res.Outcome != ops.OutcomeDelivered {
+		t.Fatalf("push = %+v, %v", res, err)
+	}
+	if got := readFile(t, folder, "received.txt"); string(got) != "payload" {
+		t.Fatalf("push bytes = %q", got)
+	}
+	if got := readFile(t, a.dirs["wb-2"], "report.txt"); string(got) != "report" {
+		t.Fatalf("pull bytes = %q", got)
+	}
+	code, body = e.ph.do("POST", "/api/v1/ops/"+ops.OpGrantRevoke, ops.GrantRevokeArgs{WriteArgs: ops.WriteArgs{RequestID: ops.NewUUIDv7()},
+		ID: grant.Grant.ID, IfRevision: grant.Grant.Revision}, e.owner)
+	if code != http.StatusOK {
+		t.Fatalf("revoke: %d %s", code, body)
+	}
+	if err := ordinaryCall(ctx, a, "wb-2", ops.OpFileList, ops.FileListArgs{Target: tgt, Area: ops.FileAreaMinionFiles}, &list); err == nil {
+		t.Fatal("list was authorized after revoke")
+	}
+}

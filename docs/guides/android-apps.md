@@ -197,12 +197,12 @@ a person there, and the job says that the device has no controller.
 pull files, push files, install apps), each as the Hub decides it, with the reason of a refusal.
 
 Tick **Install apps on** the device when you add the grant on **Access > Add access** (it needs Control), or later
-with **Edit** on the grant's row. Install apps works on the Worker itself: the grant needs no shared session for it.
-Pushing into the Worker's Minion files folder without a session (`--target <worker id>`) is for the owner, an
-administrator or an API key that names the file actions; a session pushes to `<worker>:<session>` with its grant:
+with **Edit** on the grant's row. Choose every shared session on the Android Worker to let a verified caller
+install when the device has no shared terminal. A separate Send files flag on that Control grant allows the
+calling session to upload to Minion files on an Android Worker that advertises `files.worker_grant.v1`:
 
 ```sh
-minion files push --target <android-worker-id>:<session> ./example.apk
+minion files push --target <android-worker-id> ./example.apk
 minion apps install --target <android-worker> example.apk
 ```
 

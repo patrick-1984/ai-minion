@@ -106,7 +106,7 @@ func (e *Executor) Features() []string {
 	if e.filesAnnounced() {
 		out = append(out, proto.FeatureFilesV1)
 		if f := e.Files(); f != nil && f.WorkerScope() {
-			out = append(out, proto.FeatureFilesWorkerScopeV1)
+			out = append(out, proto.FeatureFilesWorkerScopeV1, proto.FeatureFilesWorkerGrantV1)
 		}
 	}
 	if e.appInstall.Load() != nil {

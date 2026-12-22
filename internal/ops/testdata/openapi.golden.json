@@ -2245,6 +2245,9 @@
       },
       "FilePullArgs": {
         "properties": {
+          "area": {
+            "type": "string"
+          },
           "leg_token": {
             "type": "string"
           },
@@ -12823,7 +12826,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Copy a file or folder from a session's folder into the caller's folder.",
+        "summary": "Copy a file or folder from a session's folder or an Android Worker's Minion files folder (area minion_files, no session) into the caller's folder.",
         "x-minion-actions": [
           "file_read"
         ],

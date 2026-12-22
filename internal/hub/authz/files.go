@@ -134,14 +134,21 @@ func fileFlagsActions(pull, push bool, held []ops.Action) []ops.Action {
 }
 
 // directFileFor is what the file flags of direct grant g authorize on res: only
-// for a calling session, only on a session, and only while g is valid for res
-// (directFor). files_push needs level Control.
+// for a calling session, while g is valid for res (directFor). The Minion
+// files area requires a wildcard target; files_push needs level Control.
 func (s subject) directFileFor(g DirectGrant, res ResolvedResource) []ops.Action {
-	if s.p.callingSession() == "" || res.Kind != ResourceSession || !g.FilesPull && !g.FilesPush {
+	if s.p.callingSession() == "" || !g.FilesPull && !g.FilesPush {
 		return nil
 	}
+	held := s.directFor(g, res)
+	if res.Kind == ResourceWorker && len(held) != 0 {
+		if g.TargetSession != "" {
+			return nil
+		}
+		held = LevelActions(g.Level)
+	}
 	push := g.FilesPush && g.Level == LevelControl
-	return fileFlagsActions(g.FilesPull, push, s.directFor(g, res))
+	return fileFlagsActions(g.FilesPull, push, held)
 }
 
 // acceptFileFor is what the file flags of acceptance row a authorize on res:
@@ -242,7 +249,7 @@ func (a *Authorizer) AppInstallBasis(ctx context.Context, p Principal, res Resou
 // fileActions is the union of what the file flags of the principal's direct
 // grants and acceptance rows authorize on res.
 func (s subject) fileActions(res ResolvedResource) []ops.Action {
-	if s.p.callingSession() == "" || res.Kind != ResourceSession {
+	if s.p.callingSession() == "" {
 		return nil
 	}
 	var out []ops.Action
@@ -297,9 +304,8 @@ func FileActionFor(direction string) (ops.Action, bool) {
 // switches) are not part of it: see [CheckFileEnds].
 //
 // res is the target session, or the Worker for its Worker-scoped Minion
-// files folder (AND-17): there only the caller's own standing counts (an
-// administrator, the owner, an API key that names the action), never a
-// session grant.
+// files folder. The Worker area accepts the caller's own standing or the
+// matching file flag of a direct grant targeting all of the Worker's sessions.
 func (a *Authorizer) DecideFile(ctx context.Context, p Principal, direction string, res Resource) (owner string, basis FileBasis, err error) {
 	act, ok := FileActionFor(direction)
 	if !ok {

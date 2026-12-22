@@ -125,14 +125,12 @@ func TestAccessPageAddAccessForm(t *testing.T) {
 	form := url.Values{"source_scope": {"session"}, "source_session": {"wW|wb-3"}, "target_scope": {"worker"},
 		"target_workers": {"wL", "wP"}, "level": {"control"}, "apps_install": {"1"}}
 	sum := post(t, s, pathAccessGrants+"/summary", adminHeader, form).Body.String()
-	mustHave(t, sum, "linux-pc shares no session now. The grant is saved and reaches nothing until linux-pc shares a session.",
+	mustHave(t, sum, "linux-pc shares no terminal sessions now. The saved grant covers future shared terminals.",
 		"phone is offline: what it shares is not known.", "Install apps works without a shared session.")
-	// A grant tied to a terminal installs through the verified path, which
-	// needs a shared session of the target: no such promise.
+	// A wildcard Android grant works for installs on the verified path.
 	form.Set("verified", "1")
 	sum = post(t, s, pathAccessGrants+"/summary", adminHeader, form).Body.String()
-	mustHave(t, sum, "linux-pc shares no session now.")
-	mustNotHave(t, sum, "Install apps works without a shared session.")
+	mustHave(t, sum, "linux-pc shares no terminal sessions now.", "Install apps works without a shared session.")
 	form.Del("verified")
 	form.Del("apps_install")
 	form.Set("pipe", "1")
@@ -370,7 +368,7 @@ func TestAccessPageWhyForAWholeWorker(t *testing.T) {
 		`<p class="access-why-all"><strong>Both ✘ have to be fixed.</strong></p>`,
 		`<li class="access-why-info" data-check="people" data-state="info"`, `<span class="access-why-id">People</span>`,
 		`<p class="access-why-note">i Install apps works on the Worker itself, without a shared session.</p>`,
-		`<li data-grant="g9"><span class="access-why-grant-level">Control</span> <span class="chip">◇ Claimed</span> <span class="chip grant-imported">imported from Minion control</span> <span class="access-why-grant-reach">gives nothing now: the session is not shared</span> <span class="muted">install apps, pipe</span> <span class="muted">serves read, prompts, typing and the pipe</span></li>`)
+		`<li data-grant="g9"><span class="access-why-grant-level">Control</span> <span class="chip">◇ Claimed</span> <span class="chip grant-imported">imported from Minion control</span> <span class="access-why-grant-reach">reaches no shared terminal now: the session is not shared</span> <span class="muted">install apps, pipe</span> <span class="muted">serves read, prompts, typing and the pipe</span></li>`)
 	if strings.Count(why, "access-why-first") != 1 {
 		t.Error("exactly one check is the first blocker")
 	}

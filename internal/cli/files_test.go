@@ -84,11 +84,8 @@ func asUsage(err error, ue **usageError) bool {
 	return ok
 }
 
-// AND-17: files ls with --target WORKER (the Worker id alone) lists the
-// Worker's Minion files folder through the Hub: area minion_files, no
-// session. worker:session keeps the session form; a bare id on files pull is
-// still a usage error; and the local daemon path says the Hub client is
-// needed instead of trying.
+// The Worker id alone selects Minion files through the Hub and through a
+// local daemon. worker:session keeps the session form.
 func TestFilesWorkerTarget(t *testing.T) {
 	w := ops.NewUUIDv7()
 	hub := &stubBackend{out: map[string]string{ops.OpFileList: `{"root":"Minion files","entries":[]}`}}
@@ -112,16 +109,38 @@ func TestFilesWorkerTarget(t *testing.T) {
 	if got := hub.argsOf(ops.OpFileList); strings.Contains(got, "area") || !strings.Contains(got, `"session_name":"work"`) {
 		t.Fatalf("session form args = %s", got)
 	}
-	if err := run(newFilesPull(deps, "pull", false), "--target", w, "a.txt"); err == nil {
-		t.Fatal("files pull accepted a Worker-only target")
-	}
-	local := opsDeps{local: func() client.Backend { return &stubBackend{} },
+	daemon := &stubBackend{out: map[string]string{
+		ops.OpFileList: `{"root":"Minion files","entries":[]}`,
+		ops.OpFilePush: `{"outcome":"delivered"}`,
+		ops.OpFilePull: `{"outcome":"delivered"}`,
+	}}
+	local := opsDeps{local: func() client.Backend { return daemon },
 		hubSettings: func(*cobra.Command) (config.ClientHub, error) { return config.ClientHub{}, nil }}
-	if err := run(newFilesLs(local, "ls", false), "--target", w); err == nil || !strings.Contains(err.Error(), "Hub client") {
-		t.Fatalf("local Worker scope: %v", err)
-	}
-	if c := newFilesPush(deps, "push", false); !strings.Contains(c.Flags().Lookup("target").Usage, "Minion files") {
-		t.Errorf("push --target help: %q", c.Flags().Lookup("target").Usage)
+	for _, tt := range []struct {
+		op   string
+		cmd  *cobra.Command
+		args []string
+	}{
+		{ops.OpFileList, newFilesLs(local, "ls", false), nil},
+		{ops.OpFilePull, newFilesPull(local, "pull", false), []string{"a.txt"}},
+		{ops.OpFilePush, newFilesPush(local, "push", false), []string{"a.txt"}},
+	} {
+		t.Run(tt.op, func(t *testing.T) {
+			if err := run(tt.cmd, append([]string{"--target", w}, tt.args...)...); err != nil {
+				t.Fatalf("local Worker scope: %v", err)
+			}
+			var sent struct {
+				Target ops.Target `json:"target"`
+				Area   string     `json:"area"`
+			}
+			if raw := daemon.argsOf(tt.op); json.Unmarshal([]byte(raw), &sent) != nil ||
+				sent.Target != (ops.Target{WorkerID: w}) || sent.Area != ops.FileAreaMinionFiles {
+				t.Fatalf("local args = %s", raw)
+			}
+			if !strings.Contains(tt.cmd.Flags().Lookup("target").Usage, "Minion files") {
+				t.Errorf("--target help: %q", tt.cmd.Flags().Lookup("target").Usage)
+			}
+		})
 	}
 }
 

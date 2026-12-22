@@ -135,7 +135,7 @@ func CallerPull(ctx context.Context, c FileCaller, args ops.FilePullArgs) (ops.F
 	if err != nil {
 		return ops.FileTransferResult{}, err
 	}
-	wire := ops.FilePullArgs{Target: args.Target, Path: args.Path, Overwrite: args.Overwrite}
+	wire := ops.FilePullArgs{Target: args.Target, Area: args.Area, Path: args.Path, Overwrite: args.Overwrite}
 	adm, err := c.Admit(ctx, ops.OpFilePull, wire)
 	if err != nil {
 		return ops.FileTransferResult{}, err
