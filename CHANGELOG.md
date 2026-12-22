@@ -2,7 +2,7 @@
 
 ## v0.35.39
 
-- A person can start a session on a Minion Android Worker without first allowing hidden sessions in their account settings. Until now a new account was refused there ("New sessions on ... would be hidden"), so a freshly joined phone or tablet had no session, and sessions of other Workers had nothing to reach on it. Every session of the Android app lives in the app's own tmux server, so the account switch had no visible alternative on Android. The Hub setting `hidden_sessions` (allowed, disabled) and an explicit choice on the Worker page still decide first. Hub only; the Android app needs no update.
+- A person can start a session on a Minion Android Worker without first allowing hidden sessions in their account settings. Until now a new account was refused there ("New sessions on ... would be hidden"), so a freshly joined phone or tablet had no session, and sessions of other Workers had nothing to reach on it. Every session of the Android app lives in the app's own tmux server, so the account switch had no visible alternative on Android. The Hub setting `hidden_sessions` (allowed, disabled) and an explicit choice on the Worker page still decide first. A Hub fix; the Android app needs no update.
 
 ## v0.35.38
 

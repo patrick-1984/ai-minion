@@ -61,5 +61,5 @@ func TestWorkerHiddenPanel(t *testing.T) {
 	f.reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{w, wBobInfo}})
 	rec = get(t, s, "/w/w1/hidden-sessions", "X-Test-Session", "alice:user")
 	mustHave(t, rec.Body.String(), `value="default" checked> Default</label>`,
-		"The Android default allows new sessions in the app", "disabled hidden sessions for everybody")
+		"Without a choice here, new sessions are allowed on this worker.", "disabled hidden sessions for everybody")
 }
