@@ -16,6 +16,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/config"
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/transport"
 )
 
 const pathWorkerHiddenPattern = "/w/{worker}/hidden-sessions"
@@ -39,6 +40,7 @@ type WorkerHiddenView struct {
 	// sessions would be hidden; Online whether it is connected now.
 	SessionsHidden bool
 	Online         bool
+	AndroidDefault bool
 	// HubNote says that the Hub setting decides for everybody now; Default
 	// describes the caller's own account-wide preference.
 	HubNote string
@@ -64,6 +66,8 @@ func workerHiddenChoice(w ops.WorkerInfo) string {
 func workerHiddenView(r *http.Request, t target) WorkerHiddenView {
 	v := WorkerHiddenView{WorkerID: t.worker.ID, Worker: t.worker.Name, URL: WorkerHiddenPath(t.worker.ID),
 		Choice: workerHiddenChoice(t.worker), Operate: t.operate, SessionsHidden: t.worker.SessionsHidden, Online: t.worker.Online}
+	v.AndroidDefault = t.worker.OS == "android" && t.worker.SessionHost == transport.SessionHostTmux &&
+		t.worker.SessionHostReason == transport.HostReasonText(transport.HostReasonAndroidManaged)
 	if v.Worker == "" {
 		v.Worker = t.worker.ID
 	}
@@ -108,7 +112,7 @@ func handleWorkerHiddenSet(w http.ResponseWriter, r *http.Request, t target) {
 		case ops.WorkerHiddenRefuse:
 			ar.Summary = "New sessions that would be hidden are refused on this worker."
 		default:
-			ar.Summary = "This worker follows each person's account setting again."
+			ar.Summary = "This worker follows the default for new hidden sessions."
 		}
 		for _, wn := range res.Warnings {
 			ar.Warnings = append(ar.Warnings, wn.Message)

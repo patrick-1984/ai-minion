@@ -321,13 +321,10 @@ func TestWorkersListKeepsTheHubCheckOfAnOfflineWorker(t *testing.T) {
 	}
 }
 
-// An Android managed Worker keeps the tmux wire kind and reports its sessions
-// as hidden: the Hub policy applies. An opted-in normal account (user
-// controlled) creates sessions; hidden_sessions=disabled refuses everybody; a
-// user who did not opt in is refused with the Android text, not the advice of
-// a desktop Worker.
+// The app's private tmux needs no account opt-in. Explicit Worker and Hub
+// choices retain precedence.
 func TestAndroidManagedWorkerFollowsTheHiddenSessionPolicy(t *testing.T) {
-	f := CleanFacts(transport.WorkerFacts{SessionHost: "tmux", SessionsHidden: true, SessionHostReasonCode: transport.HostReasonAndroidManaged,
+	f := CleanFacts(transport.WorkerFacts{Build: "v0.35.12", OS: "android", SessionHost: "tmux", SessionsHidden: true, SessionHostReasonCode: transport.HostReasonAndroidManaged,
 		SessionHostReason: "/data/secret/path"})
 	if f.SessionHost != "tmux" || !f.SessionsHidden || f.SessionHostReason != transport.HostReasonText(transport.HostReasonAndroidManaged) {
 		t.Fatalf("facts = %+v", f)
@@ -335,19 +332,41 @@ func TestAndroidManagedWorkerFollowsTheHiddenSessionPolicy(t *testing.T) {
 	for _, c := range []struct {
 		hub     string
 		user    bool
+		worker  *bool
 		refused bool
 	}{
-		{config.HiddenSessionsUserControlled, true, false},
-		{config.HiddenSessionsUserControlled, false, true},
-		{config.HiddenSessionsAllowed, false, false},
-		{config.HiddenSessionsDisabled, true, true},
+		{config.HiddenSessionsUserControlled, true, nil, false},
+		{config.HiddenSessionsUserControlled, false, nil, false},
+		{config.HiddenSessionsUserControlled, true, new(false), true},
+		{config.HiddenSessionsAllowed, false, new(false), false},
+		{config.HiddenSessionsDisabled, true, new(true), true},
 	} {
-		msg := HiddenSessionRefusal("tv", f, HiddenSessionsPolicy{Hub: c.hub, UserAllows: c.user})
+		msg := HiddenSessionRefusal("tv", f, HiddenSessionsPolicy{Hub: c.hub, UserAllows: c.user, Worker: c.worker})
 		if (msg != "") != c.refused {
 			t.Errorf("hub=%s user=%v: refusal %q, want refused=%v", c.hub, c.user, msg, c.refused)
 		}
 		if msg != "" && (!strings.Contains(msg, "Minion Android app") || strings.Contains(msg, "minion worker up --foreground")) {
 			t.Errorf("hub=%s: message %q", c.hub, msg)
+		}
+	}
+}
+
+func TestFreshOwnerCanCreateSessionOnManagedAndroid(t *testing.T) {
+	pol := HiddenSessionsPolicy{Hub: config.HiddenSessionsUserControlled}
+	facts := CleanFacts(transport.WorkerFacts{Build: "v0.35.12", OS: "android", SessionHost: "tmux", SessionsHidden: true,
+		SessionHostReasonCode: transport.HostReasonAndroidManaged})
+	r, _ := hiddenRig(t, pol, nil, facts)
+	r.script(newFakeStream(resultFrame(t, ops.WriteResult{Outcome: ops.OutcomeDelivered})))
+	if _, err := r.rt.Call(t.Context(), createReq()); err != nil {
+		t.Errorf("session_create for a fresh owner: %v", err)
+	}
+	list, err := r.rt.ListWorkers(t.Context(), routeAlice(), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range list {
+		if w.ID == wAlicePi1.ID && (!w.SessionsHidden || w.NewSessionRefused != "") {
+			t.Errorf("Android Worker entry = %+v", w)
 		}
 	}
 }
@@ -374,10 +393,6 @@ func TestUnattendedAllowsHiddenSessionsForAFreshOwner(t *testing.T) {
 		})
 		r.be.online[wAlicePi1.ID] = Online{Facts: android}
 		return r
-	}
-	// Before: refused with the Android text.
-	if _, err := rig().rt.Call(ctx, createReq()); code(err) != proto.CodeForbidden {
-		t.Fatalf("before Unattended: err = %v, want forbidden", err)
 	}
 	changed, hidden, err := st.SetWorkerUnattended(ctx, wAlicePi1.ID, true, true, "admin-1")
 	if err != nil || !changed || hidden != store.UnattendedHiddenAllowed {

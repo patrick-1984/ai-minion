@@ -318,3 +318,16 @@ The Hub SHALL evaluate Worker trust for the receiving identity under the current
 [Source](../../../internal/hub/api/h_worker_access.go) · [TestAccessViewOperation](../../../internal/hub/api/h_worker_access_test.go)
 
 <!-- transition {"id":"hub-access.worker-map-view","from":"hub.signed-in","to":"hub.signed-in","actor":"browser-user","event":"inspect-worker-map","outcome":"scoped","stay":"The view may be refreshed after a map change.","expect":{"ownerAllowed":true,"administratorAllowed":true,"otherGrantHolderAllowed":false,"ackSerial":9},"source":["code:internal/hub/api/h_worker_access.go","op:worker_access_get","web:GET /w/{worker}/access"],"paths":["internal/hub/workers/policy_push.go","internal/hub/web/page_worker.go"],"test":"internal/hub/api/h_worker_access_test.go::TestAccessViewOperation","via":["test"],"logs":[],"noLog":"Reading the map observes its currently recorded delivery state."} -->
+
+### Requirement: Create Android app sessions without an account opt-in
+
+The Hub SHALL allow new sessions in the private tmux server of the Minion Android app under the user-controlled default when the Worker has no explicit choice, whatever the caller's account preference. The allowed and disabled Hub settings and an explicit Worker choice SHALL retain precedence.
+
+#### Scenario: An owner creates the first Android terminal
+
+- **WHEN** an authorized owner who never changed the account preference creates a terminal on the Minion Android app under the default policy
+- **THEN** the Hub routes the creation to the app's private tmux and the Worker list offers the command.
+
+[Source](../../../internal/hub/workers/hidden.go) · [TestFreshOwnerCanCreateSessionOnManagedAndroid](../../../internal/hub/workers/hidden_test.go)
+
+<!-- transition {"id":"hub-access.android-default-create","from":"hub.online","to":"hub.online","actor":"owner","event":"create-android-session","outcome":"routed","stay":"The Worker continues to report its private session host.","expect":{"sessionCreateRouted":true,"sessionsHidden":true,"newSessionRefused":false},"source":["code:internal/hub/workers/hidden.go","op:session_create"],"paths":["internal/hub/workers/route.go"],"test":"internal/hub/workers/hidden_test.go::TestFreshOwnerCanCreateSessionOnManagedAndroid","via":["test"],"logs":[],"noLog":"The Router fixture observes the dispatch and Worker list."} -->
