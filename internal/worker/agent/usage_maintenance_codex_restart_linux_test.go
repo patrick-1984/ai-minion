@@ -653,12 +653,12 @@ func TestCodexQuitDraft(t *testing.T) {
 		screen    ops.Screen
 		lineBreak bool
 	}{
-		"with rules":                {screen(3, 7, "Codex", popup, rule, "› /quit   ", rule, status, ""), false},
-		"without rules":             {screen(2, 7, "Codex", popup, "› /quit", "", status, ""), false},
-		"popup above":               {screen(2, 7, "Codex", popup, "› /quit", rule, status), false},
-		"line break with rules":     {screen(2, 2, rule, "› /quit", "", rule, "  GPT-6.3 Astra medium · …"), true},
-		"line break without rules":  {screen(4, 2, "  Local  ^x b cycle", "", "", "› /quit", "   ", "", "  GPT-6.1 Terra low   ~/code/wb-6   watcher-codex"), true},
-		"line break at screen foot": {screen(1, 2, "› /quit", "  ", ""), true},
+		"with rules":               {screen(3, 7, "Codex", popup, rule, "› /quit   ", rule, status, ""), false},
+		"without rules":            {screen(2, 7, "Codex", popup, "› /quit", "", status, ""), false},
+		"popup above":              {screen(2, 7, "Codex", popup, "› /quit", rule, status), false},
+		"line break with rules":    {screen(2, 2, rule, "› /quit", "", rule, "  GPT-6.3 Astra medium · …"), true},
+		"line break without rules": {screen(4, 2, "  Local  ^x b cycle", "", "", "› /quit", "   ", "", "  GPT-6.1 Terra low · ~/code/wb-6 · watcher-codex"), true},
+		"line break, wider status": {screen(4, 2, "  Local  ^x b cycle", "", "", "› /quit", "   ", "", "  GPT-6.1 Terra low   ~/code/wb-6   watcher-codex"), true},
 	} {
 		left, ok := codexQuitDraft(tc.screen)
 		if !ok || left.row != "› /quit" || left.cursor != *tc.screen.Cursor || left.lineBreak != tc.lineBreak {
@@ -682,6 +682,11 @@ func TestCodexQuitDraft(t *testing.T) {
 		"break: text after command": screen(2, 2, rule, "› /quit x", "", rule, status),
 		"break: the same above":     screen(3, 2, "› /quit", rule, "› /quit", "", rule),
 		"break: status directly":    screen(2, 2, rule, "› /quit", "", status),
+		"break: blank, blank, text": screen(3, 2, "", "", "› /quit", "", "", "  more", "", status),
+		"break: text above":         screen(3, 2, "", "  earlier", "› /quit", "", "", status),
+		"break: rule above only":    screen(2, 2, rule, "› /quit", "", "", status),
+		"break: no status row":      screen(3, 2, "", "", "› /quit", "", "", ""),
+		"break: at the screen top":  screen(1, 2, "› /quit", "", rule),
 	} {
 		if _, ok := codexQuitDraft(s); ok {
 			t.Errorf("%s: accepted", name)

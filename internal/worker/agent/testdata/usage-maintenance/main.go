@@ -529,8 +529,10 @@ func codexConsole(home, profile, version string) {
 			fmt.Printf("\x1b[%d;%dH", 2+len(lines), 3+len(lines[len(lines)-1]))
 			return
 		}
-		fmt.Printf("\x1b[2J\x1b[HCodex fixture %s\r\n%s\r\n› %s\r\n%s\r\n  ⏎ send   ⌃J newline   ⌃C quit", version, popup, text, strings.Repeat("─", 65))
-		fmt.Printf("\x1b[%d;%dH", 2+len(lines), 3+len(lines[len(lines)-1]))
+		// The layout with rules: the command row, a rule, the editor, a rule.
+		rule := strings.Repeat("─", 65)
+		fmt.Printf("\x1b[2J\x1b[HCodex fixture %s\r\n%s\r\n%s\r\n› %s\r\n%s\r\n  ⏎ send   ⌃J newline   ⌃C quit", version, popup, rule, text, rule)
+		fmt.Printf("\x1b[%d;%dH", 3+len(lines), 3+len(lines[len(lines)-1]))
 	}
 	paint()
 	reader := bufio.NewReader(os.Stdin)

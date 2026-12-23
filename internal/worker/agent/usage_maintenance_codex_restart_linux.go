@@ -722,9 +722,11 @@ type codexQuitLeft struct {
 // paste, so the Enter became a line break; measured with Codex 0.178 and
 // 0.180, which then show no command row): the editor row is the prompt and
 // the command, the row directly below it holds only blanks and the cursor at
-// the start of the editor's text, and the row after that is Codex's rule or
-// empty, as under an editor of two rows in the layout with rules and in the
-// one without; a third row of text, or text after the command, refuses. In
+// the start of the editor's text, and nothing around these two rows can
+// belong to the editor (codexEditorBounds): Codex's rules directly above and
+// below them, or, without rules, an empty row above and only empty rows down
+// to the status row; a further row of text, or text after the command,
+// refuses. In
 // both, no other row of the screen reads the same as the editor row. A rule
 // under the editor may follow or not.
 func codexQuitDraft(screen ops.Screen) (codexQuitLeft, bool) {
@@ -748,8 +750,8 @@ func codexQuitDraft(screen ops.Screen) (codexQuitLeft, bool) {
 		if above < 0 || !codexQuitPopup.MatchString(screen.Lines[above]) {
 			return codexQuitLeft{}, false
 		}
-	case strings.TrimRight(screen.Lines[c.Row-1], " ") == command && strings.TrimSpace(screen.Lines[c.Row]) == "" && c.Col == start &&
-		c.Row+1 < len(screen.Lines) && (strings.TrimSpace(screen.Lines[c.Row+1]) == "" || rule(c.Row+1)):
+	case c.Row >= 2 && c.Row+1 < len(screen.Lines) && strings.TrimRight(screen.Lines[c.Row-1], " ") == command &&
+		strings.TrimSpace(screen.Lines[c.Row]) == "" && c.Col == start && codexEditorBounds(screen, c.Row-2, c.Row+1, rule):
 		editor, left.lineBreak = c.Row-1, true
 	default:
 		return codexQuitLeft{}, false
@@ -760,6 +762,35 @@ func codexQuitDraft(screen ops.Screen) (codexQuitLeft, bool) {
 		}
 	}
 	return left, true
+}
+
+// codexStatusRow is Codex's status row under the editor in its layout
+// without rules: the model, optionally its name, and the reasoning effort
+// (measured: "  GPT-6.1 Terra low   ~/code/wb-6   watcher-codex", "  GPT-6.3
+// Astra medium · ...").
+var codexStatusRow = regexp.MustCompile(`^  (?:GPT|gpt|codex|o[0-9])[^ ]* (?:[^ ]+ )?(?:minimal|low|medium|high|xhigh)(?: |$)`)
+
+// codexEditorBounds reports whether nothing next to an editor of two rows
+// can belong to it: the row above (above) and the row below (below) are
+// Codex's rules, or, in the layout without rules, the row above is empty
+// and below it there are only empty rows up to the status row.
+func codexEditorBounds(screen ops.Screen, above, below int, rule func(int) bool) bool {
+	if rule(above) {
+		return rule(below)
+	}
+	if strings.TrimSpace(screen.Lines[above]) != "" {
+		return false
+	}
+	for i := below; i < len(screen.Lines); i++ {
+		switch row := strings.TrimRight(screen.Lines[i], " "); {
+		case row == "":
+		case codexStatusRow.MatchString(row):
+			return i > below
+		default:
+			return false
+		}
+	}
+	return false
 }
 
 // codexQuitLeftover reports whether this Worker's own receipt shows that an
@@ -825,6 +856,15 @@ func (m *usageMaintenanceRun) removeOwnCodexQuit(ctx context.Context, holder int
 		return false
 	}
 	if class := m.executor.classify.Classify(ctx, agentdetect.Input{Command: current.pane.Command, PID: current.pane.PID, Screen: screen}); class.Kind != ops.PaneKindAgentPrefix+"codex" {
+		return false
+	}
+	// The terminal host's guard checks the editor row and the cursor in the
+	// tmux command queue, not the rows around them: the whole editor is read
+	// once more right before the keys, under the same lock.
+	if screen, err = m.host.UsageMonitorSnapshot(ctx, current.pane); err != nil {
+		return false
+	}
+	if again, ok := codexQuitDraft(screen); !ok || again != left {
 		return false
 	}
 	return remover.RemoveUsageMonitorQuit(ctx, current.pane, current.session.HostID, current.session.Name, left.cursor, left.row, left.lineBreak) == nil

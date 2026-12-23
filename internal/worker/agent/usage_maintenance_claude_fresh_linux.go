@@ -273,7 +273,8 @@ func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, str
 	// model and effort.
 	again, ok := parseClaudeMaintenanceArgs(append([]string{"claude"}, typed[1:]...))
 	line, literal := term.LiteralLine(typed)
-	if !ok || !literal || again.resume != id || again.model != keeps.model || again.effort != keeps.effort {
+	sameModel := again.model == keeps.model || s.plain && claudePinnedModel(again.model, keeps.model)
+	if !ok || !literal || again.resume != id || !sameModel || again.effort != keeps.effort {
 		return "", "wait_start_command"
 	}
 	return line, ""
@@ -286,8 +287,10 @@ func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, str
 // since (/model, /effort, /clear): the values of --model, --effort and
 // --resume (-r) are replaced by the held ones in place, --continue (-c) is
 // dropped, and whichever of the three is missing is appended (--resume
-// first). --settings and --permission-mode stay as they are. The words were
-// accepted by parseClaudeMaintenanceArgs, so each option has its value.
+// first). A --model that pins an explicit id of the held family
+// (claudePinnedModel) stays: the status row names only the family. --settings
+// and --permission-mode stay as they are. The words were accepted by
+// parseClaudeMaintenanceArgs, so each option has its value.
 func plainRestartWords(words []string, id string, keeps claudeStartOptions) []string {
 	held := map[string]string{"--model": keeps.model, "--effort": keeps.effort, "--resume": id, "-r": id}
 	typed, named := []string{words[0]}, map[string]bool{}
@@ -296,6 +299,15 @@ func plainRestartWords(words []string, id string, keeps claudeStartOptions) []st
 		value, replaced := held[flag]
 		if flag == "-r" {
 			flag = "--resume"
+		}
+		if flag == "--model" {
+			pinned := strings.TrimPrefix(words[i], "--model=")
+			if !inline && i+1 < len(words) {
+				pinned = words[i+1]
+			}
+			if claudePinnedModel(pinned, keeps.model) {
+				value = pinned
+			}
 		}
 		switch {
 		case flag == "--continue" || flag == "-c":
@@ -321,6 +333,16 @@ func plainRestartWords(words []string, id string, keeps claudeStartOptions) []st
 		typed = append(typed, "--effort", keeps.effort)
 	}
 	return typed
+}
+
+// claudePinnedModel reports whether model is an explicit model id of the
+// family that alias names: not an alias itself, and the alias is one of its
+// hyphen-separated parts, ignoring case ("claude-opus-5-5" for "opus").
+func claudePinnedModel(model, alias string) bool {
+	if alias == "" || !claudeMaintenanceModel.MatchString(model) || !strings.HasPrefix(strings.ToLower(model), "claude-") {
+		return false
+	}
+	return slices.Contains(strings.Split(strings.ToLower(model), "-"), strings.ToLower(alias))
 }
 
 // waits is the pane's login shell as the Codex restart waits for it: the

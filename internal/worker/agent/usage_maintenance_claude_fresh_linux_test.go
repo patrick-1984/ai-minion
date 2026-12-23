@@ -532,6 +532,10 @@ func TestPlainShellInvocation(t *testing.T) {
 		{plain("claude", "--model=opus", "--effort=high", "--permission-mode", "auto"), "claude '--model=haiku' '--effort=medium' --permission-mode auto --resume " + id},
 		{plain("/abs/claude", "--settings", inline), "/abs/claude --settings " + quoted + " --resume " + id + " --model haiku --effort medium"},
 		{plain("claude", "--resume", id, "--model", "haiku", "--effort", "medium"), "claude --resume " + id + " --model haiku --effort medium"},
+		// A pinned id of the held family stays; one of another family goes.
+		{plain("claude", "--model", "claude-haiku-5-5", "--effort", "high"), "claude --model claude-haiku-5-5 --effort medium --resume " + id},
+		{plain("claude", "--model=claude-haiku-5"), "claude '--model=claude-haiku-5' --resume " + id + " --effort medium"},
+		{plain("claude", "--model", "claude-opus-5-5"), "claude --model haiku --resume " + id + " --effort medium"},
 	} {
 		if line, wait := tc.start.line(id, keeps); wait != "" || line != tc.want {
 			t.Errorf("%q: line %q, waits for %q; want %q", tc.start.invocation, line, wait, tc.want)
@@ -541,6 +545,12 @@ func TestPlainShellInvocation(t *testing.T) {
 		plain("claude", "--permission-mode", "bypassPermissions")} {
 		if line, wait := start.line(id, keeps); wait != "wait_start_command" || line != "" {
 			t.Errorf("%q: line %q, waits for %q", start.invocation, line, wait)
+		}
+	}
+	for model, want := range map[string]bool{"claude-haiku-5-5": true, "claude-haiku-5": true, "claude-opus-5-5": false, "haiku": false,
+		"claude-haikus-5": false, "opus": false} {
+		if got := claudePinnedModel(model, "haiku"); got != want {
+			t.Errorf("%q pins haiku = %v, want %v", model, got, want)
 		}
 	}
 	// A fresh-start script names no conversation and keeps its own model.
@@ -579,6 +589,8 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 		{"other_model", "claude --model opus --effort medium", "resumed", "", "--model haiku --effort medium --resume " + thread},
 		{"other_conversation", "claude --resume " + other, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
 		{"continue", "claude --continue", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// A pinned id of the family the status row shows stays.
+		{"pinned", "claude --model claude-haiku-5-5 --effort high", "resumed", "", "--model claude-haiku-5-5 --effort medium --resume " + thread},
 		{"other_dir", `cd / && (cd "$HOME" && exec claude)`, "installed", "wait_start_shape", ""},
 		{"sh_shell", "claude", "installed", "wait_start_shape", ""},
 		{"read_after", "claude; read answer", "uncertain", "", ""},
@@ -774,7 +786,7 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 				t.Fatalf("starts on the new release = %q, want %q; pane process %d, before %d", lines, tc.start, after.pane.PID, before.pane.PID)
 			}
 			receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
-			if err != nil || receipt.Phase != "resumed" || receipt.Model != "haiku" || receipt.Effort != "medium" {
+			if err != nil || receipt.Phase != "resumed" || receipt.Model != map[bool]string{true: "claude-haiku-5-5", false: "haiku"}[tc.name == "pinned"] || receipt.Effort != "medium" {
 				t.Fatalf("receipt = %+v, %v", receipt, err)
 			}
 			// The next update finds the same kind of pane, and its shell
