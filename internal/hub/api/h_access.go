@@ -686,7 +686,8 @@ func accessWorkers(e *accessEval, own func(AccessWorker) bool, only string) []op
 			people = c.UserManaged
 		}
 		res = append(res, ops.AccessWorkerFacts{WorkerID: w.ID, WorkerName: w.Name, Owner: w.Owner, Online: w.Online,
-			Pending: w.Pending, Shares: n, SharesKnown: known, Sessions: names, PeopleAndKeys: people, GrantsIn: in[w.ID], GrantsOut: out[w.ID]})
+			Pending: w.Pending, Shares: n, SharesKnown: known, Sessions: names,
+			NoSessions: known && len(w.Sessions) == 0 && e.f.Shares[w.ID].Rule.Mode == ops.ShareModeAll, PeopleAndKeys: people, GrantsIn: in[w.ID], GrantsOut: out[w.ID]})
 	}
 	sort.SliceStable(res, func(i, j int) bool {
 		if c := ops.NaturalCompare(res[i].WorkerName, res[j].WorkerName); c != 0 {

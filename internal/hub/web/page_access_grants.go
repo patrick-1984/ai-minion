@@ -91,6 +91,9 @@ type GrantWorkerOption struct {
 	// Online is false while the Worker is not connected. Known is false
 	// while what it shares is not known (offline).
 	Online, Known bool
+	// NoSessions is true when it shares nothing only because no session
+	// runs on it yet (ops.AccessWorkerFacts.NoSessions).
+	NoSessions bool
 }
 
 // SharesText is what the Worker shares now, beside its name in the To list.
@@ -98,6 +101,8 @@ func (o GrantWorkerOption) SharesText() string {
 	switch n := len(o.Sessions); {
 	case !o.Known:
 		return "(offline: what it shares is not known)"
+	case n == 0 && o.NoSessions:
+		return "(no session yet !)"
 	case n == 0:
 		return "(shares 0 sessions !)"
 	case n == 1:
@@ -687,7 +692,7 @@ func grantChoices(r *http.Request, u pageUser, m *ops.AccessMatrixResult) (sourc
 	}
 	for _, w := range m.Workers {
 		o := GrantWorkerOption{ID: w.WorkerID, Name: w.WorkerName, Owner: w.Owner, Sessions: slices.Clone(w.Sessions),
-			Codes: codes[w.WorkerID], Android: android[w.WorkerID], Online: w.Online, Known: w.SharesKnown}
+			Codes: codes[w.WorkerID], Android: android[w.WorkerID], Online: w.Online, Known: w.SharesKnown, NoSessions: w.NoSessions}
 		slices.SortFunc(o.Sessions, ops.NaturalCompare)
 		targets = append(targets, o)
 		if u.Admin || w.Owner == u.Username {

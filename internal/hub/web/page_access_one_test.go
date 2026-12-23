@@ -20,6 +20,7 @@ func oneMatrix(converted bool) ops.AccessMatrixResult {
 		Workers: []ops.AccessWorkerFacts{
 			{WorkerID: "wL", WorkerName: "linux-pc", Owner: "alice", Online: true, Shares: 0, SharesKnown: true, PeopleAndKeys: true},
 			{WorkerID: "wP", WorkerName: "phone", Owner: "alice", PeopleAndKeys: false, GrantsIn: 2},
+			{WorkerID: "wT", WorkerName: "tablet", Owner: "alice", Online: true, Shares: 0, SharesKnown: true, NoSessions: true, PeopleAndKeys: true, GrantsIn: 1},
 			{WorkerID: "wW", WorkerName: "work-with-a-really-long-name-for-the-layout", Owner: "alice", Online: true, Shares: 2, SharesKnown: true,
 				Sessions: []string{"boss", "wb-3"}, PeopleAndKeys: true, GrantsOut: 1},
 		}}
@@ -43,8 +44,12 @@ func TestAccessPageWorkersSection(t *testing.T) {
 		// scope, where a Worker of another owner is found.
 		`! linux-pc shares no session: no session of another Worker can read or type on it until it shares one. <a href="/workers/wL?scope=all">Open sharing of linux-pc</a>`,
 		`! No grant reaches linux-pc. <a href="/access?to=wL#add-access">Add access to linux-pc</a>`,
+		// A Worker that shares everything and has no session yet is told
+		// apart from one that shares none of its sessions.
+		`<td data-label="Shares">0 sessions <span class="access-warn-mark" title="has no session yet">!</span></td>`,
+		`! tablet has no session yet: it shares every session, also new ones, but none is running. Start one with New session on its Worker page; sessions of other Workers can then read or type on it. <a href="/workers/wT?scope=all">Open tablet</a>`,
 		`"People and API keys" is about persons: the browser, and the command line or MCP with an API key. It never lets a session in.`)
-	mustNotHave(t, body, "No grant reaches phone", "No grant reaches work", "phone shares no session", "This Hub still runs on the old rules")
+	mustNotHave(t, body, "No grant reaches phone", "No grant reaches work", "phone shares no session", "tablet shares no session", "This Hub still runs on the old rules")
 	// Anyone else reads the switch.
 	user := get(t, s, pathAccess, "X-Test-Session", ownerHeader).Body.String()
 	mustHave(t, user, `<span class="access-people-state">may use its sessions</span>`, `<span class="access-people-state">off</span>`,

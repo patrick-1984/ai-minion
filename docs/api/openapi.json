@@ -929,6 +929,9 @@
           "grants_out": {
             "type": "integer"
           },
+          "no_sessions": {
+            "type": "boolean"
+          },
           "online": {
             "type": "boolean"
           },
