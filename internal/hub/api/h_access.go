@@ -279,6 +279,22 @@ func (e *accessEval) shared(worker, session string) bool {
 	return true
 }
 
+// noSessions reports whether w shares nothing only because it lists no
+// session: its rule includes every session and no pending share restriction
+// of w is unsettled (while one is, existing sessions may be hidden, not
+// absent).
+func (e *accessEval) noSessions(w AccessWorker) bool {
+	if len(w.Sessions) != 0 || e.f.Shares[w.ID].Rule.Mode != ops.ShareModeAll {
+		return false
+	}
+	for _, p := range e.f.Pending {
+		if p.WorkerID == w.ID {
+			return false
+		}
+	}
+	return true
+}
+
 // proof tells how the Hub knows a source session when no route covers a
 // pair: by name.
 func (e *accessEval) proof(string, string) string { return ops.AccessProofClaimed }
@@ -687,7 +703,7 @@ func accessWorkers(e *accessEval, own func(AccessWorker) bool, only string) []op
 		}
 		res = append(res, ops.AccessWorkerFacts{WorkerID: w.ID, WorkerName: w.Name, Owner: w.Owner, Online: w.Online,
 			Pending: w.Pending, Shares: n, SharesKnown: known, Sessions: names,
-			NoSessions: known && len(w.Sessions) == 0 && e.f.Shares[w.ID].Rule.Mode == ops.ShareModeAll, PeopleAndKeys: people, GrantsIn: in[w.ID], GrantsOut: out[w.ID]})
+			NoSessions: known && e.noSessions(w), PeopleAndKeys: people, GrantsIn: in[w.ID], GrantsOut: out[w.ID]})
 	}
 	sort.SliceStable(res, func(i, j int) bool {
 		if c := ops.NaturalCompare(res[i].WorkerName, res[j].WorkerName); c != 0 {
@@ -971,7 +987,7 @@ func AccessExplain(f AccessFacts, viewer string, all bool, a ops.AccessExplainAr
 		pass(ops.AccessCheckSharing, ops.AccessCodeShared, "sessions of one Worker reach each other")
 	case !known:
 		add(ops.AccessCheckSharing, ops.AccessCheckUnknown, ops.AccessCodeShareUnknown, t.Name+" is offline: what it shares is not known", "")
-	case whole && n == 0 && t.ManagedAndroid && len(t.Sessions) == 0 && e.f.Shares[t.ID].Rule.Mode == ops.ShareModeAll:
+	case whole && n == 0 && t.ManagedAndroid && e.noSessions(t):
 		fail(ops.AccessCheckSharing, ops.AccessCodeNoSharedSession, "the Worker reports no terminal sessions. Its sharing rule includes new sessions", workerFixFor(e, own, t.ID))
 	case whole && n == 0:
 		fail(ops.AccessCheckSharing, ops.AccessCodeNoSharedSession, t.Name+" shares no session: a grant would reach nothing", workerFixFor(e, own, t.ID))

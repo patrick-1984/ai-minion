@@ -72,9 +72,10 @@ id (a UUIDv7) for this area. Use `WORKER:SESSION` for the terminal's folder.
 
 An owner, administrator or API key with the file actions can list and push with older Android Workers that
 announce `files.worker_scope.v1`. Pulling from Minion files and reaching it from a calling session require
-`files.worker_grant.v1` on the Android Worker. A calling session needs a grant to every shared session on the
-target Worker, with Receive files for list or pull, or Control and Send files for push. The grant's file flags
-apply to this folder even when the target has no shared terminal.
+`files.worker_grant.v1` on the Android Worker. A calling session reaches this folder only on the Minion Android
+app, and the calling Worker (its CLI and daemon) must also run v0.35.40 or later. A calling session needs a grant
+to every shared session on the target Worker, with Receive files for list or pull, or Control and Send files for
+push. The grant's file flags apply to this folder even when the target has no shared terminal.
 
 Inside a session of a Worker (no Hub configured in that shell, the CLI talks to the local daemon) the caller end is
 that session's own folder. That path needs the calling session to hold file authority through the Hub: see

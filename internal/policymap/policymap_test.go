@@ -581,6 +581,8 @@ func TestPolicyMapEvaluateMinionFilesDirectGrant(t *testing.T) {
 		{"claimed list", Rule{Kind: KindDirect, Level: LevelView, Flags: []ops.RuleFlag{ops.FlagFilesPull}}, "s", claimed, ops.OpFileList, ops.ActionFileRead},
 		{"verified pull", Rule{SourceSession: "s", Kind: KindDirect, Level: LevelView, Flags: []ops.RuleFlag{ops.FlagFilesPull}}, "s", verified, ops.OpFilePull, ops.ActionFileRead},
 		{"control push", Rule{Kind: KindDirect, Level: LevelControl, Flags: []ops.RuleFlag{ops.FlagFilesPush}}, "s", claimed, ops.OpFilePush, ops.ActionFileWrite},
+		{"both flags push", Rule{Kind: KindDirect, Level: LevelControl, Flags: []ops.RuleFlag{ops.FlagFilesPull, ops.FlagFilesPush}}, "s", claimed, ops.OpFilePush, ops.ActionFileWrite},
+		{"both flags list", Rule{Kind: KindDirect, Level: LevelControl, Flags: []ops.RuleFlag{ops.FlagFilesPull, ops.FlagFilesPush}}, "s", verified, ops.OpFileList, ops.ActionFileRead},
 		{"view push", Rule{Kind: KindDirect, Level: LevelView, Flags: []ops.RuleFlag{ops.FlagFilesPush}}, "s", verified, ops.OpFilePush, ""},
 		{"missing flag", Rule{Kind: KindDirect, Level: LevelControl}, "s", verified, ops.OpFileList, ""},
 		{"named target", Rule{TargetSession: "t", Kind: KindDirect, Level: LevelControl, Flags: []ops.RuleFlag{ops.FlagFilesPush}}, "s", claimed, ops.OpFilePush, ""},

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -386,6 +387,43 @@ func TestAccessWithdrawn(t *testing.T) {
 			t.Fatalf("the read of the live key ended with %s, want its result", got[len(got)-1])
 		}
 	})
+}
+
+// TestMinionFilesPushKeepsItsOwnFlag: a Minion files push over a wildcard
+// Control grant with both file flags is decided on file_write alone, so its
+// second check survives clearing Receive files (files_pull) and stops once
+// Send files (files_push) is cleared.
+func TestMinionFilesPushKeepsItsOwnFlag(t *testing.T) {
+	peer := "w-peer"
+	withFlags := func(serial uint64, flags ...ops.RuleFlag) *policymap.Map {
+		m := mapOf(serial, reader())
+		m.Peers = []policymap.Peer{{WorkerID: peer, Name: "caller", OwnerID: "user-1", Rules: []policymap.Rule{
+			{SourceSession: "caller", Kind: policymap.KindDirect, Level: policymap.LevelControl, Flags: flags}}}}
+		return &m
+	}
+	rq := policymap.Request{Op: ops.OpFilePush, WorkerScope: true,
+		Origin: proto.Origin{Kind: proto.OriginWorker, SourceWorkerID: peer, SourceWorkerFP: "fp-peer",
+			SourceWorkerOwnerID: "user-1", SourceSession: "caller", SourceProof: proto.OriginProofClaimed},
+		Actions: []ops.Action{ops.ActionFileRead, ops.ActionFileWrite, ops.ActionMessage, ops.ActionOperate, ops.ActionRead}}
+	lm := &linkMap{}
+	lm.cur.Store(withFlags(5, ops.FlagFilesPull, ops.FlagFilesPush))
+	d, err := policymap.Evaluate(lm.cur.Load(), rq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(d.Actions, []ops.Action{ops.ActionFileWrite}) {
+		t.Fatalf("first decision = %v, want only file_write", d.Actions)
+	}
+	c := &mapCall{maps: lm, link: context.Background(), rq: rq, actions: d.Actions}
+	ctx := context.WithValue(context.Background(), mapCallKey{}, c)
+	lm.cur.Store(withFlags(6, ops.FlagFilesPush))
+	if err := decideWriteAgain(ctx); err != nil {
+		t.Fatalf("Receive files cleared: %v, want the push to keep running", err)
+	}
+	lm.cur.Store(withFlags(7, ops.FlagFilesPull))
+	if err := decideWriteAgain(ctx); err == nil || !c.withdrawn.Load() {
+		t.Fatalf("Send files cleared: %v, want access withdrawn", err)
+	}
 }
 
 // TestAccessWithdrawnDoesNotWaitForTheHandler: the withdrawal of a running

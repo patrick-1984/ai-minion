@@ -314,3 +314,31 @@ func TestAccessRouteDecidesProofAndLevel(t *testing.T) {
 		t.Errorf("explain of a claimed grant: %+v", ex)
 	}
 }
+
+// NoSessions ("has no session yet") holds for an online Worker with a share
+// rule of all that lists no session, and not while a pending share
+// restriction of that Worker is unsettled: its sessions may then be hidden,
+// not absent.
+func TestAccessMatrixNoSessionsWaitsForPendingShare(t *testing.T) {
+	f := accessFixture("root-id", "alice-id", "bob-id")
+	f.Workers = append(f.Workers, AccessWorker{ID: "T", Name: "tablet", Owner: "alice", OwnerID: "alice-id",
+		OwnerActive: true, Online: true, ManagedAndroid: true})
+	f.Shares["T"] = ops.ShareDecl{Rule: ops.ShareRule{Mode: ops.ShareModeAll}}
+	noSessions := func() bool {
+		t.Helper()
+		for _, w := range AccessMatrix(f, "alice-id", false, "T").Workers {
+			if w.WorkerID == "T" {
+				return w.NoSessions
+			}
+		}
+		t.Fatal("the tablet is not in the matrix")
+		return false
+	}
+	if !noSessions() {
+		t.Fatal("an empty Worker that shares all is not reported without sessions")
+	}
+	f.Pending = []store.PendingShare{{Seq: 1, WorkerID: "T", Rule: ops.ShareRule{Mode: ops.ShareModeNone}}}
+	if noSessions() {
+		t.Fatal("a Worker with a pending share restriction is reported without sessions")
+	}
+}

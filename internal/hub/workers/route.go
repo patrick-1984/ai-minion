@@ -1489,13 +1489,14 @@ func (rt *Router) prepare(ctx context.Context, req CallRequest, wantStream bool)
 	if req.Args == nil || (reflect.ValueOf(req.Args).Kind() == reflect.Pointer && reflect.ValueOf(req.Args).IsNil()) {
 		args = []byte("{}")
 	}
-	if ops.IsWorkerScopedFileOp(op.Name, args) && (req.Principal.Kind == authz.KindWorker || op.Name == ops.OpFilePull) {
+	if grant := req.Principal.Kind == authz.KindWorker; ops.IsWorkerScopedFileOp(op.Name, args) && (grant || op.Name == ops.OpFilePull) {
+		inner := check
 		check = func(on Online) error {
-			if !on.HasFeature(proto.FeatureFilesWorkerScopeV1) {
-				return proto.NewError(proto.CodeUnsupportedOp, "the target Worker does not offer a Minion files area")
+			if err := minionFilesCheck(on, grant); err != nil {
+				return err
 			}
-			if !on.HasFeature(proto.FeatureFilesWorkerGrantV1) {
-				return proto.NewError(proto.CodeUnsupportedOp, "update the Android Worker to use this Minion files operation without a session")
+			if inner != nil {
+				return inner(on)
 			}
 			return nil
 		}
@@ -1560,6 +1561,27 @@ func (rt *Router) prepare(ctx context.Context, req CallRequest, wantStream bool)
 			Args: args, Actions: actions, Origin: origin, TargetWorkerID: routedTargetWorker(op.Name, args, req.WorkerID),
 		},
 	}, nil
+}
+
+// minionFilesCheck checks the connection that gets a Worker-scoped file op
+// (the Minion files folder, no session). A calling session (grant) reaches
+// that folder only over device access, which the Minion Android app alone
+// offers: an approved connection of the app's own session host that
+// announces files.worker_grant.v1. An owner or API key keeps the Worker
+// scope of any Worker that offers it; its pull needs files.worker_grant.v1.
+func minionFilesCheck(on Online, grant bool) error {
+	switch {
+	case grant && on.Pending:
+		return proto.NewError(proto.CodeWorkerPending, "the target Worker is waiting for approval; approve it first")
+	case !on.HasFeature(proto.FeatureFilesWorkerScopeV1):
+		return proto.NewError(proto.CodeUnsupportedOp, "the target Worker does not offer a Minion files area")
+	case grant && !ManagedAndroidSessionHost(on.Facts):
+		return proto.NewError(proto.CodeForbidden, "a session grant reaches the Minion files folder without a session only on the Minion Android app; "+
+			"the target Worker is not the Android app: name a shared session instead")
+	case !on.HasFeature(proto.FeatureFilesWorkerGrantV1):
+		return proto.NewError(proto.CodeUnsupportedOp, "update the Android Worker to use this Minion files operation without a session")
+	}
+	return nil
 }
 
 // routedTargetWorker is the target_worker_id of an op.request: workerID, the

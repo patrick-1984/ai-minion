@@ -3,6 +3,7 @@ package workers
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,7 +102,10 @@ func TestVerifiedAppInstallOnEmptyAndroidWorker(t *testing.T) {
 func TestMinionFilesListChecksDelegationCapabilityOnTheCurrentWorker(t *testing.T) {
 	r := newRig(t, nil)
 	target := wAlicePi1.ID
+	android := CleanFacts(transport.WorkerFacts{OS: "android", SessionHost: transport.SessionHostTmux, SessionsHidden: true,
+		SessionHostReasonCode: transport.HostReasonAndroidManaged})
 	on := r.be.online[target]
+	on.Facts = android
 	on.Features = proto.NormaliseFeatures([]string{proto.FeatureFilesV1, proto.FeatureFilesWorkerScopeV1})
 	r.be.online[target] = on
 	g := authz.DirectGrant{ID: "files", TargetWorkerID: target, Level: authz.LevelView, Authority: authz.AuthorityOwner,
@@ -122,6 +126,33 @@ func TestMinionFilesListChecksDelegationCapabilityOnTheCurrentWorker(t *testing.
 		if _, err := r.rt.Call(t.Context(), req); err != nil {
 			t.Errorf("list on the capability of %s: %v", caller.Kind, err)
 		}
+	}
+
+	// A Worker that announces both capabilities without being the Android
+	// app: its owner keeps the Worker scope, a session grant is refused.
+	plain := on
+	plain.Facts = CleanFacts(transport.WorkerFacts{OS: "linux", SessionHost: transport.SessionHostTmux})
+	r.be.online[target] = plain
+	opens := r.be.openCount()
+	req.Principal = authz.NewWorkerSessionPrincipal(wAlicePi2.ID, "build", nil, []authz.DirectGrant{g})
+	if _, err := r.rt.Call(t.Context(), req); code(err) != proto.CodeForbidden ||
+		!strings.Contains(err.Error(), "Minion Android app") || r.be.openCount() != opens {
+		t.Fatalf("session grant list on a non-Android Worker: %v, streams=%d", err, r.be.openCount()-opens)
+	}
+	r.script(newFakeStream(resultFrame(t, ops.FileListResult{})))
+	owner := req
+	owner.Principal = routeAlice()
+	if _, err := r.rt.Call(t.Context(), owner); err != nil {
+		t.Errorf("owner list on a non-Android Worker: %v", err)
+	}
+
+	// A pending Android Worker is refused for the session grant.
+	pending := on
+	pending.Pending = true
+	r.be.online[target] = pending
+	opens = r.be.openCount()
+	if _, err := r.rt.Call(t.Context(), req); code(err) != proto.CodeWorkerPending || r.be.openCount() != opens {
+		t.Fatalf("session grant list on a pending Worker: %v, streams=%d", err, r.be.openCount()-opens)
 	}
 }
 
@@ -208,5 +239,76 @@ func TestVerifiedAppInstallOutlivesARevokeAndIsAudited(t *testing.T) {
 	if len(rows) != 1 || rows[0].Outcome != ops.AppInstallInstalling || rows[0].GrantID != g.ID ||
 		rows[0].Target != r.target.ID || rows[0].Source != r.source.ID+":prepared" {
 		t.Fatalf("audit rows of the install = %+v", rows)
+	}
+}
+
+// An app_install_status is a read: a successful reply is decided again on
+// the current authority before it is answered, so a status whose Install
+// apps flag was cleared while the Android Worker answered is refused.
+func TestVerifiedAppStatusIsDecidedAgainAtReply(t *testing.T) {
+	r := newMasterRig(t)
+	m := r.master
+	m.router.SetFileAdmitter(verifiedFiles{})
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	r.backend.on.Facts = CleanFacts(transport.WorkerFacts{Build: "v0.35.40", OS: "android",
+		SessionHost: "tmux", SessionsHidden: true, SessionHostReasonCode: transport.HostReasonAndroidManaged})
+	r.backend.on.Ops = []string{ops.OpAppInstall, ops.OpAppInstallStatus}
+	r.backend.on.Features = []string{proto.FeatureAppInstallV1}
+	m.registry.Add(r.backend.on, newFakeSession())
+	feed, err := m.events.Connect(r.target.ID, r.target.Name).NewFeed()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := feed.SnapshotShare(0, nil, &ops.ShareDecl{Rule: ops.ShareRule{Mode: "all"}, Revision: 1}); err != nil {
+		t.Fatal(err)
+	}
+	g := r.base
+	g.Level, g.AppsInstall = authz.LevelControl, true
+	g, err = m.db.PutSessionGrant(ctx, g, g.Revision, store.GrantWrite{ActorID: "owner"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.RefreshLeases(r.source.ID)
+	close(r.backend.goOn)
+
+	status := func() Call {
+		c := r.call(ops.OpAppInstallStatus)
+		c.Master.Arguments, _ = json.Marshal(ops.AppInstallStatusArgs{WorkerID: r.target.ID})
+		return c
+	}
+	r.backend.stream = newFakeStream(resultFrame(t, ops.AppInstallStatus{}))
+	if _, err := m.runMasterCall(ctx, status()); err != nil {
+		t.Fatalf("app status with a wildcard apps_install grant: %v", err)
+	}
+	<-r.backend.opened
+
+	stream := &masterGateStream{fakeStream: newFakeStream(resultFrame(t, ops.AppInstallStatus{})),
+		sent: make(chan struct{}), release: make(chan struct{})}
+	r.backend.stream = stream
+	done := make(chan error, 1)
+	go func() {
+		_, err := m.runMasterCall(ctx, status())
+		done <- err
+	}()
+	select {
+	case <-stream.sent:
+	case err := <-done:
+		t.Fatalf("the status ended before it was sent: %v", err)
+	case <-ctx.Done():
+		t.Fatal("the status was not sent")
+	}
+	g.AppsInstall = false
+	if _, err := m.db.PutSessionGrant(ctx, g, g.Revision, store.GrantWrite{ActorID: "owner"}); err != nil {
+		t.Fatal(err)
+	}
+	close(stream.release)
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a status answered after its Install apps flag was cleared")
+		}
+	case <-ctx.Done():
+		t.Fatal("the status did not end")
 	}
 }

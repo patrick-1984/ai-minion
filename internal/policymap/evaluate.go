@@ -157,6 +157,12 @@ func Evaluate(m *Map, rq Request) (Decision, error) {
 		accepted = ops.MustActionSet(ops.ActionOperate, ops.ActionMessage)
 	}
 	eff := intersect(append(slices.Clone(own), ruled...), rq.Actions)
+	if rq.WorkerScope {
+		// The Minion files folder needs only the operation's own action: a
+		// running push re-decided after the pull flag was cleared keeps
+		// running on its push flag alone.
+		ruled, eff = intersect(ruled, accepted), intersect(eff, accepted)
+	}
 	if !accepted.Permits(eff...) {
 		return Decision{}, refuse()
 	}

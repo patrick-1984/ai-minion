@@ -92,8 +92,12 @@ func startFilesE2E(t *testing.T) *fxE2E {
 type fxWorkerOptions struct {
 	// noFiles starts a Worker without a file transfer end: it announces
 	// neither the file ops nor files.v1, as a v0.23 Worker.
-	noFiles     bool
+	noFiles bool
+	// minionFiles is the Worker's Minion files folder ("" none), and
+	// android sends the hello facts of the Minion Android app (its own
+	// session host), which device access without a session requires.
 	minionFiles string
+	android     bool
 	// master announces the master lane (proto.FeatureMasterSessionV1) and
 	// keeps the Hub link in fxWorker.link, for a test that plays the
 	// Worker's master broker on it (files_master_unix_test.go).
@@ -181,8 +185,16 @@ func (e *fxE2E) startWorker(name string, opt fxWorkerOptions, sessions ...string
 	if opt.master {
 		features = func() []string { return append(w.ex.Features(), proto.FeatureMasterSessionV1) }
 	}
+	var facts func() transport.WorkerFacts
+	if opt.android {
+		facts = func() transport.WorkerFacts {
+			return transport.WorkerFacts{OS: "android", Arch: "arm64", SessionHost: transport.SessionHostTmux, SessionsHidden: true,
+				SessionHostReasonCode: transport.HostReasonAndroidManaged}
+		}
+	}
 	conn, err := agent.NewConnector(agent.ConnectorConfig{
 		HubURL: "https://" + e.ph.addr, Name: name, Ops: w.ex.Ops, Features: productionFeatures(features), Key: enr.LoadKey, Enrollment: enr, Policy: policy,
+		Facts:     facts,
 		PolicyLog: st,
 		Dialer:    agent.NewHubDialer(),
 		Backoff:   &transport.Backoff{Initial: 5 * time.Millisecond, Max: 40 * time.Millisecond},

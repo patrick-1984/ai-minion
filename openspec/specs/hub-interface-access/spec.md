@@ -84,7 +84,7 @@ The browser SHALL use the server’s delivered scope. Filtered or stale controls
 
 ### Requirement: Tell a Worker without sessions from a Worker that shares none
 
-The Access page SHALL describe an online Worker whose share rule includes new sessions and that lists no session as having no session yet, with the instruction to start one, and SHALL keep the wording "shares no session" for a Worker whose rule excludes its sessions.
+The Access page SHALL describe an online Worker whose share rule includes new sessions, that lists no session and that has no pending share restriction as having no session yet, with the instruction to start one, and SHALL keep the wording "shares no session" for a Worker whose rule excludes its sessions.
 
 #### Scenario: A freshly joined Worker has no session yet
 
@@ -94,3 +94,12 @@ The Access page SHALL describe an online Worker whose share rule includes new se
 [Source](../../../internal/hub/web/templates/_access_workers.html) · [TestAccessPageWorkersSection](../../../internal/hub/web/page_access_one_test.go)
 
 <!-- transition {"id":"hub-interface-access.no-session-yet","from":"hub-interface-access.access-page","to":"hub-interface-access.access-page","actor":"member","event":"read-empty-worker","outcome":"explained","stay":"The page only describes the Worker; nothing is changed.","expect":{"says_no_session_yet":true,"says_shares_no_session":false},"source":["code:internal/hub/web/templates/_access_workers.html"],"paths":["internal/hub/api/h_access.go","internal/hub/web/page_access_grants.go"],"test":"internal/hub/web/page_access_one_test.go::TestAccessPageWorkersSection","via":["test"],"logs":[],"noLog":"A rendered page; the test reads its text."} -->
+
+#### Scenario: A pending share restriction is not reported as no session
+
+- **WHEN** an online Worker that shares every session lists none while a share restriction of that Worker is still pending
+- **THEN** the access facts do not report it as having no session yet, since its sessions may be hidden rather than absent.
+
+[Source](../../../internal/hub/api/h_access.go) · [TestAccessMatrixNoSessionsWaitsForPendingShare](../../../internal/hub/api/h_access_test.go)
+
+<!-- transition {"id":"hub-interface-access.no-session-pending-share","from":"hub-interface-access.access-page","to":"hub-interface-access.access-page","actor":"member","event":"read-worker-pending-share","outcome":"explained","stay":"The page only describes the Worker; nothing is changed.","expect":{"noSessionsWithoutPending":true,"noSessionsWithPending":false},"source":["code:internal/hub/api/h_access.go"],"paths":["internal/hub/web/page_access_grants.go"],"test":"internal/hub/api/h_access_test.go::TestAccessMatrixNoSessionsWaitsForPendingShare","via":["test"],"logs":[],"noLog":"The test reads the computed access facts."} -->

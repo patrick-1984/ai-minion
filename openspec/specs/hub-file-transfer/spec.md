@@ -191,7 +191,7 @@ The Hub SHALL report the durable outcome associated with the transfer identifier
 
 ### Requirement: Authorize delegated access to the Minion files area
 
-A Worker-scoped Minion files request SHALL require the target's advertised capability and the operation's current authority. A delegated operation SHALL require the matching file flag on a wildcard target grant, with Control required for push. Pulling from the Worker area and delegated file operations SHALL require files.worker_grant.v1. Earlier compatible Workers SHALL continue to offer Worker-area list and push to owners, administrators and appropriately scoped unbound API keys.
+A Worker-scoped Minion files request SHALL require the target's advertised capability and the operation's current authority. A delegated operation SHALL require the matching file flag on a wildcard target grant (Control for push) and an approved Minion Android app as its target. Pulling from the Worker area and delegated file operations SHALL require files.worker_grant.v1. Earlier compatible Workers SHALL keep Worker-area list and push for owners, administrators and scoped unbound API keys.
 
 #### Scenario: A caller pulls without a target terminal
 
@@ -206,3 +206,10 @@ A Worker-scoped Minion files request SHALL require the target's advertised capab
 - **THEN** the Hub routes the owner's list and refuses the delegated list before opening a stream. The delegated list routes when the connected Worker advertises the new capability.
 
 <!-- transition {"id":"hub-file-transfer.worker-files-compat","from":"hub.online","to":"hub.online","actor":"caller","event":"list-worker-files","outcome":"version-checked","stay":"The target connection's capability decides the availability of delegated access.","expect":{"ownerListOnOldWorker":true,"delegatedListOnOldWorker":false,"delegatedListOnNewWorker":true},"source":["code:internal/hub/workers/route.go","feature:files.worker_scope.v1","feature:files.worker_grant.v1"],"paths":["internal/ops/features.go"],"test":"internal/hub/workers/master_app_install_test.go::TestMinionFilesListChecksDelegationCapabilityOnTheCurrentWorker","via":["test"],"logs":[],"noLog":"The fixture checks the selected connection and counts dispatches."} -->
+
+#### Scenario: A session grant reaches Minion files only on the Android app
+
+- **WHEN** a calling session with a wildcard grant and the file flags lists the Minion files area of a Worker that announces the capabilities without being the Minion Android app, or of a pending Android Worker
+- **THEN** the Hub refuses the request before opening a stream and names the cause, while the owner's list on that Worker still routes and the same grant routes on the approved Android app.
+
+<!-- transition {"id":"hub-file-transfer.worker-files-android-only","from":"hub.online","to":"hub.online","actor":"caller","event":"list-worker-files","outcome":"refused","stay":"The target connection's facts and approval decide device access without a session.","expect":{"delegatedListOnAndroid":true,"delegatedListOnOtherWorker":false,"delegatedListOnPendingWorker":false,"ownerListOnOtherWorker":true},"source":["code:internal/hub/workers/route.go","feature:files.worker_grant.v1"],"paths":["internal/hub/workers/hidden.go"],"test":"internal/hub/workers/master_app_install_test.go::TestMinionFilesListChecksDelegationCapabilityOnTheCurrentWorker","via":["test"],"logs":[],"noLog":"The fixture checks the refusal code and counts dispatches."} -->

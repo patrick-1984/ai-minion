@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -134,9 +135,15 @@ func TestMinionFilesWildcardGrantOnEmptyWorker(t *testing.T) {
 	e := startFilesE2E(t)
 	a := e.startWorker("source-box", fxWorkerOptions{master: true}, "wb-2")
 	folder := realDir(t, t.TempDir())
-	b := e.startWorker("android-box", fxWorkerOptions{minionFiles: folder})
+	b := e.startWorker("android-box", fxWorkerOptions{minionFiles: folder, android: true})
+	// A Worker that announces the Minion files capabilities without being
+	// the Android app: its owner keeps the Worker scope, a session grant
+	// does not reach it without a session.
+	plainFolder := realDir(t, t.TempDir())
+	c := e.startWorker("linux-box", fxWorkerOptions{minionFiles: plainFolder})
 	ctx := ctxT(t)
 	tgt := target(b, "")
+	plain := ops.FileListArgs{Target: target(c, ""), Area: ops.FileAreaMinionFiles}
 	if ws, ok := e.ph.events.Sessions(b.id); !ok || len(ws.Sessions) != 0 {
 		t.Fatalf("destination sessions: %+v", ws)
 	}
@@ -156,6 +163,20 @@ func TestMinionFilesWildcardGrantOnEmptyWorker(t *testing.T) {
 	var grant ops.GrantSetResult
 	if code != http.StatusOK || json.Unmarshal([]byte(body), &grant) != nil || len(grant.CreatedIDs) != 1 {
 		t.Fatalf("grant: %d %s", code, body)
+	}
+	plainGrant := args
+	plainGrant.RequestID, plainGrant.Targets = ops.NewUUIDv7(), []ops.GrantTarget{{WorkerID: c.id}}
+	if code, body := e.ph.do("POST", "/api/v1/ops/"+ops.OpGrantSet, plainGrant, e.owner); code != http.StatusOK {
+		t.Fatalf("grant on the non-Android Worker: %d %s", code, body)
+	}
+	if err := ordinaryCall(ctx, a, "wb-2", ops.OpFileList, plain, nil); codeOf(err) != proto.CodeForbidden ||
+		!strings.Contains(err.Error(), "Minion Android app") {
+		t.Fatalf("session grant list on a non-Android Worker: %v", err)
+	}
+	writeFile(t, plainFolder, "owner.txt", []byte("owner"))
+	if code, body := e.ph.do("POST", "/api/v1/ops/"+ops.OpFileList, plain, e.owner); code != http.StatusOK ||
+		!strings.Contains(body, "owner.txt") {
+		t.Fatalf("owner list on a non-Android Worker: %d %s", code, body)
 	}
 	var list ops.FileListResult
 	if err := ordinaryCall(ctx, a, "wb-2", ops.OpFileList, ops.FileListArgs{Target: tgt, Area: ops.FileAreaMinionFiles}, &list); err != nil ||

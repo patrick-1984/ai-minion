@@ -53,6 +53,15 @@ The Worker SHALL advertise files.v1 only when it can identify a supported and ve
 
 <!-- transition {"id":"worker-file-transfer.worker-file-grant","from":"worker.connected","to":"worker.connected","actor":"worker","event":"decide-worker-files-grant","outcome":"bounded","stay":"The decision grants only the current file action.","expect":{"wildcardFlagRequired":true,"namedTargetAllowed":false},"source":["code:internal/policymap/evaluate.go","feature:files.worker_grant.v1"],"paths":["internal/worker/agent/exec_files.go"],"test":"internal/policymap/policymap_test.go::TestPolicyMapEvaluateMinionFilesDirectGrant","via":["test"],"logs":[],"noLog":"The map fixture checks the admitted caller classes and file actions."} -->
 
+#### Scenario: Keep a running Minion files push on its own flag
+
+- **WHEN** a Minion files push under a wildcard Control grant with both file flags reaches its second policy check after the owner changed the grant
+- **THEN** the push goes on while Send files remains, also when Receive files was cleared, and is refused with access withdrawn once Send files is cleared.
+
+[Source](../../../internal/policymap/evaluate.go) · [TestMinionFilesPushKeepsItsOwnFlag](../../../internal/worker/agent/access_withdrawn_test.go)
+
+<!-- transition {"id":"worker-file-transfer.worker-push-own-flag","from":"worker.connected","to":"worker.connected","actor":"owner","event":"change-file-flags","outcome":"bounded","stay":"Only the push flag decides a running push.","expect":{"pushAfterReceiveCleared":true,"pushAfterSendCleared":false},"source":["code:internal/policymap/evaluate.go","feature:files.worker_grant.v1"],"paths":["internal/worker/agent/opserver.go"],"test":"internal/worker/agent/access_withdrawn_test.go::TestMinionFilesPushKeepsItsOwnFlag","via":["test"],"logs":[],"noLog":"The fixture decides the staged write again on changed access maps."} -->
+
 #### Scenario: Page the verified directory from a bound cursor
 
 - **WHEN** an authorized caller lists a verified directory with a small limit

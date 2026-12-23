@@ -433,9 +433,10 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 	if isAppWrite(op) {
 		m.recordMasterWrite(ctx, c.Worker.ID, lease.row.SessionName, req, appAuditIDs(appBasis), result, err)
 	}
-	if isAppOp(op) {
+	if isAppWrite(op) {
 		// Decided at the final admission on the apps_install flags of the
-		// verified authority; the answer names no session to filter.
+		// verified authority; the answer names no session to filter. An app
+		// status is a read: it is decided again below before it is answered.
 		return result, err
 	}
 	if op == ops.OpSendText {
@@ -469,7 +470,7 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 	if err != nil {
 		return nil, err
 	}
-	if req.Session == "" {
+	if req.Session == "" || isAppOp(op) {
 		if err := m.router.Redecide(ctx, p, req); err != nil {
 			return nil, err
 		}
