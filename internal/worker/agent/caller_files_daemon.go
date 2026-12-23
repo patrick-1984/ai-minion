@@ -2,8 +2,9 @@ package agent
 
 // The local daemon as the caller end of a session caller's transfer (WP8,
 // WP12, BRD FR-4, FR-10, FR-20, 5.6): a file_pull or file_push on the local
-// socket whose target is a session of another Worker. The root is the folder
-// of the calling pane (its session must be shared, FR-10). The admission goes
+// socket whose target is another Worker's session or Minion files folder.
+// The local root is the folder of the calling pane (its session must be
+// shared, FR-10). The admission goes
 // to the Hub on the master lane when the calling session holds a verified
 // lease (a bound master or a grant bound to its incarnation) and the caller
 // runs in that session's harness (masterFiles); only that source carries file

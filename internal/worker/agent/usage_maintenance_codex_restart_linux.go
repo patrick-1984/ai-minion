@@ -694,6 +694,114 @@ func (m *usageMaintenanceRun) codexComposer(ctx context.Context, current monitor
 	return composer, class.Kind == ops.PaneKindAgentPrefix+"codex" && class.State == ops.PaneStateStable && !class.Background
 }
 
+// codexQuitCommand is Codex's exit command as the Worker types it
+// (QuitUsageMonitor).
+const codexQuitCommand = "/quit"
+
+// codexQuitPopup is the row of Codex's own command list for the exit
+// command, which Codex shows while the editor holds it: the command, two or
+// more spaces and its description (measured with Codex 0.180: "› /quit  exit
+// Codex").
+var codexQuitPopup = regexp.MustCompile(`^` + regexp.QuoteMeta(codexComposerPrompt+codexQuitCommand) + ` {2,}\S`)
+
+// codexQuitDraft accepts a Codex editor that holds exactly the Worker's exit
+// command and nothing else: the editor row is the prompt and the command
+// with the cursor right after it, Codex's own command row for it stands
+// directly above the editor row or one rule row above it, and no other row
+// of the screen reads the same as the editor row. A rule under the editor
+// may follow or not (Codex draws none in one of its layouts). It returns the
+// cursor and the row.
+func codexQuitDraft(screen ops.Screen) (ops.Cursor, string, bool) {
+	c := screen.Cursor
+	if c == nil || c.Row < 1 || c.Row >= len(screen.Lines) || len(screen.Lines) != screen.Height {
+		return ops.Cursor{}, "", false
+	}
+	row := strings.TrimRight(screen.Lines[c.Row], " ")
+	if row != codexComposerPrompt+codexQuitCommand || c.Col != utf8.RuneCountInString(codexComposerPrompt)+len(codexQuitCommand) {
+		return ops.Cursor{}, "", false
+	}
+	for i, other := range screen.Lines {
+		if i != c.Row && strings.TrimRight(other, " ") == row {
+			return ops.Cursor{}, "", false
+		}
+	}
+	above := c.Row - 1
+	if rule := strings.TrimSpace(screen.Lines[above]); rule != "" && strings.Trim(rule, "─") == "" {
+		above--
+	}
+	if above < 0 || !codexQuitPopup.MatchString(screen.Lines[above]) {
+		return ops.Cursor{}, "", false
+	}
+	return *c, row, true
+}
+
+// codexQuitLeftover reports whether this Worker's own receipt shows that an
+// earlier attempt may have typed the exit command into exactly this Codex
+// process and never saw it leave. The receipt is the one a restart wrote
+// right before its keys ("restarting", which a refused key sets back to
+// "installed"), for this conversation in this pane, never confirmed (no new
+// binding): it still says "restarting", or a later attempt found the very
+// process of its old binding still running the old release and set it back
+// to "installed" with Rearmed. The old binding names the Codex process by
+// its pid and birth and the pane process by its pid; nothing else of the
+// earlier attempt is kept.
+func (m *usageMaintenanceRun) codexQuitLeftover(current monitorSession, plan codexRestartPlan) bool {
+	r := m.receipt
+	binding := current.process.binding(current.session, current.pane, "codex")
+	return binding != "" && r.OldBinding == binding && r.NewBinding == "" && r.Pane == maintenancePane(current) &&
+		r.Conversation != "" && r.Conversation == plan.native && r.Executable != "" &&
+		(r.Phase == "restarting" || r.Phase == "installed" && r.Rearmed)
+}
+
+// codexQuitRemover takes the Worker's own exit command out of Codex's
+// editor (tmux.Host.RemoveUsageMonitorQuit).
+type codexQuitRemover interface {
+	RemoveUsageMonitorQuit(context.Context, term.PaneRef, string, string, ops.Cursor, string) error
+}
+
+// removeOwnCodexQuit takes out of the editor an exit command that an earlier
+// attempt of this Worker typed and whose Enter Codex never took (Worker
+// v0.35.34 and v0.35.35 sent both in one burst, which Codex reads as a
+// paste): every later restart waited for an editor with text. It runs only
+// where the restart waits for nothing but the editor, the editor holds
+// exactly that command (codexQuitDraft) and the receipt shows it was this
+// Worker's (codexQuitLeftover). The same command typed by a person, or any
+// other text, stays. The keys are sent under the store's write lock, for the
+// verified process of a session that is unattended and allows ordinary
+// input, under the guard of the exit command itself. It reports whether the
+// keys were sent.
+func (m *usageMaintenanceRun) removeOwnCodexQuit(ctx context.Context, holder interface {
+	HoldWrites(context.Context) (func(), error)
+}, original monitorSession, plan codexRestartPlan, shared func(context.Context, string) bool) bool {
+	remover, ok := m.host.(codexQuitRemover)
+	if !ok || !m.codexQuitLeftover(original, plan) {
+		return false
+	}
+	release, err := holder.HoldWrites(ctx)
+	if err != nil {
+		return false
+	}
+	defer release()
+	current, reason := m.locate(ctx, true)
+	if reason != "" || current.process != original.process || !current.pane.Same(original.pane) || current.session.Name != original.session.Name ||
+		agentdetect.ProcessBirth(current.process.pid) != current.process.birth || !m.executor.monitorUnattended(ctx, current) ||
+		!shared(ctx, current.session.Name) || !m.codexQuitLeftover(current, plan) {
+		return false
+	}
+	screen, err := m.host.UsageMonitorSnapshot(ctx, current.pane)
+	if err != nil {
+		return false
+	}
+	cursor, row, ok := codexQuitDraft(screen)
+	if !ok {
+		return false
+	}
+	if class := m.executor.classify.Classify(ctx, agentdetect.Input{Command: current.pane.Command, PID: current.pane.PID, Screen: screen}); class.Kind != ops.PaneKindAgentPrefix+"codex" {
+		return false
+	}
+	return remover.RemoveUsageMonitorQuit(ctx, current.pane, current.session.HostID, current.session.Name, cursor, row) == nil
+}
+
 // restartCodex is called after the installation holds a newer version than
 // the running process. It returns the installed result unchanged when no
 // verified restart is possible, and resumed only after the new process of
@@ -770,6 +878,21 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		return current, composer, true
 	}
 	current, composer, ok := verify()
+	if !ok && screen && m.removeOwnCodexQuit(ctx, holder, original, plan, shared) {
+		// The Worker's own exit command left by an earlier attempt is out
+		// of the editor: the restart goes on once the editor shows it
+		// empty, under all its checks.
+		wait, stop := context.WithTimeout(ctx, 3*time.Second)
+		for !ok && screen && wait.Err() == nil {
+			select {
+			case <-wait.Done():
+			case <-time.After(150 * time.Millisecond):
+				screen = false
+				current, composer, ok = verify()
+			}
+		}
+		stop()
+	}
 	if !ok {
 		if screen {
 			return m.waiting(result, "wait_screen")

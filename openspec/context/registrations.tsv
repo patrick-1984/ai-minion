@@ -245,6 +245,7 @@ feature:diag.read.v1	internal/proto/diag.go FeatureDiagReadV1
 feature:diag.report.v1	internal/proto/diag.go FeatureDiagReportV1
 feature:enroll.code	internal/proto/features.go FeatureEnrollCode
 feature:files.v1	internal/proto/features.go FeatureFilesV1
+feature:files.worker_grant.v1	internal/proto/features.go FeatureFilesWorkerGrantV1
 feature:files.worker_scope.v1	internal/proto/features.go FeatureFilesWorkerScopeV1
 feature:harness.updates.v1	internal/proto/features.go FeatureHarnessUpdatesV1
 feature:hub.policy.v1	internal/proto/features.go FeatureHubPolicyV1

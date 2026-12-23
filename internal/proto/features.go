@@ -147,6 +147,11 @@ const (
 	// with that folder (the Android app build) that announces FeatureFilesV1.
 	FeatureFilesWorkerScopeV1 = "files.worker_scope.v1"
 
+	// FeatureFilesWorkerGrantV1: the Android Worker also serves file_pull
+	// with area minion_files, and enforces the file flags of direct grants
+	// with an all-sessions target on its Minion files folder.
+	FeatureFilesWorkerGrantV1 = "files.worker_grant.v1"
+
 	// FeatureHubPolicyV1: the Worker accepts the Hub's private control frame
 	// HubPolicyApply (TypeHubPolicyApply) on its authenticated link, persists
 	// the device's Hub policy for its app and acknowledges it (D10). Announced

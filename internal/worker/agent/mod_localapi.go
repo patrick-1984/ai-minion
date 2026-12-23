@@ -298,6 +298,11 @@ func (l localExecutor) Execute(ctx context.Context, rq localapi.Request, progres
 			if f == proto.FeatureRDPForward && ops.RDPClientOp(base) && !l.rdpDisabled {
 				continue
 			}
+			if f == proto.FeatureFilesWorkerGrantV1 && ops.IsWorkerScopedFileOp(base, rq.Args) && l.ex.filesAnnounced() {
+				// The local caller can forward this area even if it has no
+				// Minion files folder of its own.
+				continue
+			}
 			if !proto.HasFeature(have, f) {
 				return nil, l.protoError(base, apiErr(proto.CodeUnsupportedOp, "", fmt.Sprintf("this Worker does not announce the feature %q that %s needs; nothing was sent", f, base)))
 			}

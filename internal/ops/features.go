@@ -47,6 +47,9 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 		return []string{proto.FeatureAnswerReviewed}
 	case OpFileList, OpFilePull, OpFilePush:
 		if IsWorkerScopedFileOp(op, args) {
+			if op == OpFilePull {
+				return []string{proto.FeatureFilesV1, proto.FeatureFilesWorkerScopeV1, proto.FeatureFilesWorkerGrantV1}
+			}
 			return []string{proto.FeatureFilesV1, proto.FeatureFilesWorkerScopeV1}
 		}
 		return []string{proto.FeatureFilesV1}
@@ -146,6 +149,11 @@ func RequiredFeatures(op string, args json.RawMessage) []string {
 func LocalRequiredFeatures(op string, args json.RawMessage) []string {
 	if RDPClientOp(op) {
 		return []string{proto.FeatureRDPForward}
+	}
+	if IsWorkerScopedFileOp(op, args) {
+		// The daemon must handle the area and forward it intact. The Hub
+		// checks the remote Worker's separate target capabilities.
+		return []string{proto.FeatureFilesV1, proto.FeatureFilesWorkerGrantV1}
 	}
 	if IsAppInstallOp(op) {
 		// An app op that names a Worker is sent on by the local daemon (the

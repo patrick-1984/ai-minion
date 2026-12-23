@@ -638,3 +638,161 @@ func TestHarnessUpdatesSwitchReachesPreviewOnlyWorker(t *testing.T) {
 		t.Fatal("Off did not arrive")
 	}
 }
+
+// The editor that holds exactly the Worker's exit command and nothing else,
+// with Codex's own command row for it above (measured with Codex 0.180, in
+// the layout with rules and in the one without).
+func TestCodexQuitDraft(t *testing.T) {
+	screen := func(row int, col int, lines ...string) ops.Screen {
+		return ops.Screen{Height: len(lines), Lines: lines, Cursor: &ops.Cursor{Row: row, Col: col}}
+	}
+	rule, popup, status := strings.Repeat("─", 40), "› /quit  exit Codex", "  GPT-6.3 Astra medium · /path"
+	for name, s := range map[string]ops.Screen{
+		"with rules":    screen(3, 7, "Codex", popup, rule, "› /quit   ", rule, status, ""),
+		"without rules": screen(2, 7, "Codex", popup, "› /quit", "", status, ""),
+		"popup above":   screen(2, 7, "Codex", popup, "› /quit", rule, status),
+	} {
+		if cursor, row, ok := codexQuitDraft(s); !ok || row != "› /quit" || cursor != *s.Cursor {
+			t.Errorf("%s: the exit command was not recognised: %v %q %v", name, cursor, row, ok)
+		}
+	}
+	for name, s := range map[string]ops.Screen{
+		"no popup":                  screen(3, 7, "Codex", "", rule, "› /quit", rule, status),
+		"popup too high":            screen(4, 7, "Codex", popup, rule, "earlier", "› /quit", status),
+		"popup of another":          screen(2, 7, "Codex", "› /quiz  quiz Codex", "› /quit", "", status),
+		"popup without description": screen(2, 7, "Codex", "› /quit", "Codex", "› /quit", status),
+		"more text":                 screen(2, 8, "Codex", popup, "› /quit!", "", status),
+		"cursor elsewhere":          screen(2, 5, "Codex", popup, "› /quit", "", status),
+		"a line break":              screen(3, 2, "Codex", popup, "› /quit", "  ", status),
+		"the same above":            screen(3, 7, "› /quit", popup, rule, "› /quit", status),
+		"no editor":                 screen(2, 7, "Codex", popup, "$ /quit", "", status),
+	} {
+		if _, _, ok := codexQuitDraft(s); ok {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+}
+
+// Worker v0.35.35 typed Codex's exit command and its Enter in one burst;
+// Codex took the Enter as part of a paste and the command stayed in the
+// editor, so every later restart waited for an editor with text. The Worker
+// now removes such a command when its own receipt shows that an earlier
+// attempt typed it into this very Codex process and never saw Codex leave,
+// and restarts in the same attempt. The same command typed by a person, in
+// a session for which this Worker typed nothing, stays where it is.
+func TestUsageMaintenanceCodexRemovesOwnQuitDraft(t *testing.T) {
+	for _, layout := range []string{"rules", "no_rules"} {
+		t.Run(layout, func(t *testing.T) { codexOwnQuitDraft(t, layout == "no_rules") })
+	}
+}
+
+func codexOwnQuitDraft(t *testing.T, noRules bool) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	if noRules {
+		// The layout without rules: the editor, an empty row, the status row.
+		maintenanceTestWrite(t, filepath.Join(home, "codex-no-rule.fixture"), nil, 0o600)
+	}
+	saved, savedLate := codexRestartQuiet, restartLateAfter
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet, restartLateAfter = saved, savedLate })
+	native := ops.UsageID("codex-thread", grant, codexRestartConversation)
+	start := func(name string) string {
+		t.Helper()
+		session := srv.NewSession(name, "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+		srv.WaitFor(session, "$", 5*time.Second)
+		srv.SendKeys(session, launcher, "Enter")
+		srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+		_, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth,
+			Session: name, Pane: before.pane.ID, Harness: "codex", NativeID: native, Kind: "session_start", Created: before.session.Created.Unix(), At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		return session
+	}
+	quits := func() int {
+		raw, _ := os.ReadFile(filepath.Join(home, "quit.fixture"))
+		return strings.Count(string(raw), "\n")
+	}
+	person, left := start("codex-person"), start("codex-left")
+	time.Sleep(300 * time.Millisecond)
+
+	// A person typed the command and did not submit it: nothing of this
+	// Worker's is in the editor, the restart waits.
+	srv.SendKeys(person, "/quit")
+	srv.WaitFor(person, "› /quit", 5*time.Second)
+	a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-person")
+	if got := withoutWait(maintenanceAfterInstall(t, ex, owner, a)); got.Status != "installed" || maintenanceTestWait != "wait_screen" ||
+		!strings.Contains(srv.Capture(person), "› /quit") {
+		t.Fatalf("a person's command = %+v (waits for %q), screen:\n%s", got, maintenanceTestWait, srv.Capture(person))
+	}
+
+	// The earlier attempt: the command is typed, and its Enter never
+	// arrives as one. Codex runs on with the command in its editor and the
+	// receipt says "restarting".
+	maintenanceTestWrite(t, filepath.Join(home, "codex-swallow-quit.fixture"), nil, 0o600)
+	a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-left")
+	if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "uncertain" || !strings.Contains(srv.Capture(left), "› /quit") || quits() != 0 {
+		t.Fatalf("the swallowed exit command = %+v, screen:\n%s", got, srv.Capture(left))
+	}
+	if receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID); err != nil || receipt.Phase != "restarting" {
+		t.Fatalf("receipt of the swallowed exit command = %+v, %v", receipt, err)
+	}
+	if err := os.Remove(filepath.Join(home, "codex-swallow-quit.fixture")); err != nil {
+		t.Fatal(err)
+	}
+
+	// A later attempt for the same selection: the old release still runs,
+	// the receipt goes back to "installed", the Worker's own command is
+	// taken out of the editor and Codex restarts on the same conversation.
+	restartLateAfter = 0
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		deadline := time.Now().Add(20 * time.Second)
+		for time.Now().Before(deadline) {
+			raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+			if strings.Contains(string(raw), "resume "+codexRestartConversation+" @"+available) {
+				host, _ := ex.monitorHost()
+				sessions, _ := host.ListUsageSessions(t.Context())
+				for _, s := range sessions {
+					if s.Name != "codex-left" {
+						continue
+					}
+					pane, _ := s.ActivePane()
+					pid := usageDetector.Snapshot(usageProcTimeout).ForegroundPID(t.Context(), pane.Ref.PID, "codex")
+					if p, reason := readMonitorProcess("codex", pid); reason == "" && pid != before.process.pid {
+						_ = state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: pid, ProcessBirth: p.birth, Session: s.Name,
+							Pane: pane.Ref.ID, Harness: "codex", NativeID: native, Kind: "session_start", Created: s.Created.Unix(), At: time.Now()})
+						return
+					}
+				}
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}()
+	a.AttemptID, a.Monitor.ExpiresAt = ops.NewUUIDv7(), time.Now().Add(45*time.Second).UnixMilli()
+	got := maintenanceAfterInstall(t, ex, owner, a)
+	<-done
+	if got.Status != "resumed" || got.RunningVersion != available || got.Binding == "" || quits() != 1 {
+		raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+		t.Fatalf("after the leftover = %+v, /quit submitted %d times, starts %q, screen:\n%s", got, quits(), raw, srv.Capture(left))
+	}
+	if receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID); err != nil || receipt.Phase != "resumed" || !receipt.Rearmed {
+		t.Fatalf("receipt after the restart = %+v, %v", receipt, err)
+	}
+	// The person's command is still there.
+	if !strings.Contains(srv.Capture(person), "› /quit") {
+		t.Fatalf("the person's command was touched:\n%s", srv.Capture(person))
+	}
+}

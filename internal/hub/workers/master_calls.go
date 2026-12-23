@@ -45,6 +45,47 @@ func (a masterAuth) principal(workerID string) authz.Principal {
 	return authz.NewWorkerSessionPrincipal(workerID, a.session, nil, directGrantsOf(a.direct))
 }
 
+func (a masterAuth) devicePrincipal(workerID, target string, action ops.Action) authz.Principal {
+	var grants []store.SessionGrantRow
+	for _, g := range a.direct {
+		if g.TargetWorkerID == target && g.AllowsWorkerAction(action) {
+			grants = append(grants, g)
+		}
+	}
+	return authz.NewWorkerSessionPrincipal(workerID, a.session, nil, directGrantsOf(grants))
+}
+
+func masterDeviceAction(req CallRequest, on Online) ops.Action {
+	if req.Session != "" {
+		return ""
+	}
+	switch {
+	case req.Op == ops.OpFileList || req.Op == ops.OpFilePull:
+		return ops.ActionFileRead
+	case req.Op == ops.OpFilePush:
+		return ops.ActionFileWrite
+	case isAppOp(req.Op) && ManagedAndroidSessionHost(on.Facts):
+		return ops.ActionAppInstall
+	}
+	return ""
+}
+
+// targetPrincipal keeps the terminal reach check for terminal requests.
+// Device requests are decided again on the current grants for that action.
+func (m *MasterControl) targetPrincipal(a masterAuth, req CallRequest) (authz.Principal, error) {
+	workerID := req.Principal.WorkerID
+	if req.Session != "" && a.reach[req.WorkerID][req.Session] ||
+		req.Session == "" && !isFileOp(req.Op) && len(a.reach[req.WorkerID]) != 0 {
+		return a.principal(workerID), nil
+	}
+	if on, ok := m.registry.Get(req.WorkerID); ok && !on.Pending {
+		if action := masterDeviceAction(req, on); action != "" {
+			return a.devicePrincipal(workerID, req.WorkerID, action), nil
+		}
+	}
+	return authz.Principal{}, errMasterDenied
+}
+
 func (s masterScope) add(workerID, name string) {
 	names := s[workerID]
 	if names == nil {
@@ -153,8 +194,9 @@ func masterAuthorityError(err error) error {
 // one store transaction and must be the ones of auth, with a usable one that
 // covers a shared destination session. It returns the principal built from
 // the authority read now, on which the Router decides the request again (the
-// requested action, the owner of the calling Worker).
-func (m *MasterControl) admitMaster(ctx context.Context, c Call, p *masterPending, on Online, session string, auth masterAuth) (authz.Principal, error) {
+// requested action, the owner of the calling Worker). A Worker-scoped
+// action can fence on a wildcard grant instead of a target session.
+func (m *MasterControl) admitMaster(ctx context.Context, c Call, p *masterPending, on Online, req CallRequest, auth masterAuth) (authz.Principal, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, lease, err := m.authorizeLocked(c)
@@ -165,14 +207,17 @@ func (m *MasterControl) admitMaster(ctx context.Context, c Call, p *masterPendin
 		return authz.Principal{}, errMasterDenied
 	}
 	var names []string
-	if session == "" {
+	if req.Session == "" {
 		names = m.events.masterSharedNames(on.WorkerID)
-	} else if m.events.masterShare(on.WorkerID, session) {
-		names = []string{session}
+	} else if m.events.masterShare(on.WorkerID, req.Session) {
+		names = []string{req.Session}
 	}
 	check, cancel := context.WithTimeout(ctx, l.expires.Sub(m.now()))
 	defer cancel()
 	target := &store.MasterTarget{WorkerID: on.WorkerID, OwnerID: on.OwnerID, Sessions: names}
+	if isFileOp(req.Op) || len(names) == 0 {
+		target.WorkerAction = masterDeviceAction(req, on)
+	}
 	// The verified grants decide.
 	direct, err := m.verifiedGrantsLocked(check, lease, target)
 	if err == nil && directDigest(direct, m.now()) != auth.key {
@@ -191,12 +236,15 @@ func (m *MasterControl) admitMaster(ctx context.Context, c Call, p *masterPendin
 	// A database writer can delay the proof. The source's clock and either
 	// live link can change even while the lane lock is held.
 	if live, _, err := m.authorizeLocked(c); err != nil || live != l || !m.liveMasterDestination(on) ||
-		session != "" && !m.events.masterShare(on.WorkerID, session) || check.Err() != nil {
+		req.Session != "" && !m.events.masterShare(on.WorkerID, req.Session) || check.Err() != nil {
 		return authz.Principal{}, errMasterDenied
 	}
 	// The DB decision committed; a later revoke does not synthesize an
 	// outcome for this already admitted request.
 	delete(l.pending, p)
+	if target.WorkerAction != "" {
+		return fresh.devicePrincipal(c.Worker.ID, on.WorkerID, target.WorkerAction), nil
+	}
 	return fresh.principal(c.Worker.ID), nil
 }
 
@@ -272,7 +320,7 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 		out := make([]ops.WorkerInfo, 0, len(list))
 		notListed := 0
 		for _, w := range list {
-			if len(fresh.reach[w.ID]) != 0 && !w.Pending {
+			if !w.Pending && (len(fresh.reach[w.ID]) != 0 || m.canDiscoverAndroidApps(ctx, fresh, c.Worker.ID, w.ID)) {
 				out = append(out, w)
 			} else if !w.Pending {
 				notListed++
@@ -312,16 +360,12 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 		// A transfer outlives this call: its re-decisions read the authority
 		// of the lease again, so a revoked grant, an ended nomination or a
 		// lost lease stops it (BRD 5.6).
-		target, session := req.WorkerID, req.Session
 		req.fileRefresh = func(ctx context.Context) (authz.Principal, error) {
 			fresh, _, err := m.masterAuthority(ctx, c)
 			if err != nil {
 				return authz.Principal{}, err
 			}
-			if !fresh.reach[target][session] {
-				return authz.Principal{}, errMasterDenied
-			}
-			return fresh.principal(c.Worker.ID), nil
+			return m.targetPrincipal(fresh, req)
 		}
 	}
 	if op == ops.OpSendText && len(auth.direct) != 0 {
@@ -351,7 +395,7 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 		m.mu.Unlock()
 	}()
 	req.admit = func(ctx context.Context, on Online) (authz.Principal, error) {
-		return m.admitMaster(ctx, c, pending, on, req.Session, auth)
+		return m.admitMaster(ctx, c, pending, on, req, auth)
 	}
 	// The verified grants that authorize the request at its final admission:
 	// named by the audit event of a write, counted as used when it is
@@ -389,9 +433,10 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 	if isAppWrite(op) {
 		m.recordMasterWrite(ctx, c.Worker.ID, lease.row.SessionName, req, appAuditIDs(appBasis), result, err)
 	}
-	if isAppOp(op) {
+	if isAppWrite(op) {
 		// Decided at the final admission on the apps_install flags of the
-		// verified authority; the answer names no session to filter.
+		// verified authority; the answer names no session to filter. An app
+		// status is a read: it is decided again below before it is answered.
 		return result, err
 	}
 	if op == ops.OpSendText {
@@ -421,10 +466,25 @@ func (m *MasterControl) runMasterCall(ctx context.Context, c Call) (any, error) 
 		}
 		return ops.SessionsListResult{Sessions: sessions}, nil
 	}
-	if !fresh.reach[req.WorkerID][req.Session] {
-		return nil, errMasterDenied
+	p, err := m.targetPrincipal(fresh, req)
+	if err != nil {
+		return nil, err
+	}
+	if req.Session == "" || isAppOp(op) {
+		if err := m.router.Redecide(ctx, p, req); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
+}
+
+func (m *MasterControl) canDiscoverAndroidApps(ctx context.Context, a masterAuth, source, target string) bool {
+	on, ok := m.registry.Get(target)
+	if !ok || !ManagedAndroidSessionHost(on.Facts) || !on.HasFeature(proto.FeatureAppInstallV1) {
+		return false
+	}
+	p := a.devicePrincipal(source, target, ops.ActionAppInstall)
+	return m.router.az.Decide(ctx, p, ops.MustActionSet(ops.ActionAppInstall), authz.WorkerResource{ID: target}) == nil
 }
 
 // masterReadRecheck is how often a running verified read is re-checked; D5
@@ -457,13 +517,12 @@ func (m *MasterControl) recheckRead(ctx context.Context, c Call, req CallRequest
 			case <-t.C:
 			}
 			fresh, _, err := m.masterAuthority(ctx, c)
-			reached := req.Session == "" && len(fresh.reach[req.WorkerID]) != 0 ||
-				req.Session != "" && fresh.reach[req.WorkerID][req.Session]
-			if err == nil && !reached {
-				err = errMasterDenied
-			}
 			if err == nil {
-				err = m.router.Redecide(ctx, fresh.principal(c.Worker.ID), req)
+				var p authz.Principal
+				p, err = m.targetPrincipal(fresh, req)
+				if err == nil {
+					err = m.router.Redecide(ctx, p, req)
+				}
 			}
 			if ctx.Err() != nil {
 				return

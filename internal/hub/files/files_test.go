@@ -472,6 +472,24 @@ func TestPushIntoMinionFilesIsDecidedOnTheWorker(t *testing.T) {
 	}
 }
 
+func TestPullFromMinionFilesIsDecidedOnTheWorker(t *testing.T) {
+	hs := newHarness(t, http.NotFoundHandler(), nil)
+	args := ops.FilePullArgs{Target: ops.Target{WorkerID: targetWorker}, Area: ops.FileAreaMinionFiles, Path: "example.apk"}
+	d, err := hs.svc.AdmitFile(t.Context(), workers.FileCall{Principal: hs.who, Op: ops.OpFilePull, WorkerID: targetWorker, Args: args})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, ok := hs.az.last.Load().(authz.WorkerResource); !ok || res.ID != targetWorker {
+		t.Fatalf("decided on %#v, want the Worker", hs.az.last.Load())
+	}
+	sent := d.Args.(ops.FilePullArgs)
+	r := hs.st.row(sent.TransferID)
+	if sent.Area != args.Area || sent.Path != args.Path || sent.LegToken == "" ||
+		r.TargetWorkerID != targetWorker || r.TargetSession != "" || r.Direction != ops.FileDirectionPull {
+		t.Fatalf("dispatch area=%q path=%q, transfer=%+v", sent.Area, sent.Path, r)
+	}
+}
+
 // A receiver can publish the file before the relay loses its receipt.
 // Preserve that uncertainty: a failed-not-sent record could prompt a retry.
 func TestPushUnreadableReceiptAfterPublicationGate(t *testing.T) {

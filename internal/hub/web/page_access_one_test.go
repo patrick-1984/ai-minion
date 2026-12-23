@@ -20,6 +20,7 @@ func oneMatrix(converted bool) ops.AccessMatrixResult {
 		Workers: []ops.AccessWorkerFacts{
 			{WorkerID: "wL", WorkerName: "linux-pc", Owner: "alice", Online: true, Shares: 0, SharesKnown: true, PeopleAndKeys: true},
 			{WorkerID: "wP", WorkerName: "phone", Owner: "alice", PeopleAndKeys: false, GrantsIn: 2},
+			{WorkerID: "wT", WorkerName: "tablet", Owner: "alice", Online: true, Shares: 0, SharesKnown: true, NoSessions: true, PeopleAndKeys: true, GrantsIn: 1},
 			{WorkerID: "wW", WorkerName: "work-with-a-really-long-name-for-the-layout", Owner: "alice", Online: true, Shares: 2, SharesKnown: true,
 				Sessions: []string{"boss", "wb-3"}, PeopleAndKeys: true, GrantsOut: 1},
 		}}
@@ -43,8 +44,12 @@ func TestAccessPageWorkersSection(t *testing.T) {
 		// scope, where a Worker of another owner is found.
 		`! linux-pc shares no session: no session of another Worker can read or type on it until it shares one. <a href="/workers/wL?scope=all">Open sharing of linux-pc</a>`,
 		`! No grant reaches linux-pc. <a href="/access?to=wL#add-access">Add access to linux-pc</a>`,
+		// A Worker that shares everything and has no session yet is told
+		// apart from one that shares none of its sessions.
+		`<td data-label="Shares">0 sessions <span class="access-warn-mark" title="has no session yet">!</span></td>`,
+		`! tablet has no session yet: it shares every session, also new ones, but none is running. Start one with New session on its Worker page; sessions of other Workers can then read or type on it. <a href="/workers/wT?scope=all">Open tablet</a>`,
 		`"People and API keys" is about persons: the browser, and the command line or MCP with an API key. It never lets a session in.`)
-	mustNotHave(t, body, "No grant reaches phone", "No grant reaches work", "phone shares no session", "This Hub still runs on the old rules")
+	mustNotHave(t, body, "No grant reaches phone", "No grant reaches work", "phone shares no session", "tablet shares no session", "This Hub still runs on the old rules")
 	// Anyone else reads the switch.
 	user := get(t, s, pathAccess, "X-Test-Session", ownerHeader).Body.String()
 	mustHave(t, user, `<span class="access-people-state">may use its sessions</span>`, `<span class="access-people-state">off</span>`,
@@ -125,14 +130,12 @@ func TestAccessPageAddAccessForm(t *testing.T) {
 	form := url.Values{"source_scope": {"session"}, "source_session": {"wW|wb-3"}, "target_scope": {"worker"},
 		"target_workers": {"wL", "wP"}, "level": {"control"}, "apps_install": {"1"}}
 	sum := post(t, s, pathAccessGrants+"/summary", adminHeader, form).Body.String()
-	mustHave(t, sum, "linux-pc shares no session now. The grant is saved and reaches nothing until linux-pc shares a session.",
+	mustHave(t, sum, "linux-pc shares no terminal sessions now. The saved grant covers future shared terminals.",
 		"phone is offline: what it shares is not known.", "Install apps works without a shared session.")
-	// A grant tied to a terminal installs through the verified path, which
-	// needs a shared session of the target: no such promise.
+	// A wildcard Android grant works for installs on the verified path.
 	form.Set("verified", "1")
 	sum = post(t, s, pathAccessGrants+"/summary", adminHeader, form).Body.String()
-	mustHave(t, sum, "linux-pc shares no session now.")
-	mustNotHave(t, sum, "Install apps works without a shared session.")
+	mustHave(t, sum, "linux-pc shares no terminal sessions now.", "Install apps works without a shared session.")
 	form.Del("verified")
 	form.Del("apps_install")
 	form.Set("pipe", "1")
@@ -370,7 +373,7 @@ func TestAccessPageWhyForAWholeWorker(t *testing.T) {
 		`<p class="access-why-all"><strong>Both ✘ have to be fixed.</strong></p>`,
 		`<li class="access-why-info" data-check="people" data-state="info"`, `<span class="access-why-id">People</span>`,
 		`<p class="access-why-note">i Install apps works on the Worker itself, without a shared session.</p>`,
-		`<li data-grant="g9"><span class="access-why-grant-level">Control</span> <span class="chip">◇ Claimed</span> <span class="chip grant-imported">imported from Minion control</span> <span class="access-why-grant-reach">gives nothing now: the session is not shared</span> <span class="muted">install apps, pipe</span> <span class="muted">serves read, prompts, typing and the pipe</span></li>`)
+		`<li data-grant="g9"><span class="access-why-grant-level">Control</span> <span class="chip">◇ Claimed</span> <span class="chip grant-imported">imported from Minion control</span> <span class="access-why-grant-reach">reaches no shared terminal now: the session is not shared</span> <span class="muted">install apps, pipe</span> <span class="muted">serves read, prompts, typing and the pipe</span></li>`)
 	if strings.Count(why, "access-why-first") != 1 {
 		t.Error("exactly one check is the first blocker")
 	}

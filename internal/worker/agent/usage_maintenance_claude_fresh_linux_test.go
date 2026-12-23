@@ -477,3 +477,294 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 		})
 	}
 }
+
+// What a plain shell ran: the job it started, reduced to "claude" and the
+// job's own options.
+func TestPlainShellInvocation(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want string
+	}{
+		{[]string{"claude"}, "claude"},
+		{[]string{"claude", "--model", "opus"}, "claude --model opus"},
+		// A wrapper that replaced itself by the program: its path stays.
+		{[]string{"/home/example/.local/bin/claude", "--settings", "/opt/x/claude-settings.json"}, "/home/example/.local/bin/claude --settings /opt/x/claude-settings.json"},
+		{[]string{"./claude"}, ""},
+		{[]string{"bin/claude"}, ""},
+		{[]string{"/opt/wb/../bin/claude"}, ""},
+		{[]string{"/opt/wb/claude-dev"}, ""},
+		// A wrapper script that stays between the shell and the program.
+		{[]string{"bash", "/opt/wb/bin/claude"}, ""},
+		{[]string{"/bin/bash", "/opt/wb/bin/claude", "--effort", "high"}, ""},
+		{nil, ""},
+	} {
+		words, ok := plainShellInvocation(tc.args)
+		if got := strings.Join(words, " "); ok != (tc.want != "") || got != tc.want {
+			t.Errorf("%q = %q %v, want %q", tc.args, got, ok, tc.want)
+		}
+	}
+	// A line an earlier restart typed is typed again unchanged; another
+	// conversation or --continue is not.
+	const id = "5231dc71-a003-4bc4-9ae9-64efd85d1014"
+	keeps := claudeStartOptions{model: "haiku", effort: "medium"}
+	again := "claude --resume " + id + " --model haiku --effort medium"
+	if line, wait := (claudeFreshStart{invocation: again}).line(id, keeps); wait != "" || line != again {
+		t.Errorf("the line of an earlier restart = %q, %q", line, wait)
+	}
+	if line, wait := (claudeFreshStart{invocation: "claude --model haiku --effort medium --resume " + id}).line(id, keeps); wait != "" ||
+		line != "claude --model haiku --effort medium --resume "+id {
+		t.Errorf("a resume after the options = %q, %q", line, wait)
+	}
+	for _, invocation := range []string{"claude --resume ebcf1a65-b9f8-4656-8ca0-646e581ff55b", "claude --continue"} {
+		if line, wait := (claudeFreshStart{invocation: invocation}).line(id, keeps); wait != "wait_start_command" || line != "" {
+			t.Errorf("%q: line %q, waits for %q", invocation, line, wait)
+		}
+	}
+}
+
+// A terminal that runs tmux's default shell (no start command), into which
+// the person typed claude: Claude Code is that shell's job. Without Claude
+// Code's own restart offer, Claude Code leaves by its exit command and the
+// same shell gets the command line it ran, with the held conversation, the
+// model and the effort, typed once: plain "claude", with options of its own
+// (options), through a wrapper that replaced itself by the program and added
+// its defaults (wrapper), or the line an earlier restart of this kind typed,
+// which is typed unchanged (again); the program's own path is typed back
+// as it was started. Nothing is typed when that line names another model
+// (other_model), another conversation (other_conversation) or the most
+// recent one (continue), when the shell is in another directory than Claude
+// Code (other_dir), when the shell is no bash or zsh (sh_shell), or when the
+// shell, after Claude Code left, reads a line itself instead of being at its
+// prompt (read_after: Claude Code leaves, the line is not typed).
+func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
+	const thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+	const other = "ebcf1a65-b9f8-4656-8ca0-646e581ff55b"
+	for _, tc := range []struct{ name, typed, wanted, reason, start string }{
+		{"plain", "claude", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		{"options", "claude --permission-mode auto", "resumed", "", "--permission-mode auto --resume " + thread + " --model haiku --effort medium"},
+		{"wrapper", "claude", "resumed", "", "--model haiku --effort medium --resume " + thread},
+		{"again", "claude --resume " + thread + " --model haiku --effort medium", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		{"other_model", "claude --model opus --effort medium", "installed", "wait_start_model", ""},
+		{"other_conversation", "claude --resume " + other, "installed", "wait_start_command", ""},
+		{"continue", "claude --continue", "installed", "wait_start_command", ""},
+		{"other_dir", `cd / && (cd "$HOME" && exec claude)`, "installed", "wait_start_shape", ""},
+		{"sh_shell", "claude", "installed", "wait_start_shape", ""},
+		{"read_after", "claude; read answer", "uncertain", "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			maintenanceTestClient(t, func(req *http.Request) (string, bool) {
+				platform := "linux-x64"
+				if runtime.GOARCH == "arm64" {
+					platform = "linux-arm64"
+				}
+				if strings.HasSuffix(req.URL.Path, "/latest") {
+					return maintenanceClaudeNew + "\n", true
+				}
+				for v, data := range map[string][]byte{maintenanceClaudeOld: old, maintenanceClaudeNew: newer} {
+					if strings.HasSuffix(req.URL.Path, "/"+v+"/manifest.json") {
+						return fmt.Sprintf(`{"version":%q,"platforms":{%q:{"checksum":%q}}}`, v, platform, fmt.Sprintf("%x", sha256.Sum256(data))), true
+					}
+				}
+				return "", false
+			})
+			var host *usageMaintenanceTestHost
+			ex, srv := realExecutorWith(t, func(_ *tmuxtest.Server, h term.SessionHost) term.SessionHost {
+				host = &usageMaintenanceTestHost{Host: h.(*tmux.Host)}
+				return host
+			})
+			workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+			home := maintenanceFixtureHome(t, "")
+			profile := filepath.Join(home, ".claude")
+			launcher := filepath.Join(home, ".local", "bin", "claude")
+			versions := filepath.Join(home, ".local", "share", "claude", "versions")
+			maintenanceTestWrite(t, filepath.Join(profile, "settings.json"), []byte(`{"statusLine":{"command":"minion _claude-export"}}`), 0o600)
+			maintenanceTestWrite(t, filepath.Join(profile, ".credentials.json"), []byte("{}"), 0o600)
+			maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+			// The layout with the status row; the session uses Haiku.
+			maintenanceTestWrite(t, filepath.Join(home, "layout-2135.fixture"), nil, 0o600)
+			maintenanceTestWrite(t, filepath.Join(home, "status-row.fixture"), []byte("  Haiku 5.5 medium · project"), 0o600)
+			maintenanceTestWrite(t, filepath.Join(home, "claude-transcripts.fixture"), nil, 0o600)
+			for _, id := range []string{thread, other} {
+				maintenanceTestWrite(t, filepath.Join(profile, "projects", claudeProjectDir(home), id+".jsonl"), []byte("{}\n"), 0o600)
+			}
+			maintenanceTestWrite(t, filepath.Join(versions, maintenanceClaudeOld), old, 0o700)
+			if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(versions, maintenanceClaudeOld), launcher); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Dir(launcher) + ":/usr/bin:/bin"
+			if tc.name == "wrapper" {
+				// Like the workbench wrapper: it adds a default model and
+				// effort only when the command line names none, and replaces
+				// itself by the program.
+				wrapper := filepath.Join(home, "wb", "claude")
+				maintenanceTestWrite(t, wrapper, []byte("#!/bin/bash\nd=()\n"+
+					"case \" $* \" in *\" --model \"*) ;; *) d+=(--model haiku) ;; esac\n"+
+					"case \" $* \" in *\" --effort \"*) ;; *) d+=(--effort medium) ;; esac\n"+
+					"exec \""+launcher+"\" \"${d[@]}\" \"$@\"\n"), 0o700)
+				path = filepath.Dir(wrapper) + ":" + path
+			}
+			// tmux starts its default shell, a login shell, which replaces
+			// itself once by an interactive shell in a clean environment:
+			// the pane process stays, and its start command stays empty.
+			shell := "/bin/bash"
+			if tc.name == "sh_shell" {
+				shell = "/bin/sh"
+			}
+			maintenanceTestWrite(t, filepath.Join(home, ".bash_profile"), []byte(`test -n "$CLEAN" || exec env -i CLEAN=1 HOME=`+home+
+				` PATH=`+path+` TERM=xterm-256color `+shell+` -i`+"\n"), 0o600)
+			for _, option := range [][]string{{"set-option", "-g", "default-shell", "/bin/bash"}, {"set-environment", "-g", "HOME", home}} {
+				if out, err := srv.Tmux(option...); err != nil {
+					t.Fatalf("%q: %v: %s", option, err, out)
+				}
+			}
+			if out, err := srv.Tmux("new-session", "-d", "-s", "maintenance", "-x", "200", "-y", "50", "-c", home); err != nil {
+				t.Fatalf("new session: %v: %s", err, out)
+			}
+			pane := "=maintenance:"
+			// The interactive shell runs, and its prompt is up.
+			eventually(t, func() bool {
+				out, err := srv.Tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
+				if err != nil {
+					return false
+				}
+				raw, _ := os.ReadFile(filepath.Join(procRoot, strings.TrimSpace(out), "cmdline"))
+				return string(raw) == shell+"\x00-i\x00" && strings.Contains(srv.Capture(pane), "$")
+			})
+			srv.SendKeys(pane, tc.typed, "Enter")
+			srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
+			// The scheduled claude update installed the newer release.
+			maintenanceTestWrite(t, filepath.Join(versions, maintenanceClaudeNew), newer, 0o700)
+			if err := os.Symlink(filepath.Join(versions, maintenanceClaudeNew), launcher+".next"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(launcher+".next", launcher); err != nil {
+				t.Fatal(err)
+			}
+			a, before := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")
+			register := func(p monitorProcess, version string) {
+				t.Helper()
+				_, started, _ := cutLast(p.birth, ":")
+				maintenanceTestWrite(t, filepath.Join(profile, "sessions", fmt.Sprint(p.pid)+".json"),
+					fmt.Appendf(nil, `{"pid":%d,"sessionId":%q,"procStart":%q,"version":%q,"status":"idle"}`, p.pid, thread, started, version), 0o600)
+			}
+			writeEvents := func(p monitorSession, kinds ...string) {
+				t.Helper()
+				for _, kind := range kinds {
+					event := store.HarnessEvent{Harness: "claude", Session: p.session.Name, Pane: p.pane.ID, Created: p.session.Created.Unix(),
+						ProcessPID: p.process.pid, ProcessBirth: p.process.birth, NativeID: ops.UsageID("claude-state-session", grant, thread), At: time.Now(), Kind: kind}
+					if kind == "turn_succeeded" {
+						event.Registry, event.SchedulesKnown = map[string]string{}, true
+					}
+					if err := state.RecordHarnessEvent(t.Context(), grant, event); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			// The process holds the thread (for other_conversation: after
+			// its clear command).
+			register(before.process, maintenanceClaudeOld)
+			writeEvents(before, "turn_succeeded", "heartbeat")
+			// Stands in for the lifecycle hooks of the restarted process.
+			done, stop := make(chan struct{}), make(chan struct{})
+			go func() {
+				defer close(done)
+				deadline := time.Now().Add(30 * time.Second)
+				for time.Now().Before(deadline) {
+					select {
+					case <-stop:
+						return
+					default:
+					}
+					raw, _ := os.ReadFile(filepath.Join(home, "claude-start.fixture"))
+					if strings.Contains(string(raw), "@"+maintenanceClaudeNew) {
+						sessions, _ := host.ListUsageSessions(t.Context())
+						for _, s := range sessions {
+							if s.Name != "maintenance" {
+								continue
+							}
+							p, _ := s.ActivePane()
+							pid := usageDetector.Snapshot(usageProcTimeout).ForegroundPID(t.Context(), p.Ref.PID, "claude")
+							if proc, reason := readMonitorProcess("claude", pid); reason == "" {
+								register(proc, maintenanceClaudeNew)
+								writeEvents(monitorSession{session: s, pane: p.Ref, process: proc}, "session_start", "turn_succeeded", "heartbeat")
+								return
+							}
+						}
+					}
+					time.Sleep(100 * time.Millisecond)
+				}
+			}()
+			got := maintenanceTestCall(t, ex, owner, a)
+			close(stop)
+			<-done
+			starts := func() []string {
+				raw, _ := os.ReadFile(filepath.Join(home, "claude-start.fixture"))
+				var lines []string
+				for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+					if strings.HasSuffix(line, "@"+maintenanceClaudeNew) {
+						lines = append(lines, line)
+					}
+				}
+				return lines
+			}
+			if got.Status != tc.wanted || got.Reason != tc.reason {
+				t.Fatalf("result = %+v, want %s %s; starts %q, screen:\n%s", got, tc.wanted, tc.reason, starts(), srv.Capture(pane))
+			}
+			if tc.name == "read_after" {
+				// Claude Code left; the shell's read builtin took the
+				// terminal and got nothing.
+				assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), true, "/exit\n")
+				if history, err := srv.Tmux("capture-pane", "-p", "-J", "-S", "-200", "-t", pane); err != nil || strings.Contains(history, "--resume") || len(starts()) != 0 {
+					t.Fatalf("a command line was typed into a read (%v):\n%s", err, history)
+				}
+				return
+			}
+			if tc.wanted != "resumed" {
+				assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), false, "")
+				if lines := starts(); len(lines) != 0 {
+					t.Fatalf("Claude Code was started again: %q", lines)
+				}
+				return
+			}
+			assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), true, "/exit\n")
+			_, after := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")
+			image, err := os.Readlink(filepath.Join(procRoot, fmt.Sprint(after.process.pid), "exe"))
+			if err != nil || image != filepath.Join(versions, maintenanceClaudeNew) || got.Binding == "" || after.pane.ID != before.pane.ID {
+				t.Fatalf("the resumed process runs %q: %+v", image, got)
+			}
+			// The same shell started it, once, with the conversation, the
+			// model and the effort.
+			if lines := starts(); len(lines) != 1 || lines[0] != tc.start+" @"+maintenanceClaudeNew || after.pane.PID != before.pane.PID ||
+				after.process.pid == before.process.pid {
+				t.Fatalf("starts on the new release = %q, want %q; pane process %d, before %d", lines, tc.start, after.pane.PID, before.pane.PID)
+			}
+			receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+			if err != nil || receipt.Phase != "resumed" || receipt.Model != "haiku" || receipt.Effort != "medium" {
+				t.Fatalf("receipt = %+v, %v", receipt, err)
+			}
+			// The next update finds the same kind of pane, and its shell
+			// would get the line it ran this time, unchanged.
+			after.starts = host
+			again, wait := claudeShellStart(t.Context(), after)
+			if wait != "" || again.shell.PID != before.pane.PID || again.start != "" {
+				t.Fatalf("the restarted pane is not recognised: %+v, %q", again, wait)
+			}
+			command := "claude"
+			if tc.name == "wrapper" {
+				// The wrapper replaced itself by the program: its path is typed.
+				command = launcher
+			}
+			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", effort: "medium"}); wait != "" || line != command+" "+tc.start {
+				t.Fatalf("the next line = %q, %q", line, wait)
+			}
+			if _, detail := readClaudeMaintenance(t.Context(), after); detail != "" {
+				t.Fatalf("the restarted pane is not maintained: %s", detail)
+			}
+		})
+	}
+}

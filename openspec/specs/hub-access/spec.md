@@ -331,3 +331,25 @@ The Hub SHALL allow new sessions in the private tmux server of the Minion Androi
 [Source](../../../internal/hub/workers/hidden.go) · [TestFreshOwnerCanCreateSessionOnManagedAndroid](../../../internal/hub/workers/hidden_test.go)
 
 <!-- transition {"id":"hub-access.android-default-create","from":"hub.online","to":"hub.online","actor":"owner","event":"create-android-session","outcome":"routed","stay":"The Worker continues to report its private session host.","expect":{"sessionCreateRouted":true,"sessionsHidden":true,"newSessionRefused":false},"source":["code:internal/hub/workers/hidden.go","op:session_create"],"paths":["internal/hub/workers/route.go"],"test":"internal/hub/workers/hidden_test.go::TestFreshOwnerCanCreateSessionOnManagedAndroid","via":["test"],"logs":[],"noLog":"The Router fixture observes the dispatch and Worker list."} -->
+
+### Requirement: Admit Android device operations at their actual scope
+
+Verified Android app operations SHALL be able to use a current wildcard Control grant with the app-install flag independently of target terminal sharing. Terminal reads SHALL continue to require a shared session.
+
+#### Scenario: A verified app grant reaches an Android Worker that has no shared terminal
+
+- **WHEN** a verified caller requests app installation with a current wildcard Control grant with Install apps
+- **THEN** the Android Worker can be discovered and the request is routed without a target session. Terminal reads continue to require a shared session.
+
+[Source](../../../internal/hub/workers/master_calls.go) · [TestVerifiedAppInstallOnEmptyAndroidWorker](../../../internal/hub/workers/master_app_install_test.go)
+
+<!-- transition {"id":"hub-access.android-app-grant","from":"hub.online","to":"hub.online","actor":"worker","event":"install-on-empty-android","outcome":"routed","stay":"Device admission leaves terminal sharing in force.","expect":{"appInstallRouted":true,"unsharedTerminalRead":false},"source":["code:internal/hub/workers/master_calls.go","op:app_install"],"paths":["internal/hub/store/session_grant_bound.go"],"test":"internal/hub/workers/master_app_install_test.go::TestVerifiedAppInstallOnEmptyAndroidWorker","via":["test"],"logs":[],"noLog":"The fixture observes routing and terminal refusal; it does not install an application."} -->
+
+#### Scenario: An app status is decided again before it is answered
+
+- **WHEN** a verified caller's app_install_status succeeds on the Android Worker after its Install apps flag was cleared
+- **THEN** the Hub decides the status again on the current authority, at the scope chosen at admission, and refuses the answer; app installs and cancels keep the decision of their final admission.
+
+[Source](../../../internal/hub/workers/master_calls.go) · [TestVerifiedAppStatusIsDecidedAgainAtReply](../../../internal/hub/workers/master_app_install_test.go)
+
+<!-- transition {"id":"hub-access.android-app-status-recheck","from":"hub.online","to":"hub.online","actor":"worker","event":"app-status-reply","outcome":"refused","stay":"The status answer is withheld; nothing changes on the device.","expect":{"statusWithFlag":true,"statusAfterFlagCleared":false},"source":["code:internal/hub/workers/master_calls.go","op:app_install_status"],"paths":["internal/hub/workers/route.go"],"test":"internal/hub/workers/master_app_install_test.go::TestVerifiedAppStatusIsDecidedAgainAtReply","via":["test"],"logs":[],"noLog":"The fixture gates the reply and reads the call's answer."} -->

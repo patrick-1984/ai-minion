@@ -188,3 +188,28 @@ The Hub SHALL report the durable outcome associated with the transfer identifier
 [Source](../../../internal/hub/files/history.go) · [TestHistory](../../../internal/hub/files/files_test.go)
 
 <!-- transition {"id":"hub-file-transfer.transfer-history","from":"hub.signed-in","to":"hub-file-transfer.history-read","actor":"member","event":"history","outcome":"scoped","entry":true,"end":true,"expect":{"owner_rows":1,"unrelated_rows":0,"worker_error":"forbidden"},"source":["code:internal/hub/files/history.go","op:file_transfers_list","web:GET /files/history","cli:file_transfers_list","migration:hub/0043_file_transfer","setting:file_transfer_retention_days"],"paths":["internal/hub/store/file_transfers.go","internal/hub/web/page_files_history.go"],"test":"internal/hub/files/files_test.go::TestHistory","via":["test"],"logs":[],"noLog":"History is a scoped read. The fixture checks rows and status."} -->
+
+### Requirement: Authorize delegated access to the Minion files area
+
+A Worker-scoped Minion files request SHALL require the target's advertised capability and the operation's current authority. A delegated operation SHALL require the matching file flag on a wildcard target grant (Control for push) and an approved Minion Android app as its target. Pulling from the Worker area and delegated file operations SHALL require files.worker_grant.v1. Earlier compatible Workers SHALL keep Worker-area list and push for owners, administrators and scoped unbound API keys.
+
+#### Scenario: A caller pulls without a target terminal
+
+- **WHEN** an authorized caller selects the Minion files area as the source of a pull
+- **THEN** the Hub records the pull against the target Worker and retains the area and target leg in the dispatched arguments.
+
+<!-- transition {"id":"hub-file-transfer.worker-pull","from":"hub.online","to":"hub-file-transfer.admitted","actor":"caller","event":"pull-worker-file","outcome":"admitted","expect":{"area":"minion_files","session":"","direction":"pull"},"source":["code:internal/hub/files/admit.go","feature:files.worker_grant.v1"],"paths":["internal/hub/authz/files.go"],"test":"internal/hub/files/files_test.go::TestPullFromMinionFilesIsDecidedOnTheWorker","via":["test"],"logs":[],"noLog":"The fixture inspects the transfer record and dispatch arguments."} -->
+
+#### Scenario: An older Worker accepts the established list caller
+
+- **WHEN** a Worker with the original Minion files capability receives a list request from its owner or a calling session with a grant
+- **THEN** the Hub routes the owner's list and refuses the delegated list before opening a stream. The delegated list routes when the connected Worker advertises the new capability.
+
+<!-- transition {"id":"hub-file-transfer.worker-files-compat","from":"hub.online","to":"hub.online","actor":"caller","event":"list-worker-files","outcome":"version-checked","stay":"The target connection's capability decides the availability of delegated access.","expect":{"ownerListOnOldWorker":true,"delegatedListOnOldWorker":false,"delegatedListOnNewWorker":true},"source":["code:internal/hub/workers/route.go","feature:files.worker_scope.v1","feature:files.worker_grant.v1"],"paths":["internal/ops/features.go"],"test":"internal/hub/workers/master_app_install_test.go::TestMinionFilesListChecksDelegationCapabilityOnTheCurrentWorker","via":["test"],"logs":[],"noLog":"The fixture checks the selected connection and counts dispatches."} -->
+
+#### Scenario: A session grant reaches Minion files only on the Android app
+
+- **WHEN** a calling session with a wildcard grant and the file flags lists the Minion files area of a Worker that announces the capabilities without being the Minion Android app, or of a pending Android Worker
+- **THEN** the Hub refuses the request before opening a stream and names the cause, while the owner's list on that Worker still routes and the same grant routes on the approved Android app.
+
+<!-- transition {"id":"hub-file-transfer.worker-files-android-only","from":"hub.online","to":"hub.online","actor":"caller","event":"list-worker-files","outcome":"refused","stay":"The target connection's facts and approval decide device access without a session.","expect":{"delegatedListOnAndroid":true,"delegatedListOnOtherWorker":false,"delegatedListOnPendingWorker":false,"ownerListOnOtherWorker":true},"source":["code:internal/hub/workers/route.go","feature:files.worker_grant.v1"],"paths":["internal/hub/workers/hidden.go"],"test":"internal/hub/workers/master_app_install_test.go::TestMinionFilesListChecksDelegationCapabilityOnTheCurrentWorker","via":["test"],"logs":[],"noLog":"The fixture checks the refusal code and counts dispatches."} -->

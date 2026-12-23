@@ -91,7 +91,9 @@ const (
 // (visible); without an OS (older than v0.9.0) it is unknown.
 func newSessionsHost(f transport.WorkerFacts) hostVisibility {
 	switch {
-	case f.SessionHost == transport.SessionHostConPTY:
+	case f.SessionHost == transport.SessionHostConPTY, ManagedAndroidSessionHost(f):
+		// The Android app's own tmux server is hidden by nature, like
+		// ConPTY: a hello without the flag does not make it visible.
 		return hostHidden
 	case f.SessionHost != "":
 		if f.SessionsHidden {

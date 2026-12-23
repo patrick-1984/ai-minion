@@ -6,12 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
@@ -338,17 +341,13 @@ func (h *Host) QuitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, nam
 	if err != nil {
 		return err
 	}
-	named := "#{==:#{session_name}," + formatEscape(name) + "}"
-	guard := func(cursor ops.Cursor, row string) string {
-		composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
-		return "#{==:" + composer + named + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
-	}
+	guard := h.quitGuard(ctx, pane, sid, name, tgt)
 	// Codex reads keys that arrive in one burst as pasted text, in which
 	// Enter is a line break and submits nothing (measured with Codex 0.178
 	// and 0.179: the command stayed in the editor). The command and Enter
 	// are therefore sent apart, each under the guard, the second one for
 	// the editor row that holds exactly the command.
-	const command = "/quit"
+	const command = usageMonitorQuitCommand
 	quoted, err := quoteCommandArg(tgt)
 	if err != nil {
 		return err
@@ -378,7 +377,7 @@ func (h *Host) QuitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, nam
 	// removal the editor does not show, leaves the outcome unknown.
 	clean, stop := context.WithTimeout(context.WithoutCancel(ctx), usageMonitorDraftRemoval)
 	defer stop()
-	erase := "send-keys -t " + quoted + strings.Repeat(" BSpace", len(command))
+	erase := quitErase(quoted)
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	erased := false
@@ -402,6 +401,55 @@ func (h *Host) QuitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, nam
 		case <-tick.C:
 		}
 	}
+}
+
+// usageMonitorQuitCommand is Codex's exit command as QuitUsageMonitor
+// types it.
+const usageMonitorQuitCommand = "/quit"
+
+// quitGuard is the guard of every key of QuitUsageMonitor for an editor row
+// and cursor: the composer predicate (the same pane process, the exact row
+// and cursor, an unattended session) on a single-pane window of a session of
+// that name.
+func (h *Host) quitGuard(ctx context.Context, pane term.PaneRef, sid, name, tgt string) func(ops.Cursor, string) string {
+	named := "#{==:#{session_name}," + formatEscape(name) + "}"
+	return func(cursor ops.Cursor, row string) string {
+		composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
+		return "#{==:" + composer + named + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
+	}
+}
+
+// quitErase takes the exit command out of the editor: exactly as many BSpace
+// as it has characters, in one batch.
+func quitErase(quoted string) string {
+	return "send-keys -t " + quoted + strings.Repeat(" BSpace", len(usageMonitorQuitCommand))
+}
+
+// RemoveUsageMonitorQuit takes Codex's exit command out of its editor the
+// way QuitUsageMonitor does when its Enter cannot be sent, for a command
+// that an earlier QuitUsageMonitor left there: only while the editor row
+// holds exactly the prompt and the command, with the cursor right after it
+// (row and cursor as the caller read them), under the guard of the command
+// itself, checked in the tmux command queue that sends the keys. It sends
+// one batch and types nothing else; nil means the keys were sent, and
+// whether the editor shows the removal is for the caller to read. A refusal
+// (term.ErrPaneChanged) sends nothing.
+func (h *Host) RemoveUsageMonitorQuit(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+	prompt, typed, split := strings.Cut(row, " ")
+	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || row == "" || hasControl(row) ||
+		!split || prompt == "" || typed != usageMonitorQuitCommand || cursor.Col != utf8.RuneCountInString(prompt)+1+len(usageMonitorQuitCommand) ||
+		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
+		return term.ErrPaneChanged
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return err
+	}
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	return h.sendGuarded(ctx, tgt, h.quitGuard(ctx, pane, sid, name, tgt)(cursor, row), quitErase(quoted), "removal of the harness exit command")
 }
 
 // usageMonitorDraftRemoval bounds the removal of a command that was typed
@@ -513,9 +561,43 @@ func (h *Host) sendGuardedLine(ctx context.Context, pane term.PaneRef, predicate
 	return errors.New("tmux did not confirm the " + what)
 }
 
+// UsageMonitorShellPrompt reports whether the pane's terminal is in the
+// mode of a line editor reading a command: canonical mode and echo off, as
+// bash's readline and zsh's line editor set them at a prompt. A program that
+// reads in canonical mode (a read builtin, cat, a shell without line
+// editing) does not qualify. The pane must still have the given pane
+// process. The terminal is opened read-only, never as a controlling
+// terminal and without waiting, only to read its mode. It performs no
+// terminal input.
+func (h *Host) UsageMonitorShellPrompt(ctx context.Context, pane term.PaneRef) bool {
+	if !h.UsageMonitorInputSupported() || checkPaneID(pane.ID) != nil || pane.PID <= 0 {
+		return false
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return false
+	}
+	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, "#{pane_pid} #{pane_tty}")
+	if err != nil {
+		return false
+	}
+	pid, tty, ok := strings.Cut(strings.TrimSuffix(string(out), "\n"), " ")
+	if !ok || pid != strconv.Itoa(pane.PID) || !strings.HasPrefix(tty, "/dev/") || filepath.Clean(tty) != tty || hasControl(tty) {
+		return false
+	}
+	fd, err := unix.Open(tty, unix.O_RDONLY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = unix.Close(fd) }()
+	mode, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	return err == nil && mode.Lflag&(unix.ICANON|unix.ECHO) == 0
+}
+
 // UsageMonitorStart returns the pane's start command, the one that tmux runs
 // again on respawn-pane without a command, and its start directory when
-// this tmux reports one. It performs no terminal input.
+// this tmux reports one. A pane that runs tmux's default shell has none: its
+// start command is "" and ok. It performs no terminal input.
 func (h *Host) UsageMonitorStart(ctx context.Context, pane term.PaneRef) (string, string, bool) {
 	if !h.UsageMonitorInputSupported() || checkPaneID(pane.ID) != nil {
 		return "", "", false
@@ -532,7 +614,7 @@ func (h *Host) UsageMonitorStart(ctx context.Context, pane term.PaneRef) (string
 		return strings.TrimSuffix(string(out), "\n"), true
 	}
 	command, ok := read("#{pane_start_command}")
-	if !ok || command == "" {
+	if !ok {
 		return "", "", false
 	}
 	dir, _ := read("#{pane_start_path}")
