@@ -92,7 +92,8 @@ func startFilesE2E(t *testing.T) *fxE2E {
 type fxWorkerOptions struct {
 	// noFiles starts a Worker without a file transfer end: it announces
 	// neither the file ops nor files.v1, as a v0.23 Worker.
-	noFiles bool
+	noFiles     bool
+	minionFiles string
 	// master announces the master lane (proto.FeatureMasterSessionV1) and
 	// keeps the Hub link in fxWorker.link, for a test that plays the
 	// Worker's master broker on it (files_master_unix_test.go).
@@ -154,6 +155,7 @@ func (e *fxE2E) startWorker(name string, opt fxWorkerOptions, sessions ...string
 			Mode:         func() string { return w.mode.Load().(string) },
 			Floor:        func() *filexfer.Floor { return filexfer.NewFloor(filexfer.FloorConfig{Home: dir, StateDir: dir}) },
 			StateDir:     dir,
+			Confine:      opt.minionFiles,
 			MinFreeBytes: -1,
 			Now:          func() time.Time { return time.Now().Add(time.Duration(w.ahead.Load())) },
 		})

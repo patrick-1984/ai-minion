@@ -22,7 +22,7 @@ The CLI SHALL use the specialized file client for listing and transfer, resolve 
 #### Scenario: Allow an explicit Worker target for Minion files
 
 - **WHEN** an operator supplies a Worker without a session for a compatible Minion files operation
-- **THEN** the wrapper constructs the Worker-scoped file area as distinct from the ordinary session-folder target
+- **THEN** the wrapper constructs the Worker-scoped file area for list, pull or push and preserves it when calling through the local session daemon
 
 [Source](../../../internal/cli/files.go) · [TestFilesWorkerTarget](../../../internal/cli/files_test.go)
 

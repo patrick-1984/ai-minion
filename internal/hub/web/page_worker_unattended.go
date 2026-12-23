@@ -35,7 +35,11 @@ type WorkerUnattendedView struct {
 	// State is where the last change is on the device (D10); "" for none.
 	State string
 	// Admin is whether this person may change it.
-	Admin   bool
+	Admin bool
+	// Refused is why a new session on this Worker is refused now for the
+	// viewer, "" when it is not: the preset allows hidden sessions only
+	// where the Hub setting and the Worker's own choice do.
+	Refused string
 	Results []ActionResult
 }
 
@@ -46,6 +50,9 @@ var workerUnattendedTemplates = sync.OnceValue(func() *template.Template {
 func workerUnattendedView(r *http.Request, t target) WorkerUnattendedView {
 	v := WorkerUnattendedView{WorkerID: t.worker.ID, Worker: t.worker.Name, URL: WorkerUnattendedPath(t.worker.ID),
 		Unattended: t.worker.Unattended, State: t.worker.UnattendedState, Admin: isAdminRequest(r)}
+	if v.Unattended {
+		v.Refused = t.worker.NewSessionRefused
+	}
 	if v.Worker == "" {
 		v.Worker = t.worker.ID
 	}

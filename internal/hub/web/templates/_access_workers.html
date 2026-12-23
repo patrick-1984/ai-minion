@@ -6,7 +6,7 @@
     <tbody>{{range .Rows}}<tr id="access-worker-{{.WorkerID}}" data-worker="{{.WorkerID}}">
       <th scope="row" data-label="Worker"><span class="access-name">{{.WorkerName}}</span>{{if .Pending}} <span class="muted">(waiting for approval)</span>{{end}}</th>
       <td data-label="Owner">{{.Owner}}</td>
-      <td data-label="Shares">{{if not .SharesKnown}}unknown <span class="muted">(offline)</span>{{else if eq .Shares 0}}0 sessions <span class="access-warn-mark" title="shares no session">!</span>{{else if eq .Shares 1}}1 session{{else}}{{.Shares}} sessions{{end}}</td>
+      <td data-label="Shares">{{if not .SharesKnown}}unknown <span class="muted">(offline)</span>{{else if eq .Shares 0}}0 sessions <span class="access-warn-mark" title="{{if .NoSessions}}has no session yet{{else}}shares no session{{end}}">!</span>{{else if eq .Shares 1}}1 session{{else}}{{.Shares}} sessions{{end}}</td>
       <td data-label="People and API keys">{{if $.Admin}}<form hx-post="/access/workers/people" hx-target="#workers" hx-select="#workers" hx-swap="outerHTML" hx-disabled-elt="find button" class="access-people">
         <input type="hidden" name="worker_id" value="{{.WorkerID}}"><input type="hidden" name="if_value" value="{{if .PeopleAndKeys}}on{{else}}off{{end}}"><input type="hidden" name="value" value="{{if .PeopleAndKeys}}off{{else}}on{{end}}">
         <button type="submit" class="btn btn-secondary access-people-switch" id="access-people-{{.WorkerID}}" aria-pressed="{{if .PeopleAndKeys}}true{{else}}false{{end}}" title="{{if .PeopleAndKeys}}Switch off: persons and API keys may no longer use the sessions of {{.WorkerName}}{{else}}Switch on: persons and API keys may use the sessions of {{.WorkerName}}{{end}}">{{if .PeopleAndKeys}}[x] may use its sessions{{else}}[ ] off{{end}}</button>
@@ -17,7 +17,7 @@
   </table></div>
   {{if .Status}}<p class="access-people-status" role="status">{{.Status}}</p>{{end}}{{if .Error}}<p class="form-error" role="alert">{{.Error}}</p>{{end}}
   <ul class="access-warnings">{{range .Rows}}{{if .NoShares}}
-    <li>! {{.WorkerName}} shares no session: no session of another Worker can read or type on it until it shares one. <a href="{{.SharingHref}}">Open sharing of {{.WorkerName}}</a></li>{{end}}{{if .NoGrants}}
+    <li>! {{if .NoSessions}}{{.WorkerName}} has no session yet: it shares every session, also new ones, but none is running. Start one with New session on its Worker page; sessions of other Workers can then read or type on it. <a href="{{.SharingHref}}">Open {{.WorkerName}}</a>{{else}}{{.WorkerName}} shares no session: no session of another Worker can read or type on it until it shares one. <a href="{{.SharingHref}}">Open sharing of {{.WorkerName}}</a>{{end}}</li>{{end}}{{if .NoGrants}}
     <li>! No grant reaches {{.WorkerName}}. <a href="{{.AddHref}}">Add access to {{.WorkerName}}</a></li>{{end}}{{end}}
     <li class="access-note">i "People and API keys" is about persons: the browser, and the command line or MCP with an API key. It never lets a session in. Sessions need a grant, below.</li>
   </ul>{{else if not .Error}}<p class="muted">You may see no Worker yet.</p>{{end}}

@@ -442,7 +442,7 @@ func TestDecideFileWorkerScope(t *testing.T) {
 	if _, _, err := a.DecideFile(ctx, authz.NewAPIKeyPrincipal("alice", everything(ops.ActionRead), ""), ops.FileDirectionPush, w2); err == nil {
 		t.Error("a read-only key pushed into Minion files")
 	}
-	g := ownerGrant("g2", "W2", "", 3)
+	g := ownerGrant("g2", "W2", "build", authz.LevelControl)
 	g.FilesPull, g.FilesPush = true, true
 	p := authz.NewWorkerSessionPrincipal("A1", "main", nil, []authz.DirectGrant{g}).WithFileAcceptances("main", true, nil)
 	if _, _, err := a.DecideFile(ctx, p, ops.FileDirectionPush, w2); err == nil {
@@ -453,5 +453,35 @@ func TestDecideFileWorkerScope(t *testing.T) {
 	}
 	if _, _, err := a.DecideFile(ctx, authz.NewSessionPrincipal("alice"), ops.FileDirectionPush, authz.UserResource{ID: "alice"}); code(t, err) != proto.CodeInvalidArgument {
 		t.Errorf("user resource: %v", err)
+	}
+}
+
+func TestWildcardDirectGrantForMinionFiles(t *testing.T) {
+	a := dgAuthz(grantStore())
+	ctx := t.Context()
+	res := authz.WorkerResource{ID: "W2"}
+	for _, tc := range []struct {
+		name, target string
+		level        int
+		pull, push   bool
+		wantPull     bool
+		wantPush     bool
+	}{
+		{"control", "", authz.LevelControl, true, true, true, true},
+		{"view", "", authz.LevelView, true, true, true, false},
+		{"unflagged", "", authz.LevelControl, false, false, false, false},
+		{"named target", "build", authz.LevelControl, true, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			g := ownerGrant("files", "W2", tc.target, tc.level)
+			g.FilesPull, g.FilesPush = tc.pull, tc.push
+			p := authz.NewWorkerSessionPrincipal("A1", "main", nil, []authz.DirectGrant{g})
+			for dir, allowed := range map[string]bool{ops.FileDirectionPull: tc.wantPull, ops.FileDirectionPush: tc.wantPush} {
+				_, basis, err := a.DecideFile(ctx, p, dir, res)
+				if (err == nil) != allowed || allowed && !slices.Equal(basis.GrantIDs, []string{g.ID}) {
+					t.Errorf("%s: basis=%+v, err=%v, want allowed=%t with grant %s", dir, basis, err, allowed, g.ID)
+				}
+			}
+		})
 	}
 }

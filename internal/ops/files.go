@@ -66,11 +66,11 @@ func IsFileOp(op string) bool {
 	return false
 }
 
-// FileAreaMinionFiles is the Worker-scoped destination of file_list and
-// file_push (AND-17): the Minion files folder of an Android Worker, the
+// FileAreaMinionFiles is the Worker-scoped target of the file ops:
+// the Minion files folder of an Android Worker, the
 // folder its app installs APKs from. It needs no session: a new Worker, one
 // whose sessions are not shared and one whose panes sit in a subfolder all
-// have it. The Worker announces proto.FeatureFilesWorkerScopeV1 for it.
+// have it.
 const FileAreaMinionFiles = "minion_files"
 
 // validateFileArea checks the target of a file op with area: a session
@@ -91,16 +91,16 @@ func validateFileArea(t Target, area string) error {
 	return invalid("area", "must be empty or %s", FileAreaMinionFiles)
 }
 
-// IsWorkerScopedFileOp reports whether args (of file_list or file_push)
-// name the Minion files folder of the Worker.
+// IsWorkerScopedFileOp reports whether a file op names the Minion files
+// folder of the Worker.
 func IsWorkerScopedFileOp(op string, args json.RawMessage) bool {
-	if op != OpFileList && op != OpFilePush {
+	if !IsFileOp(op) {
 		return false
 	}
 	var a struct {
 		Area string `json:"area"`
 	}
-	return json.Unmarshal(args, &a) == nil && a.Area != ""
+	return json.Unmarshal(args, &a) == nil && a.Area == FileAreaMinionFiles
 }
 
 // Directions of a transfer, named from the initiating caller.
@@ -305,12 +305,10 @@ func validCursor(c string) bool {
 type FileListArgs struct {
 	Target Target `json:"target"`
 	// Area, when FileAreaMinionFiles, lists the Android Worker's Minion
-	// files folder instead of a session's folder: Target then names the
-	// Worker only (no session), and the Worker scope is decided on the
-	// Worker, separately from session grants (AND-17).
+	// files folder. Target then names only the Worker.
 	Area string `json:"area,omitempty"`
-	// Path is the directory to list, relative to the root of the session's
-	// folder; empty lists the root.
+	// Path is the directory to list, relative to the target root. An empty
+	// path lists the root.
 	Path string `json:"path,omitempty"`
 	// Cursor is the next_cursor of the previous page; empty starts at the
 	// first entry.
@@ -412,10 +410,13 @@ func (a FileLegArgs) Validate() error {
 	return nil
 }
 
-// FilePullArgs are the arguments of file_pull: copy Path of the target
-// session's folder into the caller's folder.
+// FilePullArgs are the arguments of file_pull: copy Path of the target's
+// selected folder into the caller's folder.
 type FilePullArgs struct {
 	Target Target `json:"target"`
+	// Area, when FileAreaMinionFiles, pulls from the Android Worker's
+	// Minion files folder without a target session.
+	Area string `json:"area,omitempty"`
 	// Path is the file or folder to pull, relative to the target root.
 	Path string `json:"path"`
 	// To is the destination relative to the caller's root (caller side
@@ -430,7 +431,7 @@ type FilePullArgs struct {
 // Validate checks the target and the Hub members. The paths are checked with
 // CheckFilePath by the end that resolves them.
 func (a FilePullArgs) Validate() error {
-	if err := a.Target.Validate(); err != nil {
+	if err := validateFileArea(a.Target, a.Area); err != nil {
 		return err
 	}
 	return a.FileLegArgs.Validate()
@@ -760,7 +761,7 @@ func init() {
 	Register(Op{Name: OpFileList, Summary: "List one folder of a session's folder, or of an Android Worker's Minion files folder (area minion_files, no session), paginated: names, types, sizes and modification times.",
 		Scope: ScopeWorker, Actions: read,
 		Args: reflect.TypeFor[FileListArgs](), Result: reflect.TypeFor[FileListResult]()})
-	Register(Op{Name: OpFilePull, Summary: "Copy a file or folder from a session's folder into the caller's folder.",
+	Register(Op{Name: OpFilePull, Summary: "Copy a file or folder from a session's folder or an Android Worker's Minion files folder (area minion_files, no session) into the caller's folder.",
 		Scope: ScopeWorker, Actions: read, Mutates: true,
 		Args: reflect.TypeFor[FilePullArgs](), Result: reflect.TypeFor[FileTransferResult]()})
 	Register(Op{Name: OpFilePush, Summary: "Copy a file or folder from the caller's folder into a session's folder, or into an Android Worker's Minion files folder (area minion_files, no session); with sha256 a current Worker reuses an identical file and gives changed bytes a free name.",

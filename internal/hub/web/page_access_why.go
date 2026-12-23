@@ -88,6 +88,9 @@ func (g AccessWhyGrant) ReachText() string {
 	if len(words) == 0 {
 		words = append(words, accessBlockText(""))
 	}
+	if g.BlockedBy == ops.AccessBlockedNotShared && (g.AppsInstall || g.FilesPull || g.FilesPush) {
+		return "reaches no shared terminal now: " + strings.Join(words, "; ")
+	}
 	return "gives nothing now: " + strings.Join(words, "; ")
 }
 
@@ -259,6 +262,9 @@ func accessWhyTarget(t ops.AccessTarget) string {
 // accessWhySummary is the one sentence above the checks.
 func accessWhySummary(res ops.AccessExplainResult) string {
 	src, tg := res.Source.Session+" on "+res.Source.WorkerName, accessWhyTarget(res.Target)
+	if res.Target.Session == "" {
+		tg = "sessions on " + tg
+	}
 	if verb := accessWhyVerb(res.InEffect); verb != "" {
 		return src + " can " + verb + " " + tg + "."
 	}

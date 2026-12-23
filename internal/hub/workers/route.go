@@ -1489,6 +1489,17 @@ func (rt *Router) prepare(ctx context.Context, req CallRequest, wantStream bool)
 	if req.Args == nil || (reflect.ValueOf(req.Args).Kind() == reflect.Pointer && reflect.ValueOf(req.Args).IsNil()) {
 		args = []byte("{}")
 	}
+	if ops.IsWorkerScopedFileOp(op.Name, args) && (req.Principal.Kind == authz.KindWorker || op.Name == ops.OpFilePull) {
+		check = func(on Online) error {
+			if !on.HasFeature(proto.FeatureFilesWorkerScopeV1) {
+				return proto.NewError(proto.CodeUnsupportedOp, "the target Worker does not offer a Minion files area")
+			}
+			if !on.HasFeature(proto.FeatureFilesWorkerGrantV1) {
+				return proto.NewError(proto.CodeUnsupportedOp, "update the Android Worker to use this Minion files operation without a session")
+			}
+			return nil
+		}
+	}
 	if !req.monitor && carriesUsageMonitor(op.Name, args) {
 		return nil, proto.NewError(proto.CodeForbidden, "subscription checks require a scheduled monitor")
 	}

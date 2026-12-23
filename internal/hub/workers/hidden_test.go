@@ -351,6 +351,28 @@ func TestAndroidManagedWorkerFollowsTheHiddenSessionPolicy(t *testing.T) {
 	}
 }
 
+// A hello that names the Android app's own tmux server but leaves out the
+// hidden flag is still a hidden host: the Hub setting and a Worker's refusal
+// apply to it.
+func TestManagedAndroidHostIsHiddenWithoutTheFlag(t *testing.T) {
+	f := CleanFacts(transport.WorkerFacts{Build: "v0.35.12", OS: "android", SessionHost: "tmux", SessionHostReasonCode: transport.HostReasonAndroidManaged})
+	if f.SessionsHidden {
+		t.Fatalf("facts = %+v: the case needs a hello without the flag", f)
+	}
+	if got := newSessionsHost(f); got != hostHidden {
+		t.Fatalf("newSessionsHost = %v, want hidden", got)
+	}
+	if HiddenSessionRefusal("tv", f, HiddenSessionsPolicy{Hub: config.HiddenSessionsDisabled, UserAllows: true}) == "" {
+		t.Error("disabled Hub: not refused")
+	}
+	if HiddenSessionRefusal("tv", f, HiddenSessionsPolicy{Hub: config.HiddenSessionsUserControlled, UserAllows: true, Worker: new(false)}) == "" {
+		t.Error("Worker choice Refuse: not refused")
+	}
+	if msg := HiddenSessionRefusal("tv", f, HiddenSessionsPolicy{Hub: config.HiddenSessionsUserControlled}); msg != "" {
+		t.Errorf("default: refused %q", msg)
+	}
+}
+
 func TestFreshOwnerCanCreateSessionOnManagedAndroid(t *testing.T) {
 	pol := HiddenSessionsPolicy{Hub: config.HiddenSessionsUserControlled}
 	facts := CleanFacts(transport.WorkerFacts{Build: "v0.35.12", OS: "android", SessionHost: "tmux", SessionsHidden: true,

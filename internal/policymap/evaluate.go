@@ -25,10 +25,9 @@ type Request struct {
 	// (design D3): the Hub accepts message or operate for it and adds operate
 	// for the executor, whose agent-only guard keeps it a prompt.
 	PromptOnly bool
-	// WorkerScope is set for a file_list or file_push of the Worker's Minion
-	// files folder (ops.FileAreaMinionFiles, AND-17): its resource is the
-	// Worker, and only a user and an API key count (the owner, an
-	// administrator, a key that names the Worker); session rules never do.
+	// WorkerScope is set when the file operation targets the Minion files
+	// folder. A direct grant must name the whole target Worker and carry the
+	// corresponding file flag.
 	WorkerScope bool
 }
 
@@ -81,13 +80,10 @@ func Evaluate(m *Map, rq Request) (Decision, error) {
 	session := ""
 	resource := row.Resource
 	if rq.WorkerScope {
-		if rq.Op != ops.OpFileList && rq.Op != ops.OpFilePush || rq.Session != "" {
+		if !ops.IsFileOp(rq.Op) || rq.Session != "" {
 			return Decision{}, refuse()
 		}
 		resource = ops.CallResourceWorker
-		row.Classes = slices.DeleteFunc(slices.Clone(row.Classes), func(c ops.CallerClass) bool {
-			return c != ops.CallerUser && c != ops.CallerAPIKey
-		})
 	}
 	switch resource {
 	case ops.CallResourceSession:
@@ -114,7 +110,7 @@ func Evaluate(m *Map, rq Request) (Decision, error) {
 	case proto.OriginAPIKey:
 		class := ops.CallerAPIKey
 		if o.FromWorker() {
-			if o.SourceWorkerID != m.WorkerID && m.peer(o.SourceWorkerID) == nil {
+			if rq.WorkerScope || o.SourceWorkerID != m.WorkerID && m.peer(o.SourceWorkerID) == nil {
 				return Decision{}, refuse()
 			}
 			class = ops.CallerBoundKey
@@ -127,7 +123,7 @@ func Evaluate(m *Map, rq Request) (Decision, error) {
 	case proto.OriginWorker:
 		self := o.SourceWorkerID == m.WorkerID
 		peer := m.peer(o.SourceWorkerID)
-		if !self && peer == nil {
+		if (!self && peer == nil) || (self && rq.WorkerScope) {
 			return Decision{}, refuse()
 		}
 		if self && o.SourceProof != proto.OriginProofVerified && (in(ops.CallerWorkerSelf) ||
@@ -139,6 +135,10 @@ func Evaluate(m *Map, rq Request) (Decision, error) {
 			for _, r := range peer.Rules {
 				class, ok := r.class(o.SourceProof)
 				if !ok || !in(class) || r.SourceSession != "" && r.SourceSession != o.SourceSession {
+					continue
+				}
+				if rq.WorkerScope {
+					ruled = append(ruled, r.minionFileActions()...)
 					continue
 				}
 				acts, shellRule := r.actions(session)
@@ -167,6 +167,22 @@ func Evaluate(m *Map, rq Request) (Decision, error) {
 		eff = intersect(append(eff, ops.ActionOperate), rq.Actions)
 	}
 	return Decision{Actions: eff, Granted: granted, ShellOK: shell}, nil
+}
+
+// minionFileActions applies the file flags of one direct all-sessions grant
+// to the Worker's Minion files folder. Each flag relies on its own grant.
+func (r Rule) minionFileActions() []ops.Action {
+	if r.Kind != KindDirect || r.TargetSession != "" {
+		return nil
+	}
+	var actions []ops.Action
+	if r.hasFlag(ops.FlagFilesPull) {
+		actions = append(actions, ops.ActionFileRead)
+	}
+	if r.Level == LevelControl && r.hasFlag(ops.FlagFilesPush) {
+		actions = append(actions, ops.ActionFileWrite)
+	}
+	return actions
 }
 
 // refuse is the refusal of the map: the existing forbidden error shape.

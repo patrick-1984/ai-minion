@@ -78,6 +78,29 @@ func TestAccessExplainOwnersCaseNamesEveryBlocker(t *testing.T) {
 	}
 }
 
+func TestAccessExplainEmptyAndroidSeparatesDeviceAndTerminalAccess(t *testing.T) {
+	f := ownersCase()
+	f.Workers[2].Online, f.Workers[2].ManagedAndroid = true, true
+	f.Grants = []store.SessionGrantRow{{ID: "device", SourceScope: store.GrantSourceSession,
+		SourceWorkerID: "work", SourceSession: "wb-3", SourceIncarnation: "live", TargetWorkerID: "phone",
+		Level: 3, Authority: store.GrantAuthorityOwner, GrantedBy: "u-dana", SourceOwnerID: "u-dana",
+		TargetOwnerID: "u-dana", AppsInstall: true, FilesPull: true, FilesPush: true}}
+	f.Leases = map[[3]string]bool{{"work", "wb-3", "live"}: true}
+	args := ops.AccessExplainArgs{SourceWorkerID: "work", SourceSession: "wb-3", TargetWorkerID: "phone"}
+	for _, capable := range []bool{false, true} {
+		f.Workers[2].MinionFiles = capable
+		got, ok := AccessExplain(f, "u-dana", false, args)
+		if !ok || got.InEffect != "" || len(got.Notes) != 2 || !strings.Contains(got.Notes[0], "Install apps") ||
+			strings.Contains(got.Notes[1], "Update the Android Worker") == capable {
+			t.Fatalf("capable=%t: %+v", capable, got)
+		}
+		at := slices.IndexFunc(got.Checks, func(c ops.AccessCheck) bool { return c.ID == ops.AccessCheckSharing })
+		if at < 0 || !strings.Contains(got.Checks[at].Text, "reports no terminal sessions") {
+			t.Errorf("sharing checks = %+v", got.Checks)
+		}
+	}
+}
+
 // Overlapping grants: a Claimed View grant, a grant tied to a terminal and a
 // pipe grant cover one pair; Why? lists each with what it gives by itself, so
 // it is plain what survives the revoke of one.

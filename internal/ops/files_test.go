@@ -376,8 +376,30 @@ func TestFileAreaMinionFiles(t *testing.T) {
 	if got := RequiredFeatures(OpFilePush, raw); len(got) != 1 || got[0] != proto.FeatureFilesV1 {
 		t.Errorf("session push features = %v", got)
 	}
-	if IsWorkerScopedFileOp(OpFilePull, []byte(`{"area":"minion_files"}`)) {
-		t.Error("a pull counts as Worker-scoped")
+	pull := []byte(`{"target":{"worker_id":"` + w + `"},"area":"minion_files","path":"a.apk"}`)
+	if !IsWorkerScopedFileOp(OpFilePull, pull) {
+		t.Error("a pull of the Minion files folder doesn't count as Worker-scoped")
+	}
+	if got := RequiredFeatures(OpFilePull, pull); !slices.Contains(got, "files.worker_grant.v1") {
+		t.Errorf("worker-scoped pull features = %v", got)
+	}
+	var pa FilePullArgs
+	if err := json.Unmarshal(pull, &pa); err != nil || pa.Validate() != nil {
+		t.Errorf("worker-scoped pull arguments: decode = %v, validate = %v", err, pa.Validate())
+	}
+	if got := LocalRequiredFeatures(OpFilePull, pull); !slices.Equal(got, []string{proto.FeatureFilesV1, proto.FeatureFilesWorkerGrantV1}) {
+		t.Errorf("local Worker-scoped pull features = %v", got)
+	}
+	for _, invalid := range []FilePullArgs{
+		{Area: FileAreaMinionFiles},
+		{Target: Target{WorkerID: w, SessionName: "s"}, Area: FileAreaMinionFiles},
+		{Target: Target{WorkerID: w, Pane: "%1"}, Area: FileAreaMinionFiles},
+		{Target: Target{WorkerID: w, SessionName: "s"}, Area: "elsewhere"},
+		{Target: Target{WorkerID: w}},
+	} {
+		if err := invalid.Validate(); err == nil {
+			t.Errorf("accepted invalid pull %+v", invalid)
+		}
 	}
 }
 

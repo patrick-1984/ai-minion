@@ -27,7 +27,7 @@ type request struct {
 	path      string // the path on the target (pull: Path, push: As)
 	kind      string // declared by a push
 	size      int64
-	// area is ops.FileAreaMinionFiles for a push into the Worker-scoped
+	// area is ops.FileAreaMinionFiles for a transfer in the Worker-scoped
 	// Minion files folder (AND-17), "" for a session's folder.
 	area string
 }
@@ -48,7 +48,7 @@ func decodeRequest(op string, args any) (request, error) {
 		default:
 			return r, proto.NewError(proto.CodeInternal, "file_pull was routed with arguments of another type")
 		}
-		r.leg, r.path = r.pull.FileLegArgs, r.pull.Path
+		r.leg, r.path, r.area = r.pull.FileLegArgs, r.pull.Path, r.pull.Area
 		if err := ops.CheckFilePath(r.path, false); err != nil {
 			return r, err
 		}

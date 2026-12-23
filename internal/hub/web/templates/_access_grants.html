@@ -38,7 +38,7 @@
       {{range .Sources}}{{$w := .}}{{if .Sessions}}<optgroup label="{{.Name}}{{if .Owner}} ({{.Owner}}){{end}}">{{range .Sessions}}<option value="{{$w.ID}}|{{.}}"{{if and (eq $w.ID $.SourceWorker) (eq . $.SourceSession)}} selected{{end}}>{{$w.SessionLabel .}}</option>{{end}}</optgroup>{{end}}{{end}}
     </select></label>
     <label class="check grant-pick grant-verified" data-grant-for="grant-add-from-session"><input type="checkbox" name="verified" id="grant-add-verified" value="1"> Only from the prepared terminal running now (Verified)</label>
-    {{range .Sources}}{{if and .Known (not .Sessions)}}<p class="help grant-pick grant-warn" data-grant-for="grant-add-from-session">! {{.Name}} shares no session: there is no session to give access to. Share one on {{.Name}}, or choose "every shared session on {{.Name}}".</p>{{end}}{{end}}
+    {{range .Sources}}{{if and .Known (not .Sessions)}}<p class="help grant-pick grant-warn" data-grant-for="grant-add-from-session">! {{if .NoSessions}}{{.Name}} has no session yet: there is no session to give access to. Start one with New session on its Worker page, or choose "every shared session on {{.Name}}".{{else}}{{.Name}} shares no session: there is no session to give access to. Share one on {{.Name}}, or choose "every shared session on {{.Name}}".{{end}}</p>{{end}}{{end}}
     <label class="choice"><input type="radio" name="source_scope" id="grant-add-from-worker" value="worker"> Every shared session on a Worker</label>
     <label class="grant-pick" data-grant-for="grant-add-from-worker">Worker <select name="source_worker_id" id="grant-add-source-worker">
       <option value="">Choose a Worker</option>

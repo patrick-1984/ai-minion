@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
 // BindSessionGrant ties the grant to one prepared terminal of its source
@@ -269,6 +271,18 @@ func (s *Store) VerifiedSessionGrants(ctx context.Context, c VerifiedGrantCaller
 			}
 			return false, nil
 		}
+		if target.WorkerAction != "" {
+			for _, g := range out {
+				if !g.AllowsWorkerAction(target.WorkerAction) {
+					continue
+				}
+				ok, err := usable(g)
+				if err != nil || ok {
+					return err
+				}
+			}
+			return ErrMasterCandidate
+		}
 		var allowed []string
 		for _, name := range target.Sessions {
 			for _, g := range out {
@@ -298,6 +312,26 @@ func (s *Store) VerifiedSessionGrants(ctx context.Context, c VerifiedGrantCaller
 type MasterTarget struct {
 	WorkerID, OwnerID string
 	Sessions          []string
+	// WorkerAction names a device operation authenticated by a wildcard
+	// grant instead of a target session's share.
+	WorkerAction ops.Action
+}
+
+// AllowsWorkerAction checks the selector and flag on the same row. The
+// caller must still check the grant's current authority.
+func (g SessionGrantRow) AllowsWorkerAction(action ops.Action) bool {
+	if g.TargetSession != "" {
+		return false
+	}
+	switch action {
+	case ops.ActionFileRead:
+		return g.FilesPull && g.Level >= 1 && g.Level <= 3
+	case ops.ActionFileWrite:
+		return g.FilesPush && g.Level == 3
+	case ops.ActionAppInstall:
+		return g.AppsInstall && g.Level == 3
+	}
+	return false
 }
 
 // ErrMasterCandidate is returned when the prepared shared session of a

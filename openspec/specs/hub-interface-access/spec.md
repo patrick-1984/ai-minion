@@ -81,3 +81,16 @@ The browser SHALL use the server’s delivered scope. Filtered or stale controls
 [Source](../../../internal/hub/web/static/access-grants.js) · [TestAccessGrantFailedReadbackKeepsTheRow](../../../internal/hub/web/page_access_grants_test.go)
 
 <!-- transition {"id":"hub-interface-access.filtered-tie","from":"hub-interface-access.access-page","to":"hub-interface-access.grant-held","actor":"member","event":"tie-selection","outcome":"hidden-row","expect":{"filtered_request_dispatched":false},"source":["code:internal/hub/web/static/access-grants.js"],"paths":["internal/hub/web/templates/_grant_row.html","internal/hub/web/page_access_grants.go"],"test":"internal/hub/web/page_access_grants_test.go::TestAccessGrantFailedReadbackKeepsTheRow","via":["test"],"logs":[],"noLog":"The test inspects the exact before-request check for hidden grant rows."} -->
+
+### Requirement: Tell a Worker without sessions from a Worker that shares none
+
+The Access page SHALL describe an online Worker whose share rule includes new sessions and that lists no session as having no session yet, with the instruction to start one, and SHALL keep the wording "shares no session" for a Worker whose rule excludes its sessions.
+
+#### Scenario: A freshly joined Worker has no session yet
+
+- **WHEN** the Access page lists an online Worker that shares every session and has none running
+- **THEN** its row, its warning and the grant pickers say that it has no session yet and that New session on its Worker page starts one.
+
+[Source](../../../internal/hub/web/templates/_access_workers.html) · [TestAccessPageWorkersSection](../../../internal/hub/web/page_access_one_test.go)
+
+<!-- transition {"id":"hub-interface-access.no-session-yet","from":"hub-interface-access.access-page","to":"hub-interface-access.access-page","actor":"member","event":"read-empty-worker","outcome":"explained","stay":"The page only describes the Worker; nothing is changed.","expect":{"says_no_session_yet":true,"says_shares_no_session":false},"source":["code:internal/hub/web/templates/_access_workers.html"],"paths":["internal/hub/api/h_access.go","internal/hub/web/page_access_grants.go"],"test":"internal/hub/web/page_access_one_test.go::TestAccessPageWorkersSection","via":["test"],"logs":[],"noLog":"A rendered page; the test reads its text."} -->

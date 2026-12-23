@@ -537,8 +537,8 @@ func (f *Files) filePull(ctx context.Context, rq Request) (any, error) {
 	if err := filexfer.CheckPull(args.Path); err != nil {
 		return nil, fxErr(err)
 	}
-	res, err := f.admitStable(ctx, args.Target.SessionName, func() (*fxTransfer, error) {
-		root, rootPath, err := f.openRoot(ctx, args.Target)
+	res, err := f.admitStable(ctx, areaSession(args.Target, args.Area), func() (*fxTransfer, error) {
+		root, rootPath, err := f.openArea(ctx, args.Target, args.Area)
 		if err != nil {
 			return nil, err
 		}

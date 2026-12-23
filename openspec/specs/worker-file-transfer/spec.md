@@ -39,12 +39,19 @@ The Worker SHALL advertise files.v1 only when it can identify a supported and ve
 
 #### Scenario: Allow the explicitly scoped Minion files area
 
-- **WHEN** a correctly scoped user or API-key request names the configured Android Minion files area on the Worker
-- **THEN** the Worker uses its confinement root without a terminal target, and a session-origin grant does not gain access to this Worker area
+- **WHEN** an authorized caller requests the configured Minion files area on the Worker
+- **THEN** the Worker uses its confinement root without a terminal target. A direct grant for every target session needs the matching file flag to reach this area.
 
 [Source](../../../internal/worker/agent/exec_files.go) · [TestFilesWorkerScopedMinionFiles](../../../internal/worker/agent/exec_files_linux_test.go)
 
-<!-- transition {"id":"worker-file-transfer.worker-scope","from":"worker.connected","to":"worker-file-transfer.file-root","actor":"client","event":"resolve-worker-files","outcome":"worker-root","expect":{"sessionRequired":false,"sessionOriginAccepted":false},"source":["code:internal/worker/agent/exec_files.go","feature:files.worker_scope.v1"],"paths":["internal/worker/agent/opserver.go"],"test":"internal/worker/agent/exec_files_linux_test.go::TestFilesWorkerScopedMinionFiles","via":["test"],"logs":[],"noLog":"The file-root test inspects the worker-area admission scope, without publishing data."} -->
+<!-- transition {"id":"worker-file-transfer.worker-scope","from":"worker.connected","to":"worker-file-transfer.file-root","actor":"client","event":"resolve-worker-files","outcome":"worker-root","expect":{"sessionRequired":false,"confinedRoot":true},"source":["code:internal/worker/agent/exec_files.go","feature:files.worker_scope.v1"],"paths":["internal/worker/agent/opserver.go"],"test":"internal/worker/agent/exec_files_linux_test.go::TestFilesWorkerScopedMinionFiles","via":["test"],"logs":[],"noLog":"The executor test exercises the local transfer with a confined root."} -->
+
+#### Scenario: Check the wildcard grant on the destination Worker
+
+- **WHEN** a session-origin request specifies the Minion files area and the Worker evaluates its access map
+- **THEN** a current wildcard target rule with the matching file flag authorizes only the file action. A named target and a missing flag are refused.
+
+<!-- transition {"id":"worker-file-transfer.worker-file-grant","from":"worker.connected","to":"worker.connected","actor":"worker","event":"decide-worker-files-grant","outcome":"bounded","stay":"The decision grants only the current file action.","expect":{"wildcardFlagRequired":true,"namedTargetAllowed":false},"source":["code:internal/policymap/evaluate.go","feature:files.worker_grant.v1"],"paths":["internal/worker/agent/exec_files.go"],"test":"internal/policymap/policymap_test.go::TestPolicyMapEvaluateMinionFilesDirectGrant","via":["test"],"logs":[],"noLog":"The map fixture checks the admitted caller classes and file actions."} -->
 
 #### Scenario: Page the verified directory from a bound cursor
 
