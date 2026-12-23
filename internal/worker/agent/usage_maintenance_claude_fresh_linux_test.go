@@ -503,19 +503,58 @@ func TestPlainShellInvocation(t *testing.T) {
 			t.Errorf("%q = %q %v, want %q", tc.args, got, ok, tc.want)
 		}
 	}
-	// A line an earlier restart typed is typed again unchanged; another
-	// conversation or --continue is not.
-	const id = "5231dc71-a003-4bc4-9ae9-64efd85d1014"
+	// The line a plain shell gets starts the same program for what the
+	// session holds now: --model, --effort and --resume take the held
+	// values in place, --continue goes, what is missing is appended, the
+	// settings and the mode stay. A line an earlier restart typed is typed
+	// again unchanged.
+	const id, other = "5231dc71-a003-4bc4-9ae9-64efd85d1014", "ebcf1a65-b9f8-4656-8ca0-646e581ff55b"
 	keeps := claudeStartOptions{model: "haiku", effort: "medium"}
-	again := "claude --resume " + id + " --model haiku --effort medium"
-	if line, wait := (claudeFreshStart{invocation: again}).line(id, keeps); wait != "" || line != again {
-		t.Errorf("the line of an earlier restart = %q, %q", line, wait)
+	plain := func(words ...string) claudeFreshStart {
+		line, ok := term.LiteralLine(words)
+		if !ok {
+			t.Fatalf("fixture words %q cannot be typed", words)
+		}
+		return claudeFreshStart{invocation: line, plain: true}
 	}
-	if line, wait := (claudeFreshStart{invocation: "claude --model haiku --effort medium --resume " + id}).line(id, keeps); wait != "" ||
-		line != "claude --model haiku --effort medium --resume "+id {
-		t.Errorf("a resume after the options = %q, %q", line, wait)
+	inline := `{"ultracode":true}`
+	quoted, _ := term.LiteralWord(inline)
+	for _, tc := range []struct {
+		start claudeFreshStart
+		want  string
+	}{
+		{plain("/abs/claude", "--model", "opus", "--effort", "medium", "--settings", "/opt/x/settings.json"),
+			"/abs/claude --model haiku --effort medium --settings /opt/x/settings.json --resume " + id},
+		{plain("claude", "--resume", other), "claude --resume " + id + " --model haiku --effort medium"},
+		{plain("claude", "-r", other, "--effort", "high"), "claude --resume " + id + " --effort medium --model haiku"},
+		{plain("claude", "-c"), "claude --resume " + id + " --model haiku --effort medium"},
+		{plain("claude", "--continue", "--model", "opus"), "claude --model haiku --resume " + id + " --effort medium"},
+		{plain("claude", "--model=opus", "--effort=high", "--permission-mode", "auto"), "claude '--model=haiku' '--effort=medium' --permission-mode auto --resume " + id},
+		{plain("/abs/claude", "--settings", inline), "/abs/claude --settings " + quoted + " --resume " + id + " --model haiku --effort medium"},
+		{plain("claude", "--resume", id, "--model", "haiku", "--effort", "medium"), "claude --resume " + id + " --model haiku --effort medium"},
+		// A pinned id of the held family stays; one of another family goes.
+		{plain("claude", "--model", "claude-haiku-5-5", "--effort", "high"), "claude --model claude-haiku-5-5 --effort medium --resume " + id},
+		{plain("claude", "--model=claude-haiku-5"), "claude '--model=claude-haiku-5' --resume " + id + " --effort medium"},
+		{plain("claude", "--model", "claude-opus-5-5"), "claude --model haiku --resume " + id + " --effort medium"},
+	} {
+		if line, wait := tc.start.line(id, keeps); wait != "" || line != tc.want {
+			t.Errorf("%q: line %q, waits for %q; want %q", tc.start.invocation, line, wait, tc.want)
+		}
 	}
-	for _, invocation := range []string{"claude --resume ebcf1a65-b9f8-4656-8ca0-646e581ff55b", "claude --continue"} {
+	for _, start := range []claudeFreshStart{plain("claude", "fix"), plain("claude", "-p"), plain("claude", "--dangerously-skip-permissions"),
+		plain("claude", "--permission-mode", "bypassPermissions")} {
+		if line, wait := start.line(id, keeps); wait != "wait_start_command" || line != "" {
+			t.Errorf("%q: line %q, waits for %q", start.invocation, line, wait)
+		}
+	}
+	for model, want := range map[string]bool{"claude-haiku-5-5": true, "claude-haiku-5": true, "claude-opus-5-5": false, "haiku": false,
+		"claude-haikus-5": false, "opus": false} {
+		if got := claudePinnedModel(model, "haiku"); got != want {
+			t.Errorf("%q pins haiku = %v, want %v", model, got, want)
+		}
+	}
+	// A fresh-start script names no conversation and keeps its own model.
+	for _, invocation := range []string{"claude --resume " + other, "claude --continue"} {
 		if line, wait := (claudeFreshStart{invocation: invocation}).line(id, keeps); wait != "wait_start_command" || line != "" {
 			t.Errorf("%q: line %q, waits for %q", invocation, line, wait)
 		}
@@ -530,12 +569,13 @@ func TestPlainShellInvocation(t *testing.T) {
 // (options), through a wrapper that replaced itself by the program and added
 // its defaults (wrapper), or the line an earlier restart of this kind typed,
 // which is typed unchanged (again); the program's own path is typed back
-// as it was started. Nothing is typed when that line names another model
-// (other_model), another conversation (other_conversation) or the most
-// recent one (continue), when the shell is in another directory than Claude
-// Code (other_dir), when the shell is no bash or zsh (sh_shell), or when the
-// shell, after Claude Code left, reads a line itself instead of being at its
-// prompt (read_after: Claude Code leaves, the line is not typed).
+// as it was started. A line that names another model (other_model), another
+// conversation (other_conversation) or the most recent one (continue) starts
+// it for what the session holds now. Nothing is typed when the shell is in
+// another directory than Claude Code (other_dir), when the shell is no bash
+// or zsh (sh_shell), or when the shell, after Claude Code left, reads a line
+// itself instead of being at its prompt (read_after: Claude Code leaves, the
+// line is not typed).
 func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 	binary := maintenanceTestBinary(t)
 	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
@@ -546,9 +586,11 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 		{"options", "claude --permission-mode auto", "resumed", "", "--permission-mode auto --resume " + thread + " --model haiku --effort medium"},
 		{"wrapper", "claude", "resumed", "", "--model haiku --effort medium --resume " + thread},
 		{"again", "claude --resume " + thread + " --model haiku --effort medium", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
-		{"other_model", "claude --model opus --effort medium", "installed", "wait_start_model", ""},
-		{"other_conversation", "claude --resume " + other, "installed", "wait_start_command", ""},
-		{"continue", "claude --continue", "installed", "wait_start_command", ""},
+		{"other_model", "claude --model opus --effort medium", "resumed", "", "--model haiku --effort medium --resume " + thread},
+		{"other_conversation", "claude --resume " + other, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		{"continue", "claude --continue", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// A pinned id of the family the status row shows stays.
+		{"pinned", "claude --model claude-haiku-5-5 --effort high", "resumed", "", "--model claude-haiku-5-5 --effort medium --resume " + thread},
 		{"other_dir", `cd / && (cd "$HOME" && exec claude)`, "installed", "wait_start_shape", ""},
 		{"sh_shell", "claude", "installed", "wait_start_shape", ""},
 		{"read_after", "claude; read answer", "uncertain", "", ""},
@@ -744,7 +786,7 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 				t.Fatalf("starts on the new release = %q, want %q; pane process %d, before %d", lines, tc.start, after.pane.PID, before.pane.PID)
 			}
 			receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
-			if err != nil || receipt.Phase != "resumed" || receipt.Model != "haiku" || receipt.Effort != "medium" {
+			if err != nil || receipt.Phase != "resumed" || receipt.Model != map[bool]string{true: "claude-haiku-5-5", false: "haiku"}[tc.name == "pinned"] || receipt.Effort != "medium" {
 				t.Fatalf("receipt = %+v, %v", receipt, err)
 			}
 			// The next update finds the same kind of pane, and its shell

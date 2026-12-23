@@ -601,7 +601,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
 		Running: result.RunningVersion, Available: result.AvailableVersion, Install: fresh.installID(),
 		Pane: maintenancePane(current), Conversation: target.conversation, Policy: fresh.policy, PermissionMode: mode, StartedAt: time.Now().UnixNano(),
-		Unobserved: target.unobserved, Rearmed: m.rearmed(), Model: keeps.model, Effort: keeps.effort}
+		Unobserved: target.unobserved, Rearmed: m.rearmed(), Model: typedModel(line, keeps), Effort: keeps.effort}
 	if !m.save(ctx, next) {
 		return result
 	}
@@ -735,6 +735,18 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	return m.confirmClaudeResume(ctx)
 }
 
+// typedModel is the model the restarted process must name: the one of the
+// line typed into a shell (a plain shell keeps a pinned id of the session's
+// family, claudePinnedModel), else the session's own.
+func typedModel(line string, keeps claudeStartOptions) string {
+	if words, ok := shellWords(line); ok && len(words) > 0 {
+		if launch, ok := parseClaudeMaintenanceArgs(append([]string{"claude"}, words[1:]...)); ok && launch.model != "" {
+			return launch.model
+		}
+	}
+	return keeps.model
+}
+
 // claudeBeforeFinalCheck runs, in tests, once the store's write lock is held
 // and before the last checks.
 var claudeBeforeFinalCheck func()
@@ -780,6 +792,15 @@ var restartLateAfter = 2 * time.Minute
 // writes afterwards carries it on.
 func (m *usageMaintenanceRun) rearmed() bool {
 	return m.sameSelection() && m.receipt.Rearmed
+}
+
+// reopened is the Reopened mark of the receipt while it names the process
+// of this request; every restart receipt for that process carries it on.
+func (m *usageMaintenanceRun) reopened() string {
+	if m.receipt.Reopened != "" && m.receipt.Reopened == m.args.Monitor.Binding {
+		return m.receipt.Reopened
+	}
+	return ""
 }
 
 func (m *usageMaintenanceRun) receiptStale() bool {

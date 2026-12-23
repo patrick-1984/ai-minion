@@ -23,6 +23,7 @@ func TestLiteralWordsAreTypedUnchanged(t *testing.T) {
 		"model=example":                     "'model=example'",
 		"=sh":                               "'=sh'",
 		`sandbox_mode="danger-full-access"`: `'sandbox_mode="danger-full-access"'`,
+		`{"ultracode":true}`:                `'{"ultracode":true}'`,
 	} {
 		if got, ok := LiteralWord(word); !ok || got != want {
 			t.Errorf("word %q typed %q (%v), want %q", word, got, ok, want)
@@ -54,7 +55,7 @@ func TestLiteralLineReachesProgramIdentically(t *testing.T) {
 	if err := os.WriteFile(printer, []byte("#!/bin/sh\nfor a; do printf '%s\\n' \"$a\"; done\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	words := []string{"-c", `sandbox_mode="danger-full-access"`, "-c", "model=example", "=sh", "resume", "f1643221-937d-4479-a6c5-ec9f3a5cc00b", "-m", "gpt-6.2-sol"}
+	words := []string{"-c", `sandbox_mode="danger-full-access"`, "-c", "model=example", "=sh", "--settings", `{"ultracode":true}`, "{a,b}", "resume", "f1643221-937d-4479-a6c5-ec9f3a5cc00b", "-m", "gpt-6.2-sol"}
 	line, ok := LiteralLine(append([]string{printer}, words...))
 	if !ok {
 		t.Fatal("line refused")

@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
@@ -19,7 +20,12 @@ import (
 // for this attempt. When instead the process of the receipt is still there
 // on the old release, Codex never left: the receipt goes back to
 // "installed" and settled is false, so that the caller's ordinary flow
-// decides anew under all its checks. Anything else stays uncertain.
+// decides anew under all its checks. When the receipt was set back that
+// way already (Rearmed), the process is only observed, except once per
+// process when its editor still holds the Worker's own exit command
+// (codexQuitStillTyped): that try never reached Codex, the receipt goes back
+// to "installed" once more and the ordinary flow removes the command and
+// restarts. Anything else stays uncertain.
 func (m *usageMaintenanceRun) lateCodexResume(ctx context.Context) (ops.UsageMaintenanceResult, bool) {
 	r := m.receipt
 	uncertain := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: r.Running, AvailableVersion: r.Available}
@@ -36,8 +42,9 @@ func (m *usageMaintenanceRun) lateCodexResume(ctx context.Context) (ops.UsageMai
 	}
 	// The binding names the birth of the process: found by it, the process
 	// that was to quit is still the pane's Codex. That sets the receipt back
-	// once per selection; a second quit that did not happen is only observed.
-	if r.Rearmed {
+	// once per selection; a second quit that did not happen is only observed,
+	// unless its own exit command is still in the editor (once per process).
+	if r.Rearmed && r.Reopened != "" {
 		return uncertain, true
 	}
 	current, status := m.locate(ctx, true)
@@ -49,11 +56,51 @@ func (m *usageMaintenanceRun) lateCodexResume(ctx context.Context) (ops.UsageMai
 		return uncertain, true
 	}
 	next := r
+	if r.Rearmed {
+		if !m.codexQuitStillTyped(ctx, current) {
+			return uncertain, true
+		}
+		next.Reopened = r.OldBinding
+	}
 	next.Phase, next.Attempt, next.Rearmed = "installed", m.args.AttemptID, true
 	if m.check(ctx) != "" || !m.save(ctx, next) {
 		return uncertain, true
 	}
 	return ops.UsageMaintenanceResult{}, false
+}
+
+// codexQuitStillTyped reports that the exit command of the receipt's
+// restart demonstrably never reached Codex, so that this try did not
+// happen: the process of the receipt's old binding (pid and birth) is the
+// pane's Codex, never confirmed restarted, idle in the receipt's
+// conversation, in a session that is unattended and allows ordinary input,
+// and its editor holds exactly the Worker's own exit command
+// (codexQuitDraft). The caller has verified the pane, the installation and
+// the old release.
+func (m *usageMaintenanceRun) codexQuitStillTyped(ctx context.Context, current monitorSession) bool {
+	r := m.receipt
+	if r.NewBinding != "" || r.OldBinding == "" || r.Conversation == "" || r.Executable == "" ||
+		current.process.binding(current.session, current.pane, "codex") != r.OldBinding ||
+		agentdetect.ProcessBirth(current.process.pid) != current.process.birth || m.check(ctx) != "" ||
+		!m.executor.monitorUnattended(ctx, current) || m.executor.checkPolicy(ctx, ops.Target{SessionName: current.session.Name}, true) != nil {
+		return false
+	}
+	conversation := codexOpenConversation(current.process.pid, current.process.profile)
+	if ops.UsageID("codex-thread", m.grant, conversation) != r.Conversation {
+		conversation = ""
+	}
+	if _, wait := m.codexIdleEvidence(ctx, current, r.Conversation, conversation); wait != "" {
+		return false
+	}
+	screen, err := m.host.UsageMonitorSnapshot(ctx, current.pane)
+	if err != nil {
+		return false
+	}
+	if _, ok := codexQuitDraft(screen); !ok {
+		return false
+	}
+	class := m.executor.classify.Classify(ctx, agentdetect.Input{Command: current.pane.Command, PID: current.pane.PID, Screen: screen})
+	return class.Kind == ops.PaneKindAgentPrefix+"codex"
 }
 
 func (m *usageMaintenanceRun) codexRunningVersion(ctx context.Context, c codexMaintenanceInstall, current monitorSession) string {

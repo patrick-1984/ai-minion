@@ -15,10 +15,11 @@ import (
 // expansion under zsh) and no leading "~" (the set has none).
 var bareWord = regexp.MustCompile(`^[A-Za-z0-9._/:@+,-]+$`)
 
-// quotedWord is typed inside single quotes: it may hold "=" and double
-// quotes besides the bare set, never a single quote, backslash, "$",
-// backtick, "!", space or control character.
-var quotedWord = regexp.MustCompile(`^[A-Za-z0-9._/:@+,="-]+$`)
+// quotedWord is typed inside single quotes: it may hold "=", double quotes
+// and braces (inline JSON such as {"ultracode":true}) besides the bare set,
+// never a single quote, backslash, "$", backtick, "!", space or control
+// character.
+var quotedWord = regexp.MustCompile(`^[A-Za-z0-9._/:@+,="{}-]+$`)
 
 // LiteralWord returns how word is typed so that every shell passes it
 // unchanged, or false when it cannot be typed. An empty word or one of
