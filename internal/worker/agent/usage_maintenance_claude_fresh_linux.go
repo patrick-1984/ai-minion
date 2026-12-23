@@ -145,16 +145,15 @@ func claudeShellStart(ctx context.Context, current monitorSession) (claudeFreshS
 // gate takes Claude Code only as the leader of the foreground group.
 // Anything else waits with wait_start_shape.
 //
-// The command line is the one that started the job, word for word: the
-// program as it was started ("claude", which the person's shell looks up
-// again, or the absolute path of a program of that name) and its options. A
-// wrapper that replaced itself by the program (exec) leaves the program's
-// path and arguments, its own additions included: they are typed as they
-// are, and the new process is verified to name exactly these. The options
-// must be ones this maintenance types (parseClaudeMaintenanceArgs), as
-// literal words, without --continue; a conversation they name must be the
-// held one (claudeFreshStart.line). Otherwise the shape waits with
-// wait_start_command.
+// The command line starts the job's program as it was started ("claude",
+// which the person's shell looks up again, or the absolute path of a program
+// of that name) with its options, for the conversation, model and effort the
+// session holds now (plainRestartWords). A wrapper that replaced itself by
+// the program (exec) leaves the program's path and arguments, its own
+// additions included, and the new process is verified to name the held
+// conversation, model and effort. The options must be ones this maintenance
+// types (parseClaudeMaintenanceArgs) and literal words; otherwise the shape
+// waits with wait_start_command.
 func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshStart, string) {
 	const shape = "wait_start_shape"
 	none := claudeFreshStart{}
@@ -193,9 +192,9 @@ func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshSt
 	if !ok {
 		return none, shape
 	}
-	launch, parsed := parseClaudeMaintenanceArgs(invocation)
+	_, parsed := parseClaudeMaintenanceArgs(invocation)
 	line, literal := term.LiteralLine(invocation)
-	if !parsed || launch.continueRecent || !literal {
+	if !parsed || !literal {
 		return none, "wait_start_command"
 	}
 	return claudeFreshStart{shell: term.PaneRef{ID: current.pane.ID, PID: paneProc.PID, Command: shell}, shellBirth: birth, cwd: cwd,
@@ -242,12 +241,11 @@ func (s claudeFreshStart) words() []string {
 
 // line is the command line for the login shell: the script's own invocation
 // with the held conversation and, unless the invocation names exactly these
-// already, the model and effort of the session. An invocation that already
-// resumes the held conversation (a plain shell that an earlier restart of
-// this kind typed into) keeps it as it is. The waiting code tells why there
-// is none: the invocation names another model or effort, or only one of the
-// two (wait_start_model), or another conversation, or the line cannot be
-// typed literally (wait_start_command).
+// already, the model and effort of the session. The waiting code tells why
+// there is none: the invocation names another model or effort, or only one
+// of the two (wait_start_model), or a conversation, or the line cannot be
+// typed literally (wait_start_command). For a plain shell the line starts
+// the same program for what the session holds now (plainRestartWords).
 func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, string) {
 	words := s.words()
 	if len(words) == 0 || len(id) != 36 || !nativeConversationID(id) ||
@@ -255,19 +253,21 @@ func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, str
 		return "", "wait_start_command"
 	}
 	launch, ok := parseClaudeMaintenanceArgs(append([]string{"claude"}, words[1:]...))
-	if !ok || launch.continueRecent || launch.resume != "" && launch.resume != id {
+	if !ok {
 		return "", "wait_start_command"
 	}
 	typed := slices.Clone(words)
-	if launch.resume == "" {
-		typed = append(typed, "--resume", id)
-	}
 	switch {
+	case s.plain:
+		typed = plainRestartWords(words, id, keeps)
+	case launch.continueRecent || launch.resume != "":
+		return "", "wait_start_command"
 	case launch.model == keeps.model && launch.effort == keeps.effort:
+		typed = append(typed, "--resume", id)
 	case launch.model != "" || launch.effort != "":
 		return "", "wait_start_model"
 	default:
-		typed = append(typed, "--model", keeps.model, "--effort", keeps.effort)
+		typed = append(typed, "--resume", id, "--model", keeps.model, "--effort", keeps.effort)
 	}
 	// What the shell starts must read back as exactly this conversation,
 	// model and effort.
@@ -277,6 +277,50 @@ func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, str
 		return "", "wait_start_command"
 	}
 	return line, ""
+}
+
+// plainRestartWords is the command line a plain shell gets to start the same
+// program again for the conversation, model and effort the session holds
+// now. The options of the job's command line are partly a wrapper's
+// defaults, and the person may have changed model, effort and conversation
+// since (/model, /effort, /clear): the values of --model, --effort and
+// --resume (-r) are replaced by the held ones in place, --continue (-c) is
+// dropped, and whichever of the three is missing is appended (--resume
+// first). --settings and --permission-mode stay as they are. The words were
+// accepted by parseClaudeMaintenanceArgs, so each option has its value.
+func plainRestartWords(words []string, id string, keeps claudeStartOptions) []string {
+	held := map[string]string{"--model": keeps.model, "--effort": keeps.effort, "--resume": id, "-r": id}
+	typed, named := []string{words[0]}, map[string]bool{}
+	for i := 1; i < len(words); i++ {
+		flag, _, inline := strings.Cut(words[i], "=")
+		value, replaced := held[flag]
+		if flag == "-r" {
+			flag = "--resume"
+		}
+		switch {
+		case flag == "--continue" || flag == "-c":
+		case replaced && inline:
+			typed, named[flag] = append(typed, flag+"="+value), true
+		case replaced:
+			typed, named[flag] = append(typed, flag, value), true
+			i++
+		case !inline && (flag == "--settings" || flag == "--permission-mode") && i+1 < len(words):
+			typed = append(typed, words[i], words[i+1])
+			i++
+		default:
+			typed = append(typed, words[i])
+		}
+	}
+	if !named["--resume"] {
+		typed = append(typed, "--resume", id)
+	}
+	if !named["--model"] {
+		typed = append(typed, "--model", keeps.model)
+	}
+	if !named["--effort"] {
+		typed = append(typed, "--effort", keeps.effort)
+	}
+	return typed
 }
 
 // waits is the pane's login shell as the Codex restart waits for it: the

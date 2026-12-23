@@ -704,35 +704,62 @@ const codexQuitCommand = "/quit"
 // Codex").
 var codexQuitPopup = regexp.MustCompile(`^` + regexp.QuoteMeta(codexComposerPrompt+codexQuitCommand) + ` {2,}\S`)
 
+// codexQuitLeft is the Worker's exit command found in Codex's editor: the
+// cursor, the editor row that holds the command, and whether a line break
+// follows it.
+type codexQuitLeft struct {
+	cursor    ops.Cursor
+	row       string
+	lineBreak bool
+}
+
 // codexQuitDraft accepts a Codex editor that holds exactly the Worker's exit
-// command and nothing else: the editor row is the prompt and the command
-// with the cursor right after it, Codex's own command row for it stands
-// directly above the editor row or one rule row above it, and no other row
-// of the screen reads the same as the editor row. A rule under the editor
-// may follow or not (Codex draws none in one of its layouts). It returns the
-// cursor and the row.
-func codexQuitDraft(screen ops.Screen) (ops.Cursor, string, bool) {
+// command and nothing else, in one of two shapes. The command alone: the
+// editor row is the prompt and the command with the cursor right after it,
+// and Codex's own command row for it stands directly above the editor row or
+// one rule row above it. The command and a line break (Worker v0.35.34 and
+// v0.35.35 sent the command and Enter in one burst, which Codex reads as a
+// paste, so the Enter became a line break; measured with Codex 0.178 and
+// 0.180, which then show no command row): the editor row is the prompt and
+// the command, the row directly below it holds only blanks and the cursor at
+// the start of the editor's text, and the row after that is Codex's rule or
+// empty, as under an editor of two rows in the layout with rules and in the
+// one without; a third row of text, or text after the command, refuses. In
+// both, no other row of the screen reads the same as the editor row. A rule
+// under the editor may follow or not.
+func codexQuitDraft(screen ops.Screen) (codexQuitLeft, bool) {
 	c := screen.Cursor
 	if c == nil || c.Row < 1 || c.Row >= len(screen.Lines) || len(screen.Lines) != screen.Height {
-		return ops.Cursor{}, "", false
+		return codexQuitLeft{}, false
 	}
-	row := strings.TrimRight(screen.Lines[c.Row], " ")
-	if row != codexComposerPrompt+codexQuitCommand || c.Col != utf8.RuneCountInString(codexComposerPrompt)+len(codexQuitCommand) {
-		return ops.Cursor{}, "", false
+	command, start := codexComposerPrompt+codexQuitCommand, utf8.RuneCountInString(codexComposerPrompt)
+	rule := func(i int) bool {
+		row := strings.TrimSpace(screen.Lines[i])
+		return row != "" && strings.Trim(row, "─") == ""
+	}
+	left := codexQuitLeft{cursor: *c, row: command}
+	editor := c.Row
+	switch {
+	case strings.TrimRight(screen.Lines[c.Row], " ") == command && c.Col == start+len(codexQuitCommand):
+		above := c.Row - 1
+		if rule(above) {
+			above--
+		}
+		if above < 0 || !codexQuitPopup.MatchString(screen.Lines[above]) {
+			return codexQuitLeft{}, false
+		}
+	case strings.TrimRight(screen.Lines[c.Row-1], " ") == command && strings.TrimSpace(screen.Lines[c.Row]) == "" && c.Col == start &&
+		c.Row+1 < len(screen.Lines) && (strings.TrimSpace(screen.Lines[c.Row+1]) == "" || rule(c.Row+1)):
+		editor, left.lineBreak = c.Row-1, true
+	default:
+		return codexQuitLeft{}, false
 	}
 	for i, other := range screen.Lines {
-		if i != c.Row && strings.TrimRight(other, " ") == row {
-			return ops.Cursor{}, "", false
+		if i != editor && strings.TrimRight(other, " ") == command {
+			return codexQuitLeft{}, false
 		}
 	}
-	above := c.Row - 1
-	if rule := strings.TrimSpace(screen.Lines[above]); rule != "" && strings.Trim(rule, "─") == "" {
-		above--
-	}
-	if above < 0 || !codexQuitPopup.MatchString(screen.Lines[above]) {
-		return ops.Cursor{}, "", false
-	}
-	return *c, row, true
+	return left, true
 }
 
 // codexQuitLeftover reports whether this Worker's own receipt shows that an
@@ -756,13 +783,14 @@ func (m *usageMaintenanceRun) codexQuitLeftover(current monitorSession, plan cod
 // codexQuitRemover takes the Worker's own exit command out of Codex's
 // editor (tmux.Host.RemoveUsageMonitorQuit).
 type codexQuitRemover interface {
-	RemoveUsageMonitorQuit(context.Context, term.PaneRef, string, string, ops.Cursor, string) error
+	RemoveUsageMonitorQuit(context.Context, term.PaneRef, string, string, ops.Cursor, string, bool) error
 }
 
 // removeOwnCodexQuit takes out of the editor an exit command that an earlier
-// attempt of this Worker typed and whose Enter Codex never took (Worker
-// v0.35.34 and v0.35.35 sent both in one burst, which Codex reads as a
-// paste): every later restart waited for an editor with text. It runs only
+// attempt of this Worker typed and whose Enter Codex never took as such
+// (Worker v0.35.34 and v0.35.35 sent both in one burst, which Codex reads as
+// a paste: the command stayed, with a line break after it): every later
+// restart waited for an editor with text. It runs only
 // where the restart waits for nothing but the editor, the editor holds
 // exactly that command (codexQuitDraft) and the receipt shows it was this
 // Worker's (codexQuitLeftover). The same command typed by a person, or any
@@ -792,14 +820,14 @@ func (m *usageMaintenanceRun) removeOwnCodexQuit(ctx context.Context, holder int
 	if err != nil {
 		return false
 	}
-	cursor, row, ok := codexQuitDraft(screen)
+	left, ok := codexQuitDraft(screen)
 	if !ok {
 		return false
 	}
 	if class := m.executor.classify.Classify(ctx, agentdetect.Input{Command: current.pane.Command, PID: current.pane.PID, Screen: screen}); class.Kind != ops.PaneKindAgentPrefix+"codex" {
 		return false
 	}
-	return remover.RemoveUsageMonitorQuit(ctx, current.pane, current.session.HostID, current.session.Name, cursor, row) == nil
+	return remover.RemoveUsageMonitorQuit(ctx, current.pane, current.session.HostID, current.session.Name, left.cursor, left.row, left.lineBreak) == nil
 }
 
 // restartCodex is called after the installation holds a newer version than
@@ -901,7 +929,8 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	}
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
 		Running: result.RunningVersion, Available: result.AvailableVersion, Install: c.installID(), Pane: maintenancePane(current),
-		Conversation: plan.native, Executable: ops.UsageID("codex-restart-launch", plan.args...), StartedAt: time.Now().UnixNano(), Rearmed: m.rearmed()}
+		Conversation: plan.native, Executable: ops.UsageID("codex-restart-launch", plan.args...), StartedAt: time.Now().UnixNano(), Rearmed: m.rearmed(),
+		Reopened: m.reopened()}
 	if !m.save(ctx, next) {
 		return result
 	}

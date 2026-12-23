@@ -140,6 +140,13 @@ func (h *Host) UsageMonitorUnattended(ctx context.Context, pane term.PaneRef, si
 // session (see unattendedCondition), linked window, alternate pane or
 // terminal mode defeats eligibility.
 func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row, unattended string) string {
+	return monitorPredicateAt(pane, sid, cursor, row, cursor.Row, unattended)
+}
+
+// monitorPredicateAt is monitorPredicate for an editor row that is not the
+// cursor's row: row is the text of screen row at (zero-based), the cursor
+// stands where cursor says.
+func monitorPredicateAt(pane term.PaneRef, sid string, cursor ops.Cursor, row string, at int, unattended string) string {
 	// The modern single-row editor draws its own caret; its physical
 	// position is still maintained by tmux, with the hardware caret hidden
 	// or (newer releases) shown. Older editors always show it.
@@ -159,7 +166,7 @@ func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row, una
 		fmt.Sprintf("#{==:#{cursor_y},%d}", cursor.Row),
 		// C/r searches visible rows and yields the first match as a 1-based
 		// index, or zero. Check the exact editor row in the tmux command queue.
-		fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(row)), cursor.Row+1),
+		fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(row)), at+1),
 	}
 	// Older tmux versions bound nested format expansion at ten levels.
 	// Each comparison yields one boolean. A false or absent value fails.
@@ -377,7 +384,7 @@ func (h *Host) QuitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, nam
 	// removal the editor does not show, leaves the outcome unknown.
 	clean, stop := context.WithTimeout(context.WithoutCancel(ctx), usageMonitorDraftRemoval)
 	defer stop()
-	erase := quitErase(quoted)
+	erase := quitErase(quoted, false)
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	erased := false
@@ -412,17 +419,29 @@ const usageMonitorQuitCommand = "/quit"
 // and cursor, an unattended session) on a single-pane window of a session of
 // that name.
 func (h *Host) quitGuard(ctx context.Context, pane term.PaneRef, sid, name, tgt string) func(ops.Cursor, string) string {
+	at := h.quitGuardAt(ctx, pane, sid, name, tgt)
+	return func(cursor ops.Cursor, row string) string { return at(cursor, row, cursor.Row) }
+}
+
+// quitGuardAt is quitGuard for an editor row on screen row at, which need
+// not be the cursor's row.
+func (h *Host) quitGuardAt(ctx context.Context, pane term.PaneRef, sid, name, tgt string) func(ops.Cursor, string, int) string {
 	named := "#{==:#{session_name}," + formatEscape(name) + "}"
-	return func(cursor ops.Cursor, row string) string {
-		composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
+	return func(cursor ops.Cursor, row string, at int) string {
+		composer := monitorPredicateAt(pane, sid, cursor, row, at, h.unattendedCondition(ctx, tgt))
 		return "#{==:" + composer + named + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
 	}
 }
 
 // quitErase takes the exit command out of the editor: exactly as many BSpace
-// as it has characters, in one batch.
-func quitErase(quoted string) string {
-	return "send-keys -t " + quoted + strings.Repeat(" BSpace", len(usageMonitorQuitCommand))
+// as it has characters, and one more for a line break after it, in one
+// batch.
+func quitErase(quoted string, lineBreak bool) string {
+	keys := len(usageMonitorQuitCommand)
+	if lineBreak {
+		keys++
+	}
+	return "send-keys -t " + quoted + strings.Repeat(" BSpace", keys)
 }
 
 // RemoveUsageMonitorQuit takes Codex's exit command out of its editor the
@@ -430,14 +449,21 @@ func quitErase(quoted string) string {
 // that an earlier QuitUsageMonitor left there: only while the editor row
 // holds exactly the prompt and the command, with the cursor right after it
 // (row and cursor as the caller read them), under the guard of the command
-// itself, checked in the tmux command queue that sends the keys. It sends
-// one batch and types nothing else; nil means the keys were sent, and
-// whether the editor shows the removal is for the caller to read. A refusal
-// (term.ErrPaneChanged) sends nothing.
-func (h *Host) RemoveUsageMonitorQuit(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+// itself, checked in the tmux command queue that sends the keys. With
+// lineBreak the editor holds the command and a line break (an Enter that
+// Codex took as part of a paste): the cursor stands at the start of the
+// editor's second row, directly below the command's row, and one more BSpace
+// removes the line break. It sends one batch and types nothing else; nil
+// means the keys were sent, and whether the editor shows the removal is for
+// the caller to read. A refusal (term.ErrPaneChanged) sends nothing.
+func (h *Host) RemoveUsageMonitorQuit(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row string, lineBreak bool) error {
 	prompt, typed, split := strings.Cut(row, " ")
+	col, at := utf8.RuneCountInString(prompt)+1+len(usageMonitorQuitCommand), cursor.Row
+	if lineBreak {
+		col, at = utf8.RuneCountInString(prompt)+1, cursor.Row-1
+	}
 	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || row == "" || hasControl(row) ||
-		!split || prompt == "" || typed != usageMonitorQuitCommand || cursor.Col != utf8.RuneCountInString(prompt)+1+len(usageMonitorQuitCommand) ||
+		!split || prompt == "" || typed != usageMonitorQuitCommand || cursor.Col != col || at < 0 ||
 		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
 		return term.ErrPaneChanged
 	}
@@ -449,7 +475,7 @@ func (h *Host) RemoveUsageMonitorQuit(ctx context.Context, pane term.PaneRef, si
 	if err != nil {
 		return err
 	}
-	return h.sendGuarded(ctx, tgt, h.quitGuard(ctx, pane, sid, name, tgt)(cursor, row), quitErase(quoted), "removal of the harness exit command")
+	return h.sendGuarded(ctx, tgt, h.quitGuardAt(ctx, pane, sid, name, tgt)(cursor, row, at), quitErase(quoted, lineBreak), "removal of the harness exit command")
 }
 
 // usageMonitorDraftRemoval bounds the removal of a command that was typed

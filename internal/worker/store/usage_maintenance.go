@@ -33,6 +33,12 @@ type UsageMaintenanceReceipt struct {
 	// and omitted then, so earlier receipts compare equal.
 	Model  string `json:",omitempty"`
 	Effort string `json:",omitempty"`
+	// Reopened is the binding of a Codex process whose second unconfirmed
+	// restart was set back once more because its own exit command was
+	// still in the editor (lateCodexResume): it happens once per process.
+	// It is carried on while the receipt names that process. Omitted when
+	// empty, so earlier receipts compare equal.
+	Reopened string `json:",omitempty"`
 }
 
 func (s *Store) UsageMaintenanceReceipt(ctx context.Context, grant, session string) (UsageMaintenanceReceipt, error) {

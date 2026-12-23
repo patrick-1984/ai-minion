@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.35.41
+
+- A managed Codex session whose editor still holds the `/quit` of Worker v0.35.34 or v0.35.35 is now updated when that command is followed by a line break, which is what Codex kept of the Enter sent in the same burst. v0.35.40 removed only a `/quit` without one, so such a session kept waiting with "the editor holds text or the screen is not at rest". As before, the Worker removes only a command its own record shows it typed into this very Codex process; a `/quit` a person typed is left alone.
+- Such a Codex session that showed "Restart not confirmed yet; checking again" for good is restarted too: when the Worker's own `/quit` is still in the editor, its earlier restart demonstrably never reached Codex, so the Worker tries once more for that Codex process, after removing the command. Without that command on screen a restart that was not confirmed twice is still only watched.
+- A managed Claude Code session typed into a terminal's own shell is restarted for the conversation, model and effort it has now, even when its command line named others: a launcher's default model, `--continue`, or an earlier conversation the session has since cleared. Until now such a session waited with "its start command cannot be extended safely to keep the conversation, model and effort". Settings given inline as JSON (for example `--settings '{"ultracode":true}'`) are typed again too.
+- This release updates the Linux Worker archives and the Linux packages.
+
 ## v0.35.40
 
 - A managed Claude Code session that was started by typing `claude` into a terminal's own bash or zsh (a tmux session opened without a command, as `tmux new -s name` does) is now updated too. Claude Code leaves with its own exit command, and once the shell is back at its prompt it runs the same command again, as it was started and with its options, plus the conversation, model and effort the session had. Until now such a session waited with "its terminal was not started by a command that runs it once and then leaves a login shell". A session started with options Minion does not type again, with another conversation or with `--continue` is left as it is, and Monitor Details say why; nothing is typed into a shell that is not at its prompt.

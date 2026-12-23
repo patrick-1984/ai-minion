@@ -782,6 +782,15 @@ func (m *usageMaintenanceRun) rearmed() bool {
 	return m.sameSelection() && m.receipt.Rearmed
 }
 
+// reopened is the Reopened mark of the receipt while it names the process
+// of this request; every restart receipt for that process carries it on.
+func (m *usageMaintenanceRun) reopened() string {
+	if m.receipt.Reopened != "" && m.receipt.Reopened == m.args.Monitor.Binding {
+		return m.receipt.Reopened
+	}
+	return ""
+}
+
 func (m *usageMaintenanceRun) receiptStale() bool {
 	return m.receipt.StartedAt > 0 && time.Since(time.Unix(0, m.receipt.StartedAt)) > restartLateAfter
 }

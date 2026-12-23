@@ -570,9 +570,17 @@ func codexConsole(home, profile, version string) {
 			paint()
 			continue
 		}
+		if string(draft) == "/quit" && fileExists(filepath.Join(home, "codex-paste-quit.fixture")) {
+			// The Enter arrives as part of a paste: a line break in the
+			// draft, as after the one burst of Worker v0.35.35.
+			screen.Lock()
+			draft = append(draft, '\n')
+			screen.Unlock()
+			paint()
+			continue
+		}
 		if string(draft) == "/quit" && fileExists(filepath.Join(home, "codex-swallow-quit.fixture")) {
-			// The Enter never arrives as one: the command stays a draft, as
-			// after the one burst of Worker v0.35.35.
+			// The Enter is lost: the command alone stays a draft.
 			continue
 		}
 		if string(draft) == "/quit" && fileExists(filepath.Join(home, "codex-ignore-quit.fixture")) {
