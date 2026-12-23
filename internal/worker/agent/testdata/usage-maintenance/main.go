@@ -512,7 +512,24 @@ func codexConsole(home, profile, version string) {
 			// The row is still being redrawn: not the typed text yet.
 			text += "▌"
 		}
-		fmt.Printf("\x1b[2J\x1b[HCodex fixture %s\r\n\r\n› %s\r\n%s\r\n  ⏎ send   ⌃J newline   ⌃C quit", version, text, strings.Repeat("─", 65))
+		// With exactly the exit command in the editor, Codex shows its own
+		// command row for it right above the editor.
+		popup := ""
+		if string(draft) == "/quit" {
+			popup = "› /quit  exit Codex"
+		}
+		if fileExists(filepath.Join(home, "codex-no-rule.fixture")) {
+			// The layout without rules: the editor, an empty row, the status
+			// row and, while the editor is empty, the hint.
+			hint := ""
+			if len(draft) == 0 {
+				hint = "  ? for shortcuts"
+			}
+			fmt.Printf("\x1b[2J\x1b[HCodex fixture %s\r\n%s\r\n› %s\r\n\r\n  GPT-6.3 fixture medium · ~\r\n%s", version, popup, text, hint)
+			fmt.Printf("\x1b[%d;%dH", 2+len(lines), 3+len(lines[len(lines)-1]))
+			return
+		}
+		fmt.Printf("\x1b[2J\x1b[HCodex fixture %s\r\n%s\r\n› %s\r\n%s\r\n  ⏎ send   ⌃J newline   ⌃C quit", version, popup, text, strings.Repeat("─", 65))
 		fmt.Printf("\x1b[%d;%dH", 2+len(lines), 3+len(lines[len(lines)-1]))
 	}
 	paint()

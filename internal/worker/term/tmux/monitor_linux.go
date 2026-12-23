@@ -6,12 +6,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
@@ -556,6 +559,39 @@ func (h *Host) sendGuardedLine(ctx context.Context, pane term.PaneRef, predicate
 		}
 	}
 	return errors.New("tmux did not confirm the " + what)
+}
+
+// UsageMonitorShellPrompt reports whether the pane's terminal is in the
+// mode of a line editor reading a command: canonical mode and echo off, as
+// bash's readline and zsh's line editor set them at a prompt. A program that
+// reads in canonical mode (a read builtin, cat, a shell without line
+// editing) does not qualify. The pane must still have the given pane
+// process. The terminal is opened read-only, never as a controlling
+// terminal and without waiting, only to read its mode. It performs no
+// terminal input.
+func (h *Host) UsageMonitorShellPrompt(ctx context.Context, pane term.PaneRef) bool {
+	if !h.UsageMonitorInputSupported() || checkPaneID(pane.ID) != nil || pane.PID <= 0 {
+		return false
+	}
+	tgt, err := h.paneTarget(pane)
+	if err != nil {
+		return false
+	}
+	out, err := h.runKeepOutput(ctx, nil, "display-message", "-p", "-t", tgt, "#{pane_pid} #{pane_tty}")
+	if err != nil {
+		return false
+	}
+	pid, tty, ok := strings.Cut(strings.TrimSuffix(string(out), "\n"), " ")
+	if !ok || pid != strconv.Itoa(pane.PID) || !strings.HasPrefix(tty, "/dev/") || filepath.Clean(tty) != tty || hasControl(tty) {
+		return false
+	}
+	fd, err := unix.Open(tty, unix.O_RDONLY|unix.O_NOCTTY|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = unix.Close(fd) }()
+	mode, err := unix.IoctlGetTermios(fd, unix.TCGETS)
+	return err == nil && mode.Lflag&(unix.ICANON|unix.ECHO) == 0
 }
 
 // UsageMonitorStart returns the pane's start command, the one that tmux runs

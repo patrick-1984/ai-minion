@@ -698,14 +698,22 @@ func (m *usageMaintenanceRun) codexComposer(ctx context.Context, current monitor
 // (QuitUsageMonitor).
 const codexQuitCommand = "/quit"
 
+// codexQuitPopup is the row of Codex's own command list for the exit
+// command, which Codex shows while the editor holds it: the command, two or
+// more spaces and its description (measured with Codex 0.180: "› /quit  exit
+// Codex").
+var codexQuitPopup = regexp.MustCompile(`^` + regexp.QuoteMeta(codexComposerPrompt+codexQuitCommand) + ` {2,}\S`)
+
 // codexQuitDraft accepts a Codex editor that holds exactly the Worker's exit
 // command and nothing else: the editor row is the prompt and the command
-// with the cursor right after it, no other row of the screen reads the same,
-// and the next row is Codex's rule under the editor (no further draft row).
-// It returns the cursor and the row.
+// with the cursor right after it, Codex's own command row for it stands
+// directly above the editor row or one rule row above it, and no other row
+// of the screen reads the same as the editor row. A rule under the editor
+// may follow or not (Codex draws none in one of its layouts). It returns the
+// cursor and the row.
 func codexQuitDraft(screen ops.Screen) (ops.Cursor, string, bool) {
 	c := screen.Cursor
-	if c == nil || c.Row < 0 || c.Row+1 >= len(screen.Lines) || len(screen.Lines) != screen.Height {
+	if c == nil || c.Row < 1 || c.Row >= len(screen.Lines) || len(screen.Lines) != screen.Height {
 		return ops.Cursor{}, "", false
 	}
 	row := strings.TrimRight(screen.Lines[c.Row], " ")
@@ -717,7 +725,11 @@ func codexQuitDraft(screen ops.Screen) (ops.Cursor, string, bool) {
 			return ops.Cursor{}, "", false
 		}
 	}
-	if next := strings.TrimSpace(screen.Lines[c.Row+1]); next == "" || strings.Trim(next, "─") != "" {
+	above := c.Row - 1
+	if rule := strings.TrimSpace(screen.Lines[above]); rule != "" && strings.Trim(rule, "─") == "" {
+		above--
+	}
+	if above < 0 || !codexQuitPopup.MatchString(screen.Lines[above]) {
 		return ops.Cursor{}, "", false
 	}
 	return *c, row, true

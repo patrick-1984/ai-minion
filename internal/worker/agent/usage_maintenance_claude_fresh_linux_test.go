@@ -482,32 +482,25 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 // job's own options.
 func TestPlainShellInvocation(t *testing.T) {
 	for _, tc := range []struct {
-		args   []string
-		direct bool
-		want   string
+		args []string
+		want string
 	}{
-		{[]string{"claude"}, true, "claude"},
-		{[]string{"claude", "--model", "opus"}, true, "claude --model opus"},
-		// A wrapper that replaced itself by the program.
-		{[]string{"/home/example/.local/bin/claude", "--settings", "/opt/x/claude-settings.json"}, true, "claude --settings /opt/x/claude-settings.json"},
-		// A wrapper script that runs the program as its child.
-		{[]string{"bash", "/opt/wb/bin/claude", "--effort", "high"}, false, "claude --effort high"},
-		{[]string{"/bin/bash", "/opt/wb/bin/claude"}, false, "claude"},
-		{[]string{"./claude"}, true, ""},
-		{[]string{"bin/claude"}, true, ""},
-		{[]string{"/opt/wb/../bin/claude"}, true, ""},
-		{[]string{"/opt/wb/claude-dev"}, true, ""},
-		{[]string{"bash", "/opt/wb/bin/claude"}, true, ""},
-		{[]string{"claude"}, false, ""},
-		{[]string{"bash", "-x", "/opt/wb/bin/claude"}, false, ""},
-		{[]string{"bash", "-c", "claude"}, false, ""},
-		{[]string{"python3", "/opt/wb/bin/claude"}, false, ""},
-		{[]string{"bash"}, false, ""},
-		{nil, true, ""},
+		{[]string{"claude"}, "claude"},
+		{[]string{"claude", "--model", "opus"}, "claude --model opus"},
+		// A wrapper that replaced itself by the program: its path stays.
+		{[]string{"/home/example/.local/bin/claude", "--settings", "/opt/x/claude-settings.json"}, "/home/example/.local/bin/claude --settings /opt/x/claude-settings.json"},
+		{[]string{"./claude"}, ""},
+		{[]string{"bin/claude"}, ""},
+		{[]string{"/opt/wb/../bin/claude"}, ""},
+		{[]string{"/opt/wb/claude-dev"}, ""},
+		// A wrapper script that stays between the shell and the program.
+		{[]string{"bash", "/opt/wb/bin/claude"}, ""},
+		{[]string{"/bin/bash", "/opt/wb/bin/claude", "--effort", "high"}, ""},
+		{nil, ""},
 	} {
-		words, ok := plainShellInvocation(tc.args, tc.direct)
+		words, ok := plainShellInvocation(tc.args)
 		if got := strings.Join(words, " "); ok != (tc.want != "") || got != tc.want {
-			t.Errorf("%q (direct %v) = %q %v, want %q", tc.args, tc.direct, got, ok, tc.want)
+			t.Errorf("%q = %q %v, want %q", tc.args, got, ok, tc.want)
 		}
 	}
 	// A line an earlier restart typed is typed again unchanged; another
@@ -536,10 +529,13 @@ func TestPlainShellInvocation(t *testing.T) {
 // model and the effort, typed once: plain "claude", with options of its own
 // (options), through a wrapper that replaced itself by the program and added
 // its defaults (wrapper), or the line an earlier restart of this kind typed,
-// which is typed unchanged (again). Nothing is typed when that line names
-// another model (other_model), another conversation (other_conversation) or
-// the most recent one (continue), or when the shell is in another directory
-// than Claude Code (other_dir).
+// which is typed unchanged (again); the program's own path is typed back
+// as it was started. Nothing is typed when that line names another model
+// (other_model), another conversation (other_conversation) or the most
+// recent one (continue), when the shell is in another directory than Claude
+// Code (other_dir), when the shell is no bash or zsh (sh_shell), or when the
+// shell, after Claude Code left, reads a line itself instead of being at its
+// prompt (read_after: Claude Code leaves, the line is not typed).
 func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 	binary := maintenanceTestBinary(t)
 	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
@@ -554,6 +550,8 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 		{"other_conversation", "claude --resume " + other, "installed", "wait_start_command", ""},
 		{"continue", "claude --continue", "installed", "wait_start_command", ""},
 		{"other_dir", `cd / && (cd "$HOME" && exec claude)`, "installed", "wait_start_shape", ""},
+		{"sh_shell", "claude", "installed", "wait_start_shape", ""},
+		{"read_after", "claude; read answer", "uncertain", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			maintenanceTestClient(t, func(req *http.Request) (string, bool) {
@@ -613,8 +611,12 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 			// tmux starts its default shell, a login shell, which replaces
 			// itself once by an interactive shell in a clean environment:
 			// the pane process stays, and its start command stays empty.
+			shell := "/bin/bash"
+			if tc.name == "sh_shell" {
+				shell = "/bin/sh"
+			}
 			maintenanceTestWrite(t, filepath.Join(home, ".bash_profile"), []byte(`test -n "$CLEAN" || exec env -i CLEAN=1 HOME=`+home+
-				` PATH=`+path+` TERM=xterm-256color /bin/bash -i`+"\n"), 0o600)
+				` PATH=`+path+` TERM=xterm-256color `+shell+` -i`+"\n"), 0o600)
 			for _, option := range [][]string{{"set-option", "-g", "default-shell", "/bin/bash"}, {"set-environment", "-g", "HOME", home}} {
 				if out, err := srv.Tmux(option...); err != nil {
 					t.Fatalf("%q: %v: %s", option, err, out)
@@ -631,7 +633,7 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 					return false
 				}
 				raw, _ := os.ReadFile(filepath.Join(procRoot, strings.TrimSpace(out), "cmdline"))
-				return string(raw) == "/bin/bash\x00-i\x00" && strings.Contains(srv.Capture(pane), "$")
+				return string(raw) == shell+"\x00-i\x00" && strings.Contains(srv.Capture(pane), "$")
 			})
 			srv.SendKeys(pane, tc.typed, "Enter")
 			srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
@@ -713,6 +715,15 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 			if got.Status != tc.wanted || got.Reason != tc.reason {
 				t.Fatalf("result = %+v, want %s %s; starts %q, screen:\n%s", got, tc.wanted, tc.reason, starts(), srv.Capture(pane))
 			}
+			if tc.name == "read_after" {
+				// Claude Code left; the shell's read builtin took the
+				// terminal and got nothing.
+				assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), true, "/exit\n")
+				if history, err := srv.Tmux("capture-pane", "-p", "-J", "-S", "-200", "-t", pane); err != nil || strings.Contains(history, "--resume") || len(starts()) != 0 {
+					t.Fatalf("a command line was typed into a read (%v):\n%s", err, history)
+				}
+				return
+			}
 			if tc.wanted != "resumed" {
 				assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), false, "")
 				if lines := starts(); len(lines) != 0 {
@@ -743,7 +754,12 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 			if wait != "" || again.shell.PID != before.pane.PID || again.start != "" {
 				t.Fatalf("the restarted pane is not recognised: %+v, %q", again, wait)
 			}
-			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", effort: "medium"}); wait != "" || line != "claude "+tc.start {
+			command := "claude"
+			if tc.name == "wrapper" {
+				// The wrapper replaced itself by the program: its path is typed.
+				command = launcher
+			}
+			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", effort: "medium"}); wait != "" || line != command+" "+tc.start {
 				t.Fatalf("the next line = %q, %q", line, wait)
 			}
 			if _, detail := readClaudeMaintenance(t.Context(), after); detail != "" {

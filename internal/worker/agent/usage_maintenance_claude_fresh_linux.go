@@ -35,6 +35,8 @@ type claudeFreshStart struct {
 	// invocation is the script's one Claude Code invocation, command first;
 	// for a plain shell the command line it ran.
 	invocation string
+	// plain: a plain shell (claudePlainPane), typed into only at its prompt.
+	plain bool
 }
 
 // claudeShellHost types one literal command line into the shell a harness
@@ -133,27 +135,24 @@ func claudeShellStart(ctx context.Context, current monitorSession) (claudeFreshS
 
 // claudePlainPane accepts a Claude Code that the pane's own interactive
 // shell runs as its job. The start command is empty or exactly the pane
-// process's own words, which name a system shell without a command; the
-// pane process is that shell, not in the foreground; Claude Code is in the
-// terminal's foreground below it through system shells only, in the shell's
-// directory. The job the shell started (the process directly below it) is
-// either Claude Code itself or a system shell running a script named claude
-// ("<shell> /path/claude args...", a wrapper that runs the program as its
-// child). Anything else is not this shape (wait_start_shape).
+// process's own words, which name bash or zsh without a command; the pane
+// process is that shell, not in the foreground; Claude Code is the job it
+// started, directly below it, leading the terminal's foreground group, in
+// the shell's directory. These two shells read a command line with their
+// line editor, which the Worker sees in the terminal's mode before it types
+// (paneShellPrompt). A job between the shell and Claude Code (a wrapper
+// script that runs the program as its child) is not this shape: the restart
+// gate takes Claude Code only as the leader of the foreground group.
+// Anything else waits with wait_start_shape.
 //
-// The command line is derived from that job, never from Claude Code below a
-// wrapper: what a wrapper adds to the program (its settings, a default model)
-// is in the program's arguments and not in what the shell ran, and the
-// wrapper adds it again. A wrapper that replaces itself by the program (exec)
-// leaves only the program's arguments, its own additions included: they are
-// repeated as options of the same names, which such a wrapper passes on
-// instead of adding its defaults (the workbench one does), and the new
-// process is verified to name exactly these. The command word is always
-// "claude", the name the person's shell looks up again (its function, alias
-// or path) as it did for this start: the job must have been started as
-// "claude" or by an absolute path to a program or script of that name. Its
-// options must be ones this maintenance types (parseClaudeMaintenanceArgs),
-// as literal words, without --continue; a conversation they name must be the
+// The command line is the one that started the job, word for word: the
+// program as it was started ("claude", which the person's shell looks up
+// again, or the absolute path of a program of that name) and its options. A
+// wrapper that replaced itself by the program (exec) leaves the program's
+// path and arguments, its own additions included: they are typed as they
+// are, and the new process is verified to name exactly these. The options
+// must be ones this maintenance types (parseClaudeMaintenanceArgs), as
+// literal words, without --continue; a conversation they name must be the
 // held one (claudeFreshStart.line). Otherwise the shape waits with
 // wait_start_command.
 func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshStart, string) {
@@ -163,22 +162,16 @@ func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshSt
 		return none, shape
 	}
 	lineage := maintenanceForegroundLineage(ctx, current)
-	if len(lineage) < 2 || len(lineage) > 3 || lineage[0].PID != current.process.pid || lineage[len(lineage)-1].PID != current.pane.PID ||
-		!lineage[0].Foreground() {
+	if len(lineage) != 2 || lineage[0].PID != current.process.pid || lineage[1].PID != current.pane.PID ||
+		!lineage[0].Foreground() || lineage[0].PGRP != lineage[0].PID || !maintenanceSystemShell(lineage[1].PID) {
 		return none, shape
 	}
-	for _, shell := range lineage[1:] {
-		if !maintenanceSystemShell(shell.PID) {
-			return none, shape
-		}
-	}
-	paneProc, job := lineage[len(lineage)-1], lineage[len(lineage)-2]
-	// The shell gives each job a process group of its own.
-	if !shellInteractive(paneProc.Args) || paneProc.Foreground() || job.PGRP != job.PID {
+	paneProc, job := lineage[1], lineage[0]
+	if !shellInteractive(paneProc.Args) || paneProc.Foreground() {
 		return none, shape
 	}
 	shell := filepath.Base(strings.TrimPrefix(paneProc.Args[0], "-"))
-	if !slices.Contains([]string{"bash", "sh", "dash", "zsh"}, shell) {
+	if shell != "bash" && shell != "zsh" {
 		return none, shape
 	}
 	// tmux's record of the start command stays the same for the life of the
@@ -196,7 +189,7 @@ func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshSt
 	if cwd == "" || birth == "" || procCwd(paneProc.PID) != cwd {
 		return none, shape
 	}
-	invocation, ok := plainShellInvocation(job.Args, len(lineage) == 2)
+	invocation, ok := plainShellInvocation(job.Args)
 	if !ok {
 		return none, shape
 	}
@@ -206,26 +199,39 @@ func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshSt
 		return none, "wait_start_command"
 	}
 	return claudeFreshStart{shell: term.PaneRef{ID: current.pane.ID, PID: paneProc.PID, Command: shell}, shellBirth: birth, cwd: cwd,
-		start: start, invocation: line}, ""
+		start: start, invocation: line, plain: true}, ""
 }
 
-// plainShellInvocation reduces the arguments of the job an interactive shell
-// started to the command line that shell would run again, command first:
-// "claude" and the job's own options. direct: the job is Claude Code itself,
-// started as "claude" or by an absolute path ending in /claude. Otherwise it
-// is a system shell running a script given by an absolute path ending in
-// /claude, without options of the shell's own.
-func plainShellInvocation(args []string, direct bool) ([]string, bool) {
-	named := func(path string) bool {
-		return filepath.IsAbs(path) && filepath.Clean(path) == path && filepath.Base(path) == "claude"
+// plainShellInvocation is the command line an interactive shell ran to
+// start Claude Code as its job, command first: the job's own arguments,
+// started as "claude" or by an absolute path ending in /claude.
+func plainShellInvocation(args []string) ([]string, bool) {
+	if len(args) == 0 || args[0] != "claude" &&
+		(!filepath.IsAbs(args[0]) || filepath.Clean(args[0]) != args[0] || filepath.Base(args[0]) != "claude") {
+		return nil, false
 	}
-	switch {
-	case direct && len(args) > 0 && (args[0] == "claude" || named(args[0])):
-		return append([]string{"claude"}, args[1:]...), true
-	case !direct && len(args) >= 2 && slices.Contains([]string{"bash", "sh", "dash", "zsh"}, filepath.Base(args[0])) && named(args[1]):
-		return append([]string{"claude"}, args[2:]...), true
+	return slices.Clone(args), true
+}
+
+// paneShellHost tells whether the pane's terminal is in the mode of a line
+// editor reading a command (tmux.Host.UsageMonitorShellPrompt).
+type paneShellHost interface {
+	UsageMonitorShellPrompt(context.Context, term.PaneRef) bool
+}
+
+// shellPrompt is the positive evidence that a plain shell waits at its
+// prompt: after Claude Code left, an idle shell without a child can still be
+// running a builtin (a person typed "claude; read answer"), which would
+// read the typed line. bash and zsh read a command line with their line
+// editor, which turns canonical mode and echo off; a read builtin, cat or a
+// shell without line editing reads in canonical mode. A fresh-start pane
+// needs no such evidence: its script ends in exec of the login shell.
+func (s claudeFreshStart) shellPrompt(ctx context.Context, host any) bool {
+	if !s.plain {
+		return true
 	}
-	return nil, false
+	prompts, ok := host.(paneShellHost)
+	return ok && prompts.UsageMonitorShellPrompt(ctx, s.shell)
 }
 
 // words are the words of the script's invocation.
@@ -337,9 +343,9 @@ func claudeTranscript(profile, cwd, id string) bool {
 // finishFreshClaude follows Claude Code's exit command in a pane that was
 // started fresh. Once the Claude Code process is gone and the pane process
 // is the idle login shell (the same process, in the foreground, with no
-// child), the command line is typed into that shell, once, under the store's
-// write lock and the terminal host's own guards, and the new process is
-// confirmed like any restart. If Claude Code does not leave, or the shell is
+// child; a plain shell also at its prompt, shellPrompt), the command line is
+// typed into that shell, once, under the store's write lock and the terminal
+// host's own guards, and the new process is confirmed like any restart. If Claude Code does not leave, or the shell is
 // not idle, nothing is typed and the result is uncertain: a later attempt
 // looks at it again (lateClaudeResume).
 func (m *usageMaintenanceRun) finishFreshClaude(ctx context.Context, original monitorSession, start claudeFreshStart, line string, unlock func()) ops.UsageMaintenanceResult {
@@ -356,7 +362,8 @@ func (m *usageMaintenanceRun) finishFreshClaude(ctx context.Context, original mo
 	defer stop()
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
-	for agentdetect.ProcessBirth(original.process.pid) == original.process.birth || !shellWaiting(wait, start.waits()) {
+	for agentdetect.ProcessBirth(original.process.pid) == original.process.birth || !shellWaiting(wait, start.waits()) ||
+		!start.shellPrompt(wait, m.host) {
 		select {
 		case <-wait.Done():
 			// Claude Code did not leave, or its shell runs something.
@@ -368,7 +375,7 @@ func (m *usageMaintenanceRun) finishFreshClaude(ctx context.Context, original mo
 	if err != nil {
 		return uncertain
 	}
-	if m.check(ctx) != "" || !m.ordinaryInput(ctx, original) || !shellWaiting(ctx, start.waits()) {
+	if m.check(ctx) != "" || !m.ordinaryInput(ctx, original) || !shellWaiting(ctx, start.waits()) || !start.shellPrompt(ctx, m.host) {
 		release()
 		return uncertain
 	}

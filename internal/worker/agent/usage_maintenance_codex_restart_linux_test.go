@@ -639,24 +639,33 @@ func TestHarnessUpdatesSwitchReachesPreviewOnlyWorker(t *testing.T) {
 	}
 }
 
-// The editor that holds exactly the Worker's exit command and nothing else.
+// The editor that holds exactly the Worker's exit command and nothing else,
+// with Codex's own command row for it above (measured with Codex 0.180, in
+// the layout with rules and in the one without).
 func TestCodexQuitDraft(t *testing.T) {
 	screen := func(row int, col int, lines ...string) ops.Screen {
 		return ops.Screen{Height: len(lines), Lines: lines, Cursor: &ops.Cursor{Row: row, Col: col}}
 	}
-	rule := strings.Repeat("─", 40)
-	if cursor, row, ok := codexQuitDraft(screen(1, 7, "Codex", "› /quit   ", rule, "  ⏎ send")); !ok || row != "› /quit" || cursor != (ops.Cursor{Row: 1, Col: 7}) {
-		t.Fatalf("the exit command was not recognised: %v %q %v", cursor, row, ok)
+	rule, popup, status := strings.Repeat("─", 40), "› /quit  exit Codex", "  GPT-6.3 Astra medium · /path"
+	for name, s := range map[string]ops.Screen{
+		"with rules":    screen(3, 7, "Codex", popup, rule, "› /quit   ", rule, status, ""),
+		"without rules": screen(2, 7, "Codex", popup, "› /quit", "", status, ""),
+		"popup above":   screen(2, 7, "Codex", popup, "› /quit", rule, status),
+	} {
+		if cursor, row, ok := codexQuitDraft(s); !ok || row != "› /quit" || cursor != *s.Cursor {
+			t.Errorf("%s: the exit command was not recognised: %v %q %v", name, cursor, row, ok)
+		}
 	}
 	for name, s := range map[string]ops.Screen{
-		"more text":        screen(1, 8, "Codex", "› /quit!", rule, ""),
-		"another command":  screen(1, 7, "Codex", "› /quiz", rule, ""),
-		"cursor elsewhere": screen(1, 5, "Codex", "› /quit", rule, ""),
-		"a second row":     screen(1, 7, "Codex", "› /quit", "  more", rule),
-		"a line break":     screen(2, 2, "Codex", "› /quit", "  ", rule),
-		"no rule":          screen(1, 7, "Codex", "› /quit", "", "  ⏎ send"),
-		"the same above":   screen(2, 7, "› /quit", "Codex", "› /quit", rule),
-		"no editor":        screen(1, 7, "Codex", "$ /quit", rule, ""),
+		"no popup":                  screen(3, 7, "Codex", "", rule, "› /quit", rule, status),
+		"popup too high":            screen(4, 7, "Codex", popup, rule, "earlier", "› /quit", status),
+		"popup of another":          screen(2, 7, "Codex", "› /quiz  quiz Codex", "› /quit", "", status),
+		"popup without description": screen(2, 7, "Codex", "› /quit", "Codex", "› /quit", status),
+		"more text":                 screen(2, 8, "Codex", popup, "› /quit!", "", status),
+		"cursor elsewhere":          screen(2, 5, "Codex", popup, "› /quit", "", status),
+		"a line break":              screen(3, 2, "Codex", popup, "› /quit", "  ", status),
+		"the same above":            screen(3, 7, "› /quit", popup, rule, "› /quit", status),
+		"no editor":                 screen(2, 7, "Codex", popup, "$ /quit", "", status),
 	} {
 		if _, _, ok := codexQuitDraft(s); ok {
 			t.Errorf("%s: accepted", name)
@@ -672,6 +681,12 @@ func TestCodexQuitDraft(t *testing.T) {
 // and restarts in the same attempt. The same command typed by a person, in
 // a session for which this Worker typed nothing, stays where it is.
 func TestUsageMaintenanceCodexRemovesOwnQuitDraft(t *testing.T) {
+	for _, layout := range []string{"rules", "no_rules"} {
+		t.Run(layout, func(t *testing.T) { codexOwnQuitDraft(t, layout == "no_rules") })
+	}
+}
+
+func codexOwnQuitDraft(t *testing.T, noRules bool) {
 	binary := maintenanceTestBinary(t)
 	ex, srv := realExecutor(t)
 	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
@@ -684,6 +699,10 @@ func TestUsageMaintenanceCodexRemovesOwnQuitDraft(t *testing.T) {
 		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
 	}
 	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	if noRules {
+		// The layout without rules: the editor, an empty row, the status row.
+		maintenanceTestWrite(t, filepath.Join(home, "codex-no-rule.fixture"), nil, 0o600)
+	}
 	saved, savedLate := codexRestartQuiet, restartLateAfter
 	codexRestartQuiet = 200 * time.Millisecond
 	t.Cleanup(func() { codexRestartQuiet, restartLateAfter = saved, savedLate })

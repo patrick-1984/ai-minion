@@ -1139,7 +1139,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 #### Scenario: Remove the Worker's own exit command left in the Codex editor
 
-- **WHEN** a managed Codex restart waits only for its editor, the editor holds exactly the exit command, and this Worker's receipt shows that an earlier attempt typed it into this very Codex process (same binding, pane and conversation) and never saw Codex leave
+- **WHEN** a managed Codex restart waits only for its editor, the editor row holds exactly the exit command with Codex's own command row for it directly above (or one rule row above), in the layout with rules or without, and this Worker's receipt shows that an earlier attempt typed it into this very Codex process (same binding, pane and conversation) and never saw Codex leave
 - **THEN** the command is removed under the guard of the exit command and the restart goes on in the same attempt; the same command without that receipt, typed by a person, stays and the restart waits for the editor
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRemovesOwnQuitDraft](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
@@ -1170,8 +1170,8 @@ A managed Claude Code SHALL also get the verified native restart when its pane s
 
 #### Scenario: Start Claude Code again from the plain shell it was typed into
 
-- **WHEN** a managed Claude Code without a restart offer is the job of its pane's own interactive shell (the start command is empty or names only that shell), in the shell's directory, started as `claude` with options the maintenance types, directly or through a wrapper
-- **THEN** Claude Code leaves by its exit command and the same shell gets `claude`, the options of the job the shell started, the held conversation unless they resume it already, and the model and effort of the status row unless they name them already, typed once; a line that names another model, another conversation or --continue, or a shell in another directory, types nothing and names its waiting reason
+- **WHEN** a managed Claude Code without a restart offer is the job of its pane's own interactive bash or zsh (the start command is empty or names only that shell), directly below it and leading the foreground group, in the shell's directory, started as `claude` or by an absolute path to it with options the maintenance types
+- **THEN** Claude Code leaves by its exit command and, once the terminal is in the shell's line-editor mode (canonical mode and echo off), the same shell gets the program as it was started, its options, the held conversation unless they resume it already, and the model and effort of the status row unless they name them already, typed once; a line that names another model, another conversation or --continue, another shell, a shell in another directory or a wrapper between them types nothing and names its waiting reason, and a shell that reads a line itself after Claude Code left gets nothing and the restart is uncertain
 
 [Source](../../../internal/worker/agent/usage_maintenance_claude_fresh_linux.go) · [TestUsageMaintenanceClaudePlainShell](../../../internal/worker/agent/usage_maintenance_claude_fresh_linux_test.go)
 
