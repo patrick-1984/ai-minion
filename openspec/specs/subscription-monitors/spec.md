@@ -1137,6 +1137,15 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 <!-- transition {"id":"subscription-monitors.codex-exit-paced","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-codex","outcome":"resumed","guard":"the exit command and Enter are sent apart","expect":{"commandLeftInEditor":false,"submittedOnce":true},"source":["code:internal/worker/term/tmux/monitor_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_codex_restart_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRestartsIdleManagedSession","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
 
+#### Scenario: Remove the Worker's own exit command left in the Codex editor
+
+- **WHEN** a managed Codex restart waits only for its editor, the editor holds exactly the exit command, and this Worker's receipt shows that an earlier attempt typed it into this very Codex process (same binding, pane and conversation) and never saw Codex leave
+- **THEN** the command is removed under the guard of the exit command and the restart goes on in the same attempt; the same command without that receipt, typed by a person, stays and the restart waits for the editor
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRemovesOwnQuitDraft](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-own-quit-removed","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-codex","outcome":"resumed","guard":"the editor holds exactly the exit command an earlier unconfirmed restart of this Worker typed","expect":{"leftoverRemoved":true,"personsCommandKept":true,"submittedOnce":true},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/term/tmux/monitor_linux.go","internal/worker/agent/usage_maintenance_late_linux.go","internal/worker/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_codex_restart_linux_test.go::TestUsageMaintenanceCodexRemovesOwnQuitDraft","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
 #### Scenario: Accept only launch options that can be typed unchanged
 
 - **WHEN** the running Codex was started with a prompt, an argument after --, a value that needs quoting, shell syntax, an unaccepted or routing option, or by a non-interactive shell
@@ -1158,6 +1167,15 @@ A managed Claude Code SHALL also get the verified native restart when its pane s
 [Source](../../../internal/worker/agent/usage_maintenance_respawn_linux.go) · [TestUsageMaintenanceClaudeWrappedPane](../../../internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go)
 
 <!-- transition {"id":"subscription-monitors.claude-wrapped-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-claude","outcome":"resumed","expect":{"samePane":true,"sameConversation":true,"respawnWithoutExit":false},"source":["code:internal/worker/agent/usage_maintenance_respawn_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/agent/usage_maintenance_install_linux.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go::TestUsageMaintenanceClaudeWrappedPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
+#### Scenario: Start Claude Code again from the plain shell it was typed into
+
+- **WHEN** a managed Claude Code without a restart offer is the job of its pane's own interactive shell (the start command is empty or names only that shell), in the shell's directory, started as `claude` with options the maintenance types, directly or through a wrapper
+- **THEN** Claude Code leaves by its exit command and the same shell gets `claude`, the options of the job the shell started, the held conversation unless they resume it already, and the model and effort of the status row unless they name them already, typed once; a line that names another model, another conversation or --continue, or a shell in another directory, types nothing and names its waiting reason
+
+[Source](../../../internal/worker/agent/usage_maintenance_claude_fresh_linux.go) · [TestUsageMaintenanceClaudePlainShell](../../../internal/worker/agent/usage_maintenance_claude_fresh_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.claude-plain-shell-restart","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"restart-claude","outcome":"resumed","guard":"no restart offer; Claude Code is a job of the pane's interactive shell","expect":{"samePaneProcess":true,"sameConversation":true,"lineTypedTimes":1,"keysOnOtherConversation":0},"source":["code:internal/worker/agent/usage_maintenance_claude_fresh_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/agent/usage_maintenance_linux.go","internal/worker/term/tmux/monitor_linux.go"],"test":"internal/worker/agent/usage_maintenance_claude_fresh_linux_test.go::TestUsageMaintenanceClaudePlainShell","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
 
 #### Scenario: Read the measured workbench start scripts and editors
 

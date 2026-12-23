@@ -553,6 +553,11 @@ func codexConsole(home, profile, version string) {
 			paint()
 			continue
 		}
+		if string(draft) == "/quit" && fileExists(filepath.Join(home, "codex-swallow-quit.fixture")) {
+			// The Enter never arrives as one: the command stays a draft, as
+			// after the one burst of Worker v0.35.35.
+			continue
+		}
 		if string(draft) == "/quit" && fileExists(filepath.Join(home, "codex-ignore-quit.fixture")) {
 			record(home, "quit", version)
 			draft = nil

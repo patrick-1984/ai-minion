@@ -373,12 +373,14 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	// started again by tmux if Claude leaves instead of restarting in place.
 	wrapped, isWrapped := claudeWrappedPane(ctx, original)
 	// A pane that was started fresh (its start command names no
-	// conversation) and ends in a login shell: that shell can start Claude
-	// Code again with the conversation.
+	// conversation) and ends in a login shell, or a plain shell that runs
+	// Claude Code as its job: that shell can start Claude Code again with the
+	// conversation. startWait names why not.
 	var started claudeFreshStart
-	isFresh := false
+	isFresh, startWait := false, "wait_start_shape"
 	if !isWrapped {
-		started, isFresh = claudeFreshPane(ctx, original)
+		started, startWait = claudeShellStart(ctx, original)
+		isFresh = startWait == ""
 	}
 	if deadline, _ := ctx.Deadline(); (isWrapped || isFresh) && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirmMin+5*time.Second {
 		return result
@@ -452,8 +454,8 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	// still be restarted: Claude Code leaves by its own exit command and
 	// tmux runs the start command again. Any other pane waits for the offer.
 	exits, leaves := m.host.(claudeExitHost)
-	// typed: the exit of a fresh-start pane, after which a command line is
-	// typed into its login shell.
+	// typed: the exit of a fresh-start pane or a plain shell, after which a
+	// command line is typed into its shell.
 	typed := offer == "" && isFresh
 	if offer == "" {
 		_, respawns := current.starts.(paneRespawnHost)
@@ -461,7 +463,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		switch {
 		case !isWrapped && !isFresh:
 			// Neither kind of start: only Claude Code's own offer helps.
-			return m.waiting(result, "wait_start_shape")
+			return m.waiting(result, startWait)
 		case !leaves || isWrapped && !respawns || isFresh && !types:
 			return m.waiting(result, "wait_terminal")
 		}
@@ -630,7 +632,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		}
 	}
 	if typed {
-		if again, ok := claudeFreshPane(ctx, checked); !ok || again != started {
+		if again, wait := claudeShellStart(ctx, checked); wait != "" || again != started {
 			return m.claudeRestartRefused(ctx, result)
 		}
 	}
@@ -676,9 +678,9 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		if typed {
 			// The same start, the same line, the same conversation in
 			// Claude Code's own record, and a session that may be typed in.
-			again, ok := claudeFreshPane(ctx, last)
+			again, wait := claudeShellStart(ctx, last)
 			registered, known := claudeRegistered(last.process)
-			if !ok || again != started || !known || registered.SessionID != held || !m.ordinaryInput(ctx, last) {
+			if wait != "" || again != started || !known || registered.SessionID != held || !m.ordinaryInput(ctx, last) {
 				return false
 			}
 			if now, wait := again.line(held, keeps); wait != "" || now != line {

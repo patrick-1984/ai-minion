@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.40
+
+- A managed Claude Code session that was started by typing `claude` into a terminal's own shell (a tmux session opened without a command, as `tmux new -s name` does) is now updated too. Claude Code leaves with its own exit command, and the same shell runs `claude` again with the options it was started with, the conversation, model and effort the session had. Until now such a session waited with "its terminal was not started by a command that runs it once and then leaves a login shell". A session started with options Minion does not type again, with another conversation or with `--continue` is left as it is, and Monitor Details say why.
+- A managed Codex session whose editor still holds the `/quit` that Worker v0.35.34 or v0.35.35 typed (its Enter never reached Codex) is updated again. The Worker removes that command by itself when its own record shows that it typed it into this very Codex process and Codex never left; a `/quit` a person typed is left alone.
+- This release updates the Linux Worker archives and the Linux packages.
+
 ## v0.35.39
 
 - A person can start a session on a Minion Android Worker without first allowing hidden sessions in their account settings. Until now a new account was refused there ("New sessions on ... would be hidden"), so a freshly joined phone or tablet had no session, and sessions of other Workers had nothing to reach on it. Every session of the Android app lives in the app's own tmux server, so the account switch had no visible alternative on Android. The Hub setting `hidden_sessions` (allowed, disabled) and an explicit choice on the Worker page still decide first. A Hub fix; the Android app needs no update.

@@ -25,13 +25,15 @@ import (
 // conversation, the model and the effort. That is the shape Codex has in
 // codexRestartPlan.fresh.
 
-// claudeFreshStart is the verified start of such a pane.
+// claudeFreshStart is the verified start of such a pane, or of a plain
+// shell (claudePlainPane).
 type claudeFreshStart struct {
 	shell      term.PaneRef // the pane process: the script, later its login shell
 	shellBirth string
 	cwd        string
 	start      string // the pane's start command as tmux reports it
-	// invocation is the script's one Claude Code invocation, command first.
+	// invocation is the script's one Claude Code invocation, command first;
+	// for a plain shell the command line it ran.
 	invocation string
 }
 
@@ -112,6 +114,120 @@ func claudeFreshPane(ctx context.Context, current monitorSession) (claudeFreshSt
 		start: start, invocation: line}, true
 }
 
+// A terminal whose pane runs a plain interactive shell: tmux started its
+// default shell (the start command is empty) or a bare interactive shell, and
+// the person typed claude into it. Claude Code is a job of that shell. After
+// Claude Code has left by its own exit command, the same shell gets the
+// command line it ran, with the held conversation, the model and the effort:
+// the fresh-start shape without a script.
+
+// claudeShellStart is the start of a pane whose own shell can start Claude
+// Code again after its exit command: a fresh-start pane (claudeFreshPane) or
+// a plain shell (claudePlainPane). The waiting code tells why there is none.
+func claudeShellStart(ctx context.Context, current monitorSession) (claudeFreshStart, string) {
+	if start, ok := claudeFreshPane(ctx, current); ok {
+		return start, ""
+	}
+	return claudePlainPane(ctx, current)
+}
+
+// claudePlainPane accepts a Claude Code that the pane's own interactive
+// shell runs as its job. The start command is empty or exactly the pane
+// process's own words, which name a system shell without a command; the
+// pane process is that shell, not in the foreground; Claude Code is in the
+// terminal's foreground below it through system shells only, in the shell's
+// directory. The job the shell started (the process directly below it) is
+// either Claude Code itself or a system shell running a script named claude
+// ("<shell> /path/claude args...", a wrapper that runs the program as its
+// child). Anything else is not this shape (wait_start_shape).
+//
+// The command line is derived from that job, never from Claude Code below a
+// wrapper: what a wrapper adds to the program (its settings, a default model)
+// is in the program's arguments and not in what the shell ran, and the
+// wrapper adds it again. A wrapper that replaces itself by the program (exec)
+// leaves only the program's arguments, its own additions included: they are
+// repeated as options of the same names, which such a wrapper passes on
+// instead of adding its defaults (the workbench one does), and the new
+// process is verified to name exactly these. The command word is always
+// "claude", the name the person's shell looks up again (its function, alias
+// or path) as it did for this start: the job must have been started as
+// "claude" or by an absolute path to a program or script of that name. Its
+// options must be ones this maintenance types (parseClaudeMaintenanceArgs),
+// as literal words, without --continue; a conversation they name must be the
+// held one (claudeFreshStart.line). Otherwise the shape waits with
+// wait_start_command.
+func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshStart, string) {
+	const shape = "wait_start_shape"
+	none := claudeFreshStart{}
+	if current.starts == nil {
+		return none, shape
+	}
+	lineage := maintenanceForegroundLineage(ctx, current)
+	if len(lineage) < 2 || len(lineage) > 3 || lineage[0].PID != current.process.pid || lineage[len(lineage)-1].PID != current.pane.PID ||
+		!lineage[0].Foreground() {
+		return none, shape
+	}
+	for _, shell := range lineage[1:] {
+		if !maintenanceSystemShell(shell.PID) {
+			return none, shape
+		}
+	}
+	paneProc, job := lineage[len(lineage)-1], lineage[len(lineage)-2]
+	// The shell gives each job a process group of its own.
+	if !shellInteractive(paneProc.Args) || paneProc.Foreground() || job.PGRP != job.PID {
+		return none, shape
+	}
+	shell := filepath.Base(strings.TrimPrefix(paneProc.Args[0], "-"))
+	if !slices.Contains([]string{"bash", "sh", "dash", "zsh"}, shell) {
+		return none, shape
+	}
+	// tmux's record of the start command stays the same for the life of the
+	// pane process: no script ran before this shell.
+	start, _, ok := current.starts.UsageMonitorStart(ctx, current.pane)
+	if !ok {
+		return none, shape
+	}
+	if start != "" {
+		if words, split := shellWords(start); !split || !slices.Equal(words, paneProc.Args) {
+			return none, shape
+		}
+	}
+	cwd, birth := procCwd(current.process.pid), agentdetect.ProcessBirth(paneProc.PID)
+	if cwd == "" || birth == "" || procCwd(paneProc.PID) != cwd {
+		return none, shape
+	}
+	invocation, ok := plainShellInvocation(job.Args, len(lineage) == 2)
+	if !ok {
+		return none, shape
+	}
+	launch, parsed := parseClaudeMaintenanceArgs(invocation)
+	line, literal := term.LiteralLine(invocation)
+	if !parsed || launch.continueRecent || !literal {
+		return none, "wait_start_command"
+	}
+	return claudeFreshStart{shell: term.PaneRef{ID: current.pane.ID, PID: paneProc.PID, Command: shell}, shellBirth: birth, cwd: cwd,
+		start: start, invocation: line}, ""
+}
+
+// plainShellInvocation reduces the arguments of the job an interactive shell
+// started to the command line that shell would run again, command first:
+// "claude" and the job's own options. direct: the job is Claude Code itself,
+// started as "claude" or by an absolute path ending in /claude. Otherwise it
+// is a system shell running a script given by an absolute path ending in
+// /claude, without options of the shell's own.
+func plainShellInvocation(args []string, direct bool) ([]string, bool) {
+	named := func(path string) bool {
+		return filepath.IsAbs(path) && filepath.Clean(path) == path && filepath.Base(path) == "claude"
+	}
+	switch {
+	case direct && len(args) > 0 && (args[0] == "claude" || named(args[0])):
+		return append([]string{"claude"}, args[1:]...), true
+	case !direct && len(args) >= 2 && slices.Contains([]string{"bash", "sh", "dash", "zsh"}, filepath.Base(args[0])) && named(args[1]):
+		return append([]string{"claude"}, args[2:]...), true
+	}
+	return nil, false
+}
+
 // words are the words of the script's invocation.
 func (s claudeFreshStart) words() []string {
 	words, _ := shellWords(s.invocation)
@@ -120,10 +236,12 @@ func (s claudeFreshStart) words() []string {
 
 // line is the command line for the login shell: the script's own invocation
 // with the held conversation and, unless the invocation names exactly these
-// already, the model and effort of the session. The waiting code tells why
-// there is none: the invocation names another model or effort, or only one
-// of the two (wait_start_model), or the line cannot be typed literally
-// (wait_start_command).
+// already, the model and effort of the session. An invocation that already
+// resumes the held conversation (a plain shell that an earlier restart of
+// this kind typed into) keeps it as it is. The waiting code tells why there
+// is none: the invocation names another model or effort, or only one of the
+// two (wait_start_model), or another conversation, or the line cannot be
+// typed literally (wait_start_command).
 func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, string) {
 	words := s.words()
 	if len(words) == 0 || len(id) != 36 || !nativeConversationID(id) ||
@@ -131,10 +249,13 @@ func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, str
 		return "", "wait_start_command"
 	}
 	launch, ok := parseClaudeMaintenanceArgs(append([]string{"claude"}, words[1:]...))
-	if !ok {
+	if !ok || launch.continueRecent || launch.resume != "" && launch.resume != id {
 		return "", "wait_start_command"
 	}
-	typed := append(slices.Clone(words), "--resume", id)
+	typed := slices.Clone(words)
+	if launch.resume == "" {
+		typed = append(typed, "--resume", id)
+	}
 	switch {
 	case launch.model == keeps.model && launch.effort == keeps.effort:
 	case launch.model != "" || launch.effort != "":

@@ -429,8 +429,13 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 								if tc.name == "alone_ended" {
 									// The new process reports, but nothing
 									// that says it is this conversation at rest.
-									register(proc, held, maintenanceClaudeNew, "idle")
+									// The report lands before the registry
+									// entry: an idle entry over complete
+									// silence is a confirmed restart, so the
+									// other order would let a confirmation
+									// that looks in between succeed.
 									writeKinds(monitorSession{session: s, pane: p.Ref, process: proc}, "session_end")
+									register(proc, held, maintenanceClaudeNew, "idle")
 									return
 								}
 								if tc.name == "alone_silent" || tc.name == "late_alone_silent" {
