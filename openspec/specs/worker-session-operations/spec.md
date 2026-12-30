@@ -299,7 +299,7 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 #### Scenario: Keep evidence of open work until it is over
 
 - **WHEN** the last report of a conversation named a wake-up still to come or work running in the background, and the events of that day are removed
-- **THEN** the Worker keeps that report, and shows the open work to its idle checks, until a later report, another conversation or another process in the pane ends it. An open turn, dialog or planning item is not kept
+- **THEN** the Worker keeps that report, and shows the open work to its idle checks, until a later report, another conversation or another process in the pane ends it. An open turn, dialog or planning item is not kept. That the conversation started, and whether it ever had a turn, stays known
 
 [Source](../../../internal/worker/store/harness_state.go) · [TestHarnessOpenWorkOutlivesTheJournal](../../../internal/worker/store/harness_state_test.go)
 
