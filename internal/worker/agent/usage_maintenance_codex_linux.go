@@ -821,23 +821,39 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 	return m.confirmDedicatedCodex(ctx, monitor)
 }
 
+// finishReaderHandoff ends the old reader and starts the new one. When that
+// fails, for a missed answer or a slow exit, the lease stays: its next
+// heartbeat checks the enrollment and starts the reader again (restore), and
+// a later attempt confirms it. Only a reader of another account ends the
+// lease here.
 func (m *usageMaintenanceRun) finishReaderHandoff(monitor *codexOwnedMonitor, binary *os.File, info os.FileInfo, release string) bool {
 	stop, done := context.WithTimeout(monitor.ctx, 3*time.Second)
 	exited := monitor.child.stop(stop)
 	done()
 	if !exited {
-		monitor.readerStopped()
+		// Its input is closed: it answers nothing any more.
+		monitor.summary.Store(nil)
+		monitor.child.failed = true
 		return false
 	}
 	monitor.child = nil
 	resume, cancel := context.WithTimeout(monitor.ctx, 4*time.Second)
 	defer cancel()
-	if !m.executor.validCodexLease(resume, monitor) ||
-		!monitor.launchVerified(resume, binary, info, release, m.args.Monitor.AccountID) {
-		monitor.readerStopped()
-		return false
+	status := "unavailable"
+	if m.executor.validCodexLease(resume, monitor) {
+		status = monitor.launchVerified(resume, binary, info, release, m.args.Monitor.AccountID)
 	}
-	return true
+	switch {
+	case status == "":
+		return true
+	case status == "changed":
+		monitor.readerStopped()
+	case monitor.child != nil:
+		// It could not be verified and did not leave at once.
+		monitor.child.failed = true
+	}
+	monitor.summary.Store(nil)
+	return false
 }
 
 func (m *usageMaintenanceRun) dedicatedCodexReady(ctx context.Context, monitor *codexOwnedMonitor, original monitorSession) bool {

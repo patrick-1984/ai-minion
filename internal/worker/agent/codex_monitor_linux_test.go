@@ -46,11 +46,18 @@ func TestDedicatedCodexMonitorLease(t *testing.T) {
 		{"standalone_resumes_the_dedicated_reader", "resumed", dedicatedCodexNew},
 		{"handoff_that_never_began", "resumed", dedicatedCodexNew},
 		{"different_provider_account", "uncertain", dedicatedCodexNew},
+		{"replacement_misses_an_answer", "uncertain", dedicatedCodexNew},
 		{"remote_control_not_disabled", "installed", "0.180.0"},
 		{"withdrawal_after_staging", "busy", dedicatedCodexNew},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			newer := maintenanceFixtureVersion(binary, tc.release)
+			silent := tc.name == "replacement_misses_an_answer"
+			if silent {
+				saved := codexMonitorBeat
+				codexMonitorBeat = 200 * time.Millisecond
+				t.Cleanup(func() { codexMonitorBeat = saved })
+			}
 			ex, srv := realExecutor(t)
 			workerID, owner, grant, _ := maintenanceTestEnrollment(t, ex)
 			ex.registerUsage(ex.state.(usageRegistration))
@@ -59,7 +66,7 @@ func TestDedicatedCodexMonitorLease(t *testing.T) {
 			profile := filepath.Join(home, "isolated-codex")
 			maintenanceTestWrite(t, filepath.Join(profile, "fixture-profile"), nil, 0o600)
 			maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
-			if tc.result == "uncertain" {
+			if tc.name == "different_provider_account" {
 				maintenanceTestWrite(t, filepath.Join(home, "wrong-account.fixture"), nil, 0o600)
 			}
 			c := codexMaintenanceCandidates(home)[0]
@@ -119,6 +126,9 @@ exec /bin/sh`
 				if tc.name == "withdrawal_after_staging" {
 					ex.policy.SetHubPreviewOnly(true)
 				}
+				if silent {
+					maintenanceTestWrite(t, filepath.Join(home, "app-silent.fixture"), nil, 0o600)
+				}
 				return true
 			}
 			t.Cleanup(func() { runCodexNPM = original })
@@ -171,6 +181,25 @@ exec /bin/sh`
 				if len(ex.codexMonitors.list()) != 0 {
 					t.Fatal("dead reader was left running")
 				}
+			case "replacement_misses_an_answer":
+				// Neither the account nor the enrollment changed: the lease
+				// stays, its heartbeat starts the new reader again, and a
+				// later attempt confirms it without another installation.
+				if err := os.Remove(filepath.Join(home, "app-silent.fixture")); err != nil {
+					t.Fatal(err)
+				}
+				for deadline := time.Now().Add(30 * time.Second); lease.summary.Load() == nil; time.Sleep(20 * time.Millisecond) {
+					if time.Now().After(deadline) || len(ex.codexMonitors.list()) != 1 {
+						t.Fatalf("the reader did not come back under its lease (%d leases):\n%s", len(ex.codexMonitors.list()), srv.Capture(target))
+					}
+				}
+				if again, same := dedicatedUsageTarget(t, ex, workerID); same != lease || again.Monitor.Binding != a.Monitor.Binding || again.Monitor.AccountID != a.Monitor.AccountID {
+					t.Fatal("the lease or its selection changed")
+				}
+				a.AttemptID, a.Monitor.ExpiresAt = ops.NewUUIDv7(), time.Now().Add(45*time.Second).UnixMilli()
+				if got := maintenanceTestCall(t, ex, owner, a); got.Status != "resumed" || got.RunningVersion != tc.release || got.Binding != a.Monitor.Binding || *calls != 1 {
+					t.Fatalf("a later attempt after the reader came back = %+v, staged %d", got, *calls)
+				}
 			case "withdrawal_after_staging":
 				ex.policy.SetHubPreviewOnly(false)
 				f, version, ok := c.installedBinary(c.packageDir)
@@ -210,7 +239,9 @@ exec /bin/sh`
 			if tc.result == "resumed" || tc.result == "uncertain" {
 				starts += tc.release + "\n"
 			}
-			assertMaintenanceFixtureFile(t, filepath.Join(home, "app-start.fixture"), true, starts)
+			if !silent { // there the heartbeat's tries follow the first one
+				assertMaintenanceFixtureFile(t, filepath.Join(home, "app-start.fixture"), true, starts)
+			}
 			assertDedicatedRPCOnly(t, home)
 			if tc.name == "resumes_the_dedicated_reader" {
 				// Exercise recovery after the remote caller has gone away.
@@ -232,7 +263,7 @@ exec /bin/sh`
 					t.Fatal("recovery repeated a package installation")
 				}
 			}
-			if tc.result != "uncertain" {
+			if tc.name != "different_provider_account" {
 				srv.SendKeys(target, "C-c")
 			}
 			srv.WaitFor(target, "foreground-shell-returned", 5*time.Second)
