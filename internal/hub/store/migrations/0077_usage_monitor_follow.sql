@@ -16,3 +16,17 @@ WHERE auto_update=1 AND next_check>0 AND next_update=0 AND update_status='change
 UPDATE usage_monitors SET next_clear=max(last_clear_check,next_check)+43200000
 WHERE keep_small=1 AND next_check>0 AND next_clear=0 AND clear_status='uncertain' AND clear_attempt=''
 AND harness='claude' AND provider='Anthropic';
+-- When the last clear was sent that may have run. Cleared only by an outcome
+-- that proves nothing was typed: an unconfirmed clear is not repeated before
+-- its interval, whatever else brings the next one forward.
+ALTER TABLE usage_monitors ADD COLUMN clear_sent_at INTEGER NOT NULL DEFAULT 0;
+UPDATE usage_monitors SET clear_sent_at=last_clear_check WHERE clear_status='uncertain' OR clear_sent=1;
+-- A used-up allowance counts until its own reset or a later reading of the
+-- same allowance, so a reading keeps the last use per allowance instead of one
+-- time for all. dated_at is the last measurement whose time is proven: only
+-- that allows another message after one that may have been sent.
+ALTER TABLE usage_monitor_readings ADD COLUMN windows TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE usage_monitor_readings ADD COLUMN dated_at INTEGER NOT NULL DEFAULT 0;
+UPDATE usage_monitor_readings SET windows=coalesce((SELECT json_extract(a.body,'$.windows') FROM usage_accounts a
+WHERE a.worker_id=usage_monitor_readings.worker_id AND a.account_id=usage_monitor_readings.account_id),'[]');
+ALTER TABLE usage_monitor_readings DROP COLUMN exhausted_until;

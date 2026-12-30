@@ -322,6 +322,196 @@ func TestUsageMonitorDoesNotFollowANameAfterAHostRestart(t *testing.T) {
 	}
 }
 
+// The conversation a selection follows is the last one its process was seen
+// with, not the one of the last scheduled check.
+func TestUsageMonitorDoesNotFollowAFormerConversation(t *testing.T) {
+	another := ops.UsageID("another-conversation")
+	for name, before := range map[string]func(*testing.T, *Store, monitorFixture, time.Time) time.Time{
+		"changed between two checks": func(t *testing.T, s *Store, f monitorFixture, at time.Time) time.Time {
+			saveMonitorIdentityObservation(t, s, f, at.Add(-3*time.Minute), func(row *ops.UsageSession) { row.MonitorConversation = another })
+			return at
+		},
+		"changed beside older metrics": func(t *testing.T, s *Store, f monitorFixture, at time.Time) time.Time {
+			saveMonitorIdentityObservation(t, s, f, at.Add(-3*time.Minute), func(row *ops.UsageSession) {
+				row.MonitorConversation, row.ObservedAt = another, row.ObservedAt-int64(time.Hour/time.Millisecond)
+			})
+			return at
+		},
+		"followed process without proof": func(t *testing.T, s *Store, f monitorFixture, at time.Time) time.Time {
+			saveMonitorIdentityObservation(t, s, f, at, func(row *ops.UsageSession) { restarted(row); row.MonitorConversation = "" })
+			job := claimMonitor(t, s, at)
+			if !job.Followed || job.Conversation != "" {
+				t.Fatalf("the restarted process was not followed, or inherited a conversation: %+v", job)
+			}
+			if err := s.FinishUsageMonitor(t.Context(), job, "native", at); err != nil {
+				t.Fatal(err)
+			}
+			return due(getMonitor(t, s, f))
+		},
+		"replaced process not followed yet": func(t *testing.T, s *Store, f monitorFixture, at time.Time) time.Time {
+			saveMonitorIdentityObservation(t, s, f, at.Add(-time.Minute), func(row *ops.UsageSession) { restarted(row); row.MonitorConversation = another })
+			return at
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			f, m := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+			at := before(t, s, f, due(m))
+			// A new terminal opens the former conversation under the same name.
+			hostRestarted(t, s, f, at, nil)
+			if job, err := s.ClaimUsageMonitor(ctx, at); err != nil || job.AttemptID != "" || job.Followed {
+				t.Fatalf("followed a conversation the process had left: %+v, %v", job, err)
+			}
+			if m = getMonitor(t, s, f); m.Status != "unavailable" || !m.AutoUpdate || m.NextCheck <= at.UnixMilli() {
+				t.Fatalf("the selection does not wait: %+v", m)
+			}
+			if name == "followed process without proof" {
+				return
+			}
+			// The conversation it really held comes back.
+			at = due(m)
+			ids := hostRestarted(t, s, f, at, func(row *ops.UsageSession) { row.MonitorConversation = another })
+			if job, err := s.ClaimUsageMonitor(ctx, at); err != nil || !job.Followed || job.SessionID != ids[0] {
+				t.Fatalf("the last conversation was not followed: %+v, %v", job, err)
+			}
+		})
+	}
+}
+
+// A selection of an earlier release has no seat. The first report that shows
+// its process records it: a restart before the next check is followed, also
+// when a check claimed without the seat ends in between.
+func TestUsageMonitorFollowsTheFirstRestartAfterAnUpgrade(t *testing.T) {
+	for _, during := range []bool{false, true} {
+		s := openTest(t)
+		ctx := t.Context()
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		f := enableMaintenance(t, s, now)
+		var check MonitorJob
+		if during {
+			check = claimMonitor(t, s, now)
+		}
+		attested := func(row *ops.UsageSession) {
+			row.MonitorSeat, row.MonitorConversation = ops.UsageID("seat"), ops.UsageID("conversation")
+		}
+		saveMonitorIdentityObservation(t, s, f, now.Add(time.Second), attested)
+		saveMonitorIdentityObservation(t, s, f, now.Add(2*time.Second), func(row *ops.UsageSession) { attested(row); restarted(row) })
+		at := now.Add(3 * time.Second)
+		if during {
+			if err := s.FinishUsageMonitor(ctx, check, "changed", at); err != nil {
+				t.Fatal(err)
+			}
+			at = due(getMonitor(t, s, f))
+		}
+		job, err := s.ClaimUsageMonitor(ctx, at)
+		if err != nil || !job.Followed || !job.AutoUpdate || job.Binding != ops.UsageID("restarted-process") {
+			t.Fatalf("during a check %t: the attested selection ended: %+v, %v", during, getMonitor(t, s, f), err)
+		}
+	}
+}
+
+// Only the selected process itself says where it runs and what it holds.
+func TestUsageMonitorEvidenceIsOfTheSelectedProcess(t *testing.T) {
+	for name, change := range map[string]func(*ops.UsageSession){
+		"another process": restarted,
+		"another account": func(row *ops.UsageSession) { row.AccountID = ops.UsageID("another-account") },
+		"no process":      func(row *ops.UsageSession) { row.MonitorBinding = "" },
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTest(t)
+			f, _ := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+			saveMonitorIdentityObservation(t, s, f, time.UnixMilli(f.report.ObservedAt).Add(time.Minute), func(row *ops.UsageSession) {
+				change(row)
+				row.MonitorSeat, row.MonitorConversation = ops.UsageID("other-seat"), ops.UsageID("other-conversation")
+			})
+			var seat, conversation string
+			if err := s.db.QueryRowContext(t.Context(), `SELECT seat,conversation FROM usage_monitors`).Scan(&seat, &conversation); err != nil ||
+				seat != f.session.MonitorSeat || conversation != f.session.MonitorConversation {
+				t.Fatalf("evidence of another process was recorded: %v", err)
+			}
+		})
+	}
+}
+
+// A scan can omit the verified process of a restart until the hand-over ran
+// out. The selection then waits like any other whose session is gone, and
+// its row does not hold up the checks of the others.
+func TestUsageMonitorOmittedSuccessorDoesNotHoldUpOthers(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	f, before := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+	at := due(before)
+	update := claimMaintenance(t, s, at)
+	if ok, err := s.DispatchMaintenance(ctx, update, at); err != nil || !ok {
+		t.Fatalf("dispatch: %t, %v", ok, err)
+	}
+	next := ops.UsageID("restarted-process")
+	if err := s.FinishUsageMaintenance(ctx, update, ops.UsageMaintenanceResult{Status: "resumed", Binding: next,
+		RunningVersion: "2.1.354", AvailableVersion: "2.1.354"}, at); err != nil {
+		t.Fatal(err)
+	}
+	saveMonitorIdentityObservation(t, s, f, at.Add(10*time.Second), restarted)
+	hostRestarted(t, s, f, at.Add(25*time.Second))
+	late := at.Add(usageHandoffGrace + 2*time.Minute)
+	other := seedMonitor(t, s, "later", 2, late.Add(-time.Minute))
+	markMonitor(t, s, other, late.Add(-time.Minute))
+	if job, err := s.ClaimUsageMonitor(ctx, late); err != nil || job.AttemptID != "" || job.Status != "unavailable" {
+		t.Fatalf("the omitted session does not wait: %+v, %v", job, err)
+	}
+	if m := getMonitor(t, s, f); m.NextCheck <= late.UnixMilli() || !m.AutoUpdate || m.Binding != next {
+		t.Fatalf("the omitted session is due again at once: %+v", m)
+	}
+	if job, err := s.ClaimUsageMonitor(ctx, late); err != nil || job.SessionID != other.args().SessionID || job.AttemptID == "" {
+		t.Fatalf("the other selection was not checked: %+v, %v", job, err)
+	}
+	at = due(getMonitor(t, s, f))
+	saveMonitorIdentityObservation(t, s, f, at, restarted)
+	for range 2 {
+		job, err := s.ClaimUsageMonitor(ctx, at)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if job.SessionID == before.SessionID && job.AttemptID != "" && job.Binding == next && !job.Followed {
+			return
+		}
+	}
+	t.Fatalf("the verified process was not checked when it came back: %+v", getMonitor(t, s, f))
+}
+
+// A scan omitted the session for a moment. Its next reports carry the last
+// response of the harness, which is older than that moment.
+func TestUsageMonitorReturnsWithOlderMetrics(t *testing.T) {
+	s := openTest(t)
+	ctx := t.Context()
+	f, m := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+	at := due(m)
+	hostRestarted(t, s, f, at)
+	report := func(at time.Time, change func(*ops.UsageSession)) {
+		saveMonitorIdentityObservation(t, s, f, at, func(row *ops.UsageSession) {
+			row.ObservedAt = due(m).Add(-time.Minute).UnixMilli()
+			if change != nil {
+				change(row)
+			}
+		})
+	}
+	// Another terminal that reuses the identity is not the same session.
+	report(at.Add(time.Second), func(row *ops.UsageSession) { row.StartedAt = new(*row.StartedAt + 1) })
+	if job, err := s.ClaimUsageMonitor(ctx, at.Add(time.Second)); err != nil || job.AttemptID != "" {
+		t.Fatalf("an ended session was opened again by another one: %+v, %v", job, err)
+	}
+	at = due(getMonitor(t, s, f))
+	report(at, nil)
+	if job, err := s.ClaimUsageMonitor(ctx, at); err != nil || job.AttemptID == "" || job.Followed || job.Binding != m.Binding {
+		t.Fatalf("the live session is still marked as ended: %+v, %v", job, err)
+	}
+	var observed int64
+	if err := s.db.QueryRowContext(ctx, `SELECT observed_at FROM usage_sessions WHERE id=?`, m.SessionID).Scan(&observed); err != nil ||
+		observed != due(m).Add(-time.Minute).UnixMilli() {
+		t.Fatalf("the time of the metrics is %d: %v", observed, err)
+	}
+}
+
 // The evidence is for the monitor only and never part of a usage list.
 func TestUsageMonitorEvidenceIsNotListed(t *testing.T) {
 	s := openTest(t)
@@ -360,5 +550,43 @@ func TestUsageMonitorSendsOneMessageForAFirstReading(t *testing.T) {
 		if ok, err := s.ReserveUsagePrompt(ctx, claimMonitor(t, s, now), now); err != nil || ok {
 			t.Fatalf("a second message without a reading: %t, %v", ok, err)
 		}
+		if m := getMonitor(t, s, f); m.Status != "uncertain" {
+			t.Fatalf("the row does not say why no message is sent: %q", m.Status)
+		}
+	}
+}
+
+// A message that was certainly not sent holds nothing back, also when the
+// report of the replaced process arrived before the Worker's refusal.
+func TestUsageMonitorRetriesAFirstMessageThatWasNotSent(t *testing.T) {
+	for status, again := range map[string]bool{"changed": true, "uncertain": false, "awaiting": false} {
+		t.Run(status, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			f, m := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+			if _, err := s.db.ExecContext(ctx, `DELETE FROM usage_monitor_readings`); err != nil {
+				t.Fatal(err)
+			}
+			at := due(m)
+			job := claimMonitor(t, s, at)
+			if ok, err := s.ReserveUsagePrompt(ctx, job, at); err != nil || !ok {
+				t.Fatalf("reserve: %t, %v", ok, err)
+			}
+			if ok, err := s.MonitorCurrent(ctx, job, at); err != nil || !ok {
+				t.Fatalf("admission: %t, %v", ok, err)
+			}
+			saveMonitorIdentityObservation(t, s, f, at.Add(time.Second), restarted)
+			if err := s.FinishUsageMonitor(ctx, job, status, at.Add(2*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			early := due(getMonitor(t, s, f))
+			if ok, err := s.ReserveUsagePrompt(ctx, claimMonitor(t, s, early), early); err != nil || ok {
+				t.Fatalf("the cooldown of the account was skipped: %t, %v", ok, err)
+			}
+			later := at.Add(usageMonitorCooldown + usageMonitorInterval)
+			if ok, err := s.ReserveUsagePrompt(ctx, claimMonitor(t, s, later), later); err != nil || ok != again {
+				t.Fatalf("another message = %t, want %t: %v (%s)", ok, again, err, getMonitor(t, s, f).Status)
+			}
+		})
 	}
 }

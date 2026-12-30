@@ -25,7 +25,7 @@ type MonitorJob struct {
 	ops.UsageMonitor
 	OwnerID, AttemptID string
 	// Seat and Conversation are where the selected process ran and which
-	// conversation it held when it was last seen (followMonitor).
+	// conversation it held when it was last seen (rememberMonitor).
 	Seat, Conversation string
 	// Followed is set by the claim that moved the selection to the process
 	// that took the place of the selected one.
@@ -352,14 +352,16 @@ func (s *Store) UsageMonitors(ctx context.Context, owner, workerID string) ([]op
 // usageMonitorState checks identity, not freshness. A temporarily blank account
 // on the same attested pane still permits a positive sign-out check, but can
 // never authorize a prompt or silently fill in a formerly blank designation.
-func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Time) (ops.UsageSession, string, error) {
+// It refreshes what the job knows of the process: a report may have recorded
+// it since the claim.
+func usageMonitorState(ctx context.Context, tx *sql.Tx, job *MonitorJob, now time.Time) (ops.UsageSession, string, error) {
 	var previousBinding string
 	var handoffUntil int64
-	err := tx.QueryRowContext(ctx, `SELECT m.handoff_previous_binding,m.handoff_until
+	err := tx.QueryRowContext(ctx, `SELECT m.handoff_previous_binding,m.handoff_until,m.seat,m.conversation
 		FROM usage_monitors m JOIN workers w ON w.id=m.worker_id
 		WHERE m.session_id=? AND m.worker_id=? AND m.owner_id=? AND m.revision=?
 		AND w.owner_id=m.owner_id AND w.approval='approved' AND `+monitorOwnerEligible,
-		job.SessionID, job.WorkerID, job.OwnerID, job.Revision).Scan(&previousBinding, &handoffUntil)
+		job.SessionID, job.WorkerID, job.OwnerID, job.Revision).Scan(&previousBinding, &handoffUntil, &job.Seat, &job.Conversation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return ops.UsageSession{}, "forbidden", nil
 	}
@@ -373,7 +375,7 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time
 	if err != nil {
 		return row, "", err
 	}
-	waits := awaitsReturn(job, ended, now)
+	waits := awaitsReturn(*job, ended, now)
 	if previousBinding != "" {
 		if row.StoppedAt != nil || ended.Valid && row.StartedAt == nil {
 			if waits {
@@ -383,21 +385,23 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time
 			return row, "ended", nil
 		}
 		late := now.UnixMilli() >= handoffUntil
-		if late && job.Seat != "" && row.MonitorSeat == job.Seat && row.MonitorBinding == job.Binding {
-			// The verified successor itself, only reported late.
+		if late && !ended.Valid && job.Seat != "" && row.MonitorSeat == job.Seat && row.MonitorBinding == job.Binding {
+			// The verified successor itself, only reported late. One that is
+			// gone again waits like any other session that ended: the
+			// hand-over has no time left to wait for it.
 			late = false
 		}
-		if late || !sameMaintenanceSession(job, row) {
+		if late || !sameMaintenanceSession(*job, row) {
 			if ended.Valid && !waits {
 				return row, "reselect", nil
 			}
-			return row, replacedMonitor(job, row), nil
+			return row, replacedMonitor(*job, row), nil
 		}
 		if row.MonitorBinding == previousBinding || ended.Valid && row.MonitorBinding == job.Binding {
 			return row, monitorHandoffPending, nil
 		}
 		if row.MonitorBinding != job.Binding {
-			return row, replacedMonitor(job, row), nil
+			return row, replacedMonitor(*job, row), nil
 		}
 		// Once the exact successor is observed, a later report of the old
 		// binding is an ordinary identity contradiction.
@@ -433,14 +437,14 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time
 		// authorize nothing from this snapshot and let the follow-up of
 		// the restart decide (restartHeld). Otherwise it is followed in
 		// the same seat (followMonitor) or retired.
-		held, err := restartHeld(ctx, tx, job, row, now)
+		held, err := restartHeld(ctx, tx, *job, row, now)
 		if err != nil {
 			return row, "", err
 		}
 		if held {
 			return row, "unavailable", nil
 		}
-		return row, replacedMonitor(job, row), nil
+		return row, replacedMonitor(*job, row), nil
 	}
 	// A foreground process lookup can miss a still-running harness.
 	// Keep the binding and both selections, but authorize no work from
@@ -465,22 +469,17 @@ func (s *Store) ClaimUsageMonitor(ctx context.Context, now time.Time) (job Monit
 		if e != nil {
 			return e
 		}
-		row, status, e := usageMonitorState(ctx, tx, job, now)
+		_, status, e := usageMonitorState(ctx, tx, &job, now)
 		if e != nil {
 			return e
 		}
-		switch status {
-		case "unavailable":
+		if status == "unavailable" {
 			var followed bool
 			if job, followed, e = followMonitor(ctx, tx, job, now); e != nil {
 				return e
 			}
 			if followed {
 				status = ""
-			}
-		case "":
-			if e = rememberMonitor(ctx, tx, &job, row); e != nil {
-				return e
 			}
 		}
 		if status != "" {

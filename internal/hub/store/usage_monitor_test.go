@@ -717,11 +717,14 @@ func TestUsageMonitorTurnCannotReleaseAnUnmeasuredPrompt(t *testing.T) {
 			t.Fatalf("windowless sample advanced quota time to %v", m.LastEvidence)
 		}
 	}
-	// A genuine post-send reading unlocks a future fallback only after
+	// A genuine post-send measurement unlocks a future fallback only after
 	// the reading itself has aged out.
 	at = now.Add(3 * usageMonitorCooldown)
 	report = f.newer(at)
 	report.Accounts[0].ObservedAt = at.UnixMilli()
+	measured := report.Accounts[0].Windows[0]
+	measured.Basis, measured.MeasuredAt = ops.UsageBasisSession, at.UnixMilli()
+	report.Accounts[0].Windows = []ops.UsageWindow{measured}
 	if err := s.SaveUsage(ctx, f.workerID, f.owner, report, at); err != nil {
 		t.Fatal(err)
 	}
@@ -1015,6 +1018,167 @@ func TestUsageMonitorLegacyRedrawCannotAuthorizeInput(t *testing.T) {
 	}
 	if m := getMonitor(t, s, f); m.Status != "uncertain" {
 		t.Fatalf("expected hold, got %q", m.Status)
+	}
+}
+
+// A status line of a verified process can repeat a reading of unknown age.
+// It suppresses a message while it looks fresh. Only a reading with a proven
+// time after the message allows another one.
+func TestUsageMonitorUndatedRedrawKeepsThePaidHold(t *testing.T) {
+	for name, tc := range map[string]struct {
+		first bool
+		basis string
+		age   time.Duration
+		again bool
+	}{
+		"first reading, redraw":         {first: true},
+		"stale reading, redraw":         {},
+		"measured before the message":   {basis: ops.UsageBasisSession, age: 2 * time.Minute},
+		"measured after the message":    {basis: ops.UsageBasisSession, again: true},
+		"first reading, measured after": {first: true, basis: ops.UsageBasisSession, again: true},
+		"a time without a basis":        {age: time.Millisecond},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			f, peer := seedMonitor(t, s, "monitor-selected", 1, now), seedMonitor(t, s, "monitor-peer", 2, now)
+			if tc.first {
+				if _, err := s.db.ExecContext(ctx, `DELETE FROM usage_monitor_readings`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			markMonitor(t, s, f, now)
+			job := claimMonitor(t, s, now)
+			if ok, err := s.ReserveUsagePrompt(ctx, job, now); err != nil || !ok {
+				t.Fatalf("first reservation: %t, %v", ok, err)
+			}
+			if err := s.FinishUsageMonitor(ctx, job, "uncertain", now); err != nil {
+				t.Fatal(err)
+			}
+			at := now.Add(time.Minute)
+			report := peer.newer(at)
+			report.Accounts[0].ObservedAt = at.UnixMilli()
+			w := report.Accounts[0].Windows[0]
+			w.Basis = tc.basis
+			if tc.basis != "" || tc.age != 0 {
+				w.MeasuredAt = at.Add(-tc.age).UnixMilli()
+			}
+			report.Accounts[0].Windows = []ops.UsageWindow{w}
+			if err := s.SaveUsage(ctx, peer.workerID, peer.owner, report, at); err != nil {
+				t.Fatal(err)
+			}
+			at = now.Add(usageMonitorInterval)
+			if ok, err := s.ReserveUsagePrompt(ctx, claimMonitor(t, s, at), at); err != nil || ok || getMonitor(t, s, f).Status != "fresh" {
+				t.Fatalf("the reading did not suppress a message: %t, %v", ok, err)
+			}
+			at = now.Add(2 * usageMonitorCooldown)
+			if ok, err := s.ReserveUsagePrompt(ctx, claimMonitor(t, s, at), at); err != nil || ok != tc.again {
+				t.Fatalf("second message = %t, want %t: %v", ok, tc.again, err)
+			}
+			if m := getMonitor(t, s, f); !tc.again && m.Status != "uncertain" {
+				t.Fatalf("the row does not name the hold: %q", m.Status)
+			}
+		})
+	}
+}
+
+// An exhausted allowance stays exhausted until its reset or a later reading
+// of the same allowance, whatever other allowances are reported meanwhile.
+func TestUsageMonitorExhaustionIsPerAllowance(t *testing.T) {
+	const five, week = 5 * time.Hour, 7 * 24 * time.Hour
+	for _, elsewhere := range []bool{false, true} {
+		s := openTest(t)
+		ctx := t.Context()
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		f := seedMonitor(t, s, "exhausted", 1, now)
+		source := f
+		if elsewhere {
+			source = seedMonitor(t, s, "another-source", 2, now)
+		}
+		markMonitor(t, s, f, now)
+		save := func(f monitorFixture, at time.Time, basis string, w ops.UsageWindow) {
+			t.Helper()
+			if w.Basis = basis; basis != "" {
+				w.MeasuredAt = at.UnixMilli()
+			}
+			report := f.newer(at)
+			report.Accounts[0].ObservedAt = at.UnixMilli()
+			report.Accounts[0].Windows = []ops.UsageWindow{w}
+			if err := s.SaveUsage(ctx, f.workerID, f.owner, report, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		reserve := func(at time.Time, want string) {
+			t.Helper()
+			ok, err := s.ReserveUsagePrompt(ctx, claimMonitor(t, s, at), at)
+			if m := getMonitor(t, s, f); err != nil || ok != (want == "checking") || m.Status != want {
+				t.Fatalf("from another Worker %t: reserved %t with status %q, want %q: %v", elsewhere, ok, m.Status, want, err)
+			}
+		}
+		reset := now.Add(4 * time.Hour)
+		save(f, now.Add(time.Minute), ops.UsageBasisSession, insightReportWindow("general", five, reset, 40))
+		// A used-up allowance counts whatever its age.
+		save(source, now.Add(20*time.Minute), "", insightReportWindow("general", five, reset, 100))
+		at := now.Add(40 * time.Minute)
+		reserve(at, "exhausted")
+		save(f, at.Add(time.Minute), ops.UsageBasisSession, insightReportWindow("general", five, reset, 100))
+		save(source, at.Add(2*time.Minute), ops.UsageBasisSession, insightReportWindow("general", week, now.Add(90*time.Hour), 9))
+		at = at.Add(20 * time.Minute)
+		reserve(at, "exhausted")
+		// A lower value of unknown age does not refill the allowance.
+		save(source, at.Add(time.Minute), "", insightReportWindow("general", five, reset, 40))
+		at = at.Add(20 * time.Minute)
+		reserve(at, "exhausted")
+		if elsewhere {
+			// A later measurement does.
+			save(source, at.Add(time.Minute), ops.UsageBasisSession, insightReportWindow("general", five, reset, 40))
+			at = at.Add(20 * time.Minute)
+		} else {
+			at = reset.Add(time.Minute)
+		}
+		reserve(at, "checking")
+	}
+}
+
+// Real use of the account, or a new reading of it, that arrives while the
+// Worker still prepares the message withdraws it. The hold stays: the
+// message may have left already.
+func TestUsageMonitorLateActivityWithdrawsAPendingMessage(t *testing.T) {
+	for _, late := range []string{"turn", "reading", "nothing"} {
+		t.Run(late, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			now := time.Now().UTC().Truncate(time.Millisecond)
+			f, peer := seedMonitor(t, s, "pending", 1, now), seedMonitor(t, s, "active", 2, now)
+			markMonitor(t, s, f, now)
+			job := claimMonitor(t, s, now)
+			if ok, err := s.ReserveUsagePrompt(ctx, job, now); err != nil || !ok {
+				t.Fatalf("reserve: %t, %v", ok, err)
+			}
+			if ok, err := s.MonitorCurrent(ctx, job, now); err != nil || !ok {
+				t.Fatalf("admission: %t, %v", ok, err)
+			}
+			at := now.Add(time.Second)
+			report := peer.newer(at)
+			switch late {
+			case "turn":
+				report.Events = []ops.UsageEvent{{ID: ops.UsageID("person"), SessionID: peer.session.ID, AccountID: peer.session.AccountID,
+					Seq: 1, Kind: "turn_started", Source: "claude-hook", ObservedAt: at.UnixMilli()}}
+			case "reading":
+				report.Accounts[0].ObservedAt = at.UnixMilli()
+			}
+			if err := s.SaveUsage(ctx, peer.workerID, peer.owner, report, at); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.MonitorPromptCurrent(ctx, job, at.Add(time.Second)); err != nil || ok != (late == "nothing") {
+				t.Fatalf("the pending message is current: %t, %v", ok, err)
+			}
+			var held bool
+			if err := s.db.QueryRowContext(ctx, `SELECT held FROM usage_monitor_prompts WHERE account_id=?`, job.AccountID).Scan(&held); err != nil || !held {
+				t.Fatalf("the withdrawal released the hold: %t, %v", held, err)
+			}
+		})
 	}
 }
 

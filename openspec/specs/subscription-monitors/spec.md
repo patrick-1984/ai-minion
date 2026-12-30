@@ -205,8 +205,8 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Cancel on late evidence
 
-- **WHEN** a genuine reading arrives after reservation and before final admission
-- **THEN** the Hub closes the attempt as fresh without delivering a write
+- **WHEN** a genuine reading or real use of the account arrives after reservation, before final admission or while the Worker still prepares the message
+- **THEN** the Hub closes the attempt without delivering a write, or withdraws the running request and keeps its hold when the message may have left already
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorFreshnessAndLateEvidence](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -232,7 +232,7 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Recover on a later reading
 
-- **WHEN** a usable quota measurement newer than the reservation arrives
+- **WHEN** a usable quota value arrives that the provider returned, or a session received, after the reservation
 - **THEN** that measurement releases the uncertainty hold and the account remains protected by freshness and cooldown
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorTurnCannotReleaseAnUnmeasuredPrompt](../../../internal/hub/store/usage_monitor_test.go)
@@ -241,8 +241,8 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Retry a definite refusal after cooldown
 
-- **WHEN** a reserved operation proves it never delivered input
-- **THEN** the account remains paced for fifteen minutes and can become eligible again after the cooldown
+- **WHEN** a reserved operation proves it never delivered input, also when the session was started again meanwhile
+- **THEN** the hold ends, the account remains paced for fifteen minutes and can become eligible again after the cooldown
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorKnownRefusalKeepsCooldownWithoutUncertainty](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -260,7 +260,7 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 #### Scenario: Defer an exhausted account
 
 - **WHEN** a quota window is exhausted
-- **THEN** the Hub withholds the prompt and identifies the condition
+- **THEN** the Hub withholds the prompt and identifies the condition until that window resets or a later reading of the same window says otherwise; a reading of another window changes nothing
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorMeasurementBoundaries](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -269,7 +269,7 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 #### Scenario: Ask once for a first reading
 
 - **WHEN** a permitted monitor has checked its account and no usable reading of it exists at all
-- **THEN** the Hub reserves exactly one refresh message; a second one waits until that message was followed by a measurement
+- **THEN** the Hub reserves exactly one refresh message; a second one waits until that message was followed by a measurement, and the row says that the delivery is uncertain
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorSendsOneMessageForAFirstReading](../../../internal/hub/store/usage_monitor_follow_test.go)
 
@@ -295,8 +295,8 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Keep a legacy redraw from rearming a prompt
 
-- **WHEN** a Worker without a matching process-bound source supplies a later cached Claude window
-- **THEN** the Hub may defer additional work but the old source cannot establish a paid baseline or release a potentially delivered prompt
+- **WHEN** a Worker without a matching process-bound source supplies a later cached Claude window, or a bound source one whose age is not known
+- **THEN** the Hub may defer additional work but neither can release a potentially delivered prompt, and the old source cannot establish a paid baseline
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorLegacyRedrawCannotAuthorizeInput](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -612,7 +612,7 @@ The Hub SHALL move a selection with its preferences and holds to the process tha
 
 #### Scenario: Continue after the harness was started again
 
-- **WHEN** the harness of a selected session ends, reports its end or is started again in the same terminal, by a person, by an update or by the Worker
+- **WHEN** the harness of a selected session ends, reports its end or is started again in the same terminal, by a person, by an update or by the Worker, also right after an upgrade
 - **THEN** the selection waits, takes the new process once its account is verified, gets a new revision and an audit entry, and keeps the update, context and private refresh choices
 
 [Source](../../../internal/hub/store/usage_monitor_follow.go) · [TestUsageMonitorFollowsARestartInItsPane](../../../internal/hub/store/usage_monitor_follow_test.go)
@@ -630,8 +630,8 @@ The Hub SHALL move a selection with its preferences and holds to the process tha
 
 #### Scenario: Continue after the host restarted
 
-- **WHEN** the terminals of a host were created again and exactly one of them holds the conversation the selected process held, under the same name and account
-- **THEN** the selection moves to it; a session that only has the name does not get it
+- **WHEN** the terminals of a host were created again and exactly one of them holds the conversation the selected process was last reported with, under the same name and account
+- **THEN** the selection moves to it; a session that only has the name, or a conversation the process had left before, does not get it. A process that was followed without naming its conversation has none
 
 [Source](../../../internal/hub/store/usage_monitor_follow.go) · [TestUsageMonitorFollowsItsConversationAfterAHostRestart](../../../internal/hub/store/usage_monitor_follow_test.go)
 
@@ -653,7 +653,7 @@ The Hub SHALL suspend operations during temporary loss of a session or its proce
 #### Scenario: Defer a monitor during a brief omission
 
 - **WHEN** a complete scan omits a session with a verified start time but no explicit stop
-- **THEN** the Hub blocks input and maintenance for up to two monitor intervals while awaiting the identical incarnation. A sustained absence or confirmed end retires a selection without an attested seat; one with a seat waits as described for a restart
+- **THEN** the Hub blocks input and maintenance for up to two monitor intervals while awaiting the identical incarnation, which counts as live again whatever the age of its metrics. A sustained absence or confirmed end retires a selection without an attested seat; one with a seat waits as described for a restart
 
 [Source](../../../internal/hub/store/usage_monitor.go) · [TestUsageMonitorInferredSessionAbsence](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -889,8 +889,8 @@ The Hub MUST pause both jobs during an acknowledged restart until the expected s
 
 #### Scenario: Retire incompatible or expired handoffs
 
-- **WHEN** the prior binding persists to the deadline, another process or account appears, or the selection is withdrawn or restored
-- **THEN** no unexpected process can obtain the prior permissions. Disabling maintenance alone cannot authorize a second update
+- **WHEN** the prior binding persists to the deadline, another process or account appears, the successor is gone again, or the selection is withdrawn or restored
+- **THEN** no unexpected process can obtain the prior permissions, and a selection whose successor is gone waits like any other whose session ended. Disabling maintenance alone cannot authorize a second update
 
 [Source](../../../internal/hub/store/usage_maintenance.go) · [TestUsageMaintenanceWaitsForVerifiedHandoffInventory](../../../internal/hub/store/usage_maintenance_test.go)
 
@@ -992,7 +992,7 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 #### Scenario: Do not repeat an unconfirmed clear early
 
 - **WHEN** the reply is lost, malformed, a withdrawal of access interrupts the running request or the lease expires after the request may have been written
-- **THEN** the selection shows the clear as uncertain and the next one is due a full interval later
+- **THEN** the selection shows the clear as uncertain and the next one is due a full interval later, also when an update waits for a used conversation
 
 [Source](../../../internal/hub/store/usage_context_clear.go) · [TestUsageContextClearHoldsAnUnansweredDispatch](../../../internal/hub/store/usage_context_clear_test.go)
 

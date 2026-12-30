@@ -1,8 +1,8 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
-	"fmt"
 	"testing"
 	"time"
 
@@ -137,16 +137,20 @@ func TestUsageMonitorPrivatePromptMigration(t *testing.T) {
 	old := openBefore(t, dir, "0069")
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	// Today's code writes the fixture; its later columns are only there for it.
-	later := func(change string) {
-		for _, column := range []string{"monitor_seat", "monitor_conversation"} {
-			if _, err := old.db.ExecContext(t.Context(), fmt.Sprintf(change, column)); err != nil {
+	columns := func(changes ...string) {
+		for _, change := range changes {
+			if _, err := old.db.ExecContext(t.Context(), `ALTER TABLE `+change); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	later(`ALTER TABLE usage_sessions ADD COLUMN %s TEXT NOT NULL DEFAULT ''`)
+	columns(`usage_sessions ADD COLUMN monitor_seat TEXT NOT NULL DEFAULT ''`, `usage_sessions ADD COLUMN monitor_conversation TEXT NOT NULL DEFAULT ''`,
+		`usage_monitor_readings ADD COLUMN windows TEXT NOT NULL DEFAULT '[]'`, `usage_monitor_readings ADD COLUMN dated_at INTEGER NOT NULL DEFAULT 0`,
+		`usage_monitor_readings DROP COLUMN exhausted_until`)
 	f := privatePromptFixture(t, old, now, "")
-	later(`ALTER TABLE usage_sessions DROP COLUMN %s`)
+	columns(`usage_sessions DROP COLUMN monitor_seat`, `usage_sessions DROP COLUMN monitor_conversation`,
+		`usage_monitor_readings DROP COLUMN windows`, `usage_monitor_readings DROP COLUMN dated_at`,
+		`usage_monitor_readings ADD COLUMN exhausted_until INTEGER NOT NULL DEFAULT 0`)
 	a := f.args()
 	revision := NewID()
 	_, err := old.db.ExecContext(t.Context(), `INSERT INTO usage_monitors
@@ -170,6 +174,55 @@ func TestUsageMonitorPrivatePromptMigration(t *testing.T) {
 	}
 	if claimMonitor(t, s, now).PrivatePrompt {
 		t.Fatal("migration authorized a private prompt")
+	}
+}
+
+// What an earlier Hub knew keeps suppressing work after the upgrade: the
+// allowance that is used up and the clear that may have run.
+func TestUsageMonitorUpgradeKeepsItsGuards(t *testing.T) {
+	dir, ctx := t.TempDir(), t.Context()
+	old := openBefore(t, dir, "0077")
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	owner, account := "monitor-upgrade", ops.UsageID("upgrade-account")
+	workerID := monitorWorker(t, old, owner, 1)
+	body, err := json.Marshal(ops.UsageAccount{ID: account, Provider: "Anthropic", AuthMode: "subscription", Source: "claude-statusline",
+		ObservedAt: now.UnixMilli(), Windows: []ops.UsageWindow{insightReportWindow("general", 5*time.Hour, now.Add(4*time.Hour), 100)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, insert := range []struct {
+		statement string
+		args      []any
+	}{
+		{`INSERT INTO usage_accounts(worker_id,account_id,observed_at,body) VALUES(?,?,?,?)`, []any{workerID, account, now.UnixMilli(), string(body)}},
+		{`INSERT INTO usage_monitor_readings(worker_id,account_id,provider,observed_at,valid_until,exhausted_until,measured_at) VALUES(?,?,'Anthropic',?,?,?,?)`,
+			[]any{workerID, account, now.UnixMilli(), now.Add(4 * time.Hour).UnixMilli(), now.Add(4 * time.Hour).UnixMilli(), now.UnixMilli()}},
+		{`INSERT INTO usage_monitors(session_id,owner_id,worker_id,name,account_id,provider,harness,auth_mode,binding,revision,status,next_check,clear_status,last_clear_check)
+			VALUES('session',?,?,'name',?,'Anthropic','claude','subscription','binding','revision','pending',?,'uncertain',?)`,
+			[]any{owner, workerID, account, now.UnixMilli(), now.UnixMilli()}},
+	} {
+		if _, err := old.db.ExecContext(ctx, insert.statement, insert.args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := old.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	job := MonitorJob{UsageMonitor: ops.UsageMonitor{WorkerID: workerID, AccountID: account, Provider: "Anthropic"}, OwnerID: owner}
+	for after, exhausted := range map[time.Duration]bool{time.Hour: true, 4*time.Hour + time.Minute: false} {
+		evidence, err := readUsageMonitorEvidence(ctx, s.db, job, now.Add(after))
+		if err != nil || evidence.exhausted != exhausted || evidence.measured == 0 || evidence.dated != 0 {
+			t.Fatalf("after %v: %+v, %v", after, evidence, err)
+		}
+	}
+	var sent int64
+	if err := s.db.QueryRowContext(ctx, `SELECT clear_sent_at FROM usage_monitors`).Scan(&sent); err != nil || sent != now.UnixMilli() {
+		t.Fatalf("the unconfirmed clear was forgotten: %d, %v", sent, err)
 	}
 }
 
