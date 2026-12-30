@@ -2638,6 +2638,7 @@ internal/worker/agent/usage_maintenance_standalone_linux.go	runtime	worker-sessi
 internal/worker/agent/usage_maintenance_standalone_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_monitor.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor_claude_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_monitor_console_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_monitor_other.go	runtime	worker-session-operations

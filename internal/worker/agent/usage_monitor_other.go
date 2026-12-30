@@ -20,7 +20,6 @@ func (monitorProcess) seat(term.Session, term.PaneRef, string) string    { retur
 func (monitorProcess) conversation(string) string                        { return "" }
 
 func readMonitorProcess(string, int) (monitorProcess, string) { return monitorProcess{}, "unsupported" }
-func monitorExporterEnabled(monitorProcess) bool              { return false }
 
 func nativeMonitorStatus(context.Context, ops.UsageMonitorTarget, monitorProcess) string {
 	return "unsupported"
