@@ -326,8 +326,10 @@ func usageMonitorSession(ctx context.Context, tx *sql.Tx, worker, session string
 }
 
 // UsageMonitors returns only the named owner's settings. The caller must pass
-// an owner only after authenticating the owner's own principal.
-func (s *Store) UsageMonitors(ctx context.Context, owner, workerID string) ([]ops.UsageMonitor, error) {
+// an owner only after authenticating the owner's own principal. visible are the
+// Workers that person may see: an account reported only by somebody else's
+// Worker shows its name there as in every other list.
+func (s *Store) UsageMonitors(ctx context.Context, owner, workerID string, visible ...ops.WorkerInfo) ([]ops.UsageMonitor, error) {
 	if owner == "" {
 		return nil, nil
 	}
@@ -347,7 +349,27 @@ func (s *Store) UsageMonitors(ctx context.Context, owner, workerID string) ([]op
 		}
 		result = append(result, job.UsageMonitor)
 	}
-	return result, rows.Err()
+	if err := rows.Err(); err != nil || len(visible) == 0 {
+		return result, err
+	}
+	_ = rows.Close()
+	seen, err := usageVisibleJSON(visible)
+	if err != nil {
+		return nil, err
+	}
+	for i := range result {
+		m := &result[i]
+		if m.AccountAlias != "" || m.AccountID == "" {
+			continue
+		}
+		if err := s.db.QueryRowContext(ctx, usageVisible+`SELECT coalesce(max(`+usageAccountName("a.account_id", "?")+`),'')
+			FROM authorized known JOIN usage_accounts a ON a.worker_id=known.id WHERE a.account_id=?
+			AND json_extract(a.body,'$.provider')=? AND json_extract(a.body,'$.auth_mode')='subscription'`,
+			seen, "", "", owner, m.AccountID, m.Provider).Scan(&m.AccountAlias); err != nil {
+			return nil, err
+		}
+	}
+	return result, nil
 }
 
 // usageMonitorState checks identity, not freshness. A temporarily blank account

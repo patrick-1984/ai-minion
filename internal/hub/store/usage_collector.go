@@ -249,14 +249,16 @@ const automaticReaderGrace = 15 * time.Second
 // Its fallback paths never ask an older Worker to probe an unknown profile.
 func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, now time.Time, claude bool) (lease UsageLease, err error) {
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
-		// A session chosen as the only source that has ended reports
-		// nothing any more. The account returns to its native readers. The
-		// Worker was part of that choice and may have no login or session
-		// left to read it with, so it does not stay chosen on its own.
+		// A session chosen as the only source that has ended, or that has
+		// signed in to another account, reports nothing any more. The
+		// account returns to its native readers. The Worker was part of
+		// that choice and may have no login or session left to read it
+		// with, so it does not stay chosen on its own.
 		if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors AS c SET preferred_session='',preferred_worker=NULL,status='waiting'
 			WHERE preferred_session<>'' AND lease_id=''
-			AND EXISTS(SELECT 1 FROM usage_accounts a WHERE a.worker_id=? AND a.account_id=c.account_id AND a.can_poll=1)
-			AND NOT EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=c.preferred_session AND (s.ended_at IS NULL OR s.ended_at>?))`,
+			AND EXISTS(SELECT 1 FROM usage_accounts a WHERE a.worker_id=?1 AND a.account_id=c.account_id AND a.can_poll=1)
+			AND NOT EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=c.preferred_session AND (s.ended_at>?2 OR s.ended_at IS NULL
+				AND (coalesce(json_extract(s.body,'$.account_id'),'') IN ('',c.account_id) OR c.last_success>?2)))`,
 			workerID, now.Add(-ops.UsageMeterMaxAge).UnixMilli()); err != nil {
 			return err
 		}

@@ -437,3 +437,27 @@ func TestMCPOverTheHubCarriesWhatTheHubWithheldToTheModel(t *testing.T) {
 		t.Fatalf("pipe_read over the Hub = %s", res)
 	}
 }
+
+// A Hub of an earlier release reads only the private label of an account and
+// clears it when it is missing. A new name for everyone is sent as that too.
+func TestAccountNameSurvivesAnEarlierHub(t *testing.T) {
+	account := ops.UsageID("account")
+	for name, c := range map[string]struct {
+		args  []string
+		label any
+	}{
+		"name":           {[]string{"--description", "Team plan"}, "Team plan"},
+		"name and label": {[]string{"--description", "", "--label", "My keys"}, "My keys"},
+		"order":          {[]string{"--position", "3"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			hub := newHubStub(t, func(w http.ResponseWriter, r *http.Request, s *hubStub) { stubJSON(w, 200, `{}`) })
+			args := append([]string{"usage_account_set", "--account-id", account}, c.args...)
+			code, _, errs := runWith(t, depsWithSettings(localAnswers(`{}`), hub.env()), "", args...)
+			reqs := hub.requests()
+			if code != 0 || len(reqs) != 1 || reqs[0].Body["label"] != c.label {
+				t.Fatalf("exit %d, %q, requests %+v", code, errs, reqs)
+			}
+		})
+	}
+}

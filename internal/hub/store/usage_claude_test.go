@@ -688,6 +688,35 @@ func TestClaudeEndedSourceSessionFreesTheOtherWorkers(t *testing.T) {
 	}
 }
 
+// The same when the chosen session signs in to another account: it reports the
+// first one no more. A passing change, or one the account still has readings
+// from, keeps the choice.
+func TestClaudeSourceSessionWithAnotherAccountIsGivenUp(t *testing.T) {
+	s := openTest(t)
+	now, a, session := nativeCheckAccountFixture()
+	w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-moved-pin", 1), OwnerID: "usage-moved-pin", Online: true}
+	peer := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-moved-peer", 2), OwnerID: "usage-moved-peer", Online: true}
+	seedNativeCheckAccount(t, s, w, now, a, session)
+	seedNativeCheckAccount(t, s, peer, now, a, session)
+	if _, err := s.SetUsageCollector(t.Context(), []ops.WorkerInfo{w, peer}, ops.UsageCollectorSetArgs{AccountID: a.ID, WorkerID: w.ID, SessionID: ops.UsageID("hub-session", w.ID, session.ID)}); err != nil {
+		t.Fatal(err)
+	}
+	unknown, moved := session, session
+	unknown.AccountID, moved.AccountID = "", ops.UsageID("another-account")
+	for _, c := range []struct {
+		after time.Duration
+		row   ops.UsageSession
+		freed bool
+	}{{time.Minute, moved, false}, {20 * time.Minute, session, false}, {21 * time.Minute, unknown, false}, {22 * time.Minute, moved, true}} {
+		at := now.Add(c.after)
+		saveInsightReport(t, s, w, at, []ops.UsageSession{c.row})
+		lease, err := s.ClaimUsagePollFor(t.Context(), peer.ID, peer.OwnerID, at, true)
+		if err != nil || (lease.ID != "") != c.freed {
+			t.Fatalf("after %s: %+v, %v", c.after, lease, err)
+		}
+	}
+}
+
 // The answer of a provider that gives no time is known to be a repetition by
 // the answer before it, not by what is shown: a session may have reported in
 // between, before or after it on this very check. An earlier Hub stored no

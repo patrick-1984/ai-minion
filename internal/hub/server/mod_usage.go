@@ -149,7 +149,7 @@ func initUsage(ctx context.Context, env *Env) error {
 					own[w.ID] = true
 				}
 			}
-			out.Monitors, err = st.UsageMonitors(ctx, owner, a.WorkerID)
+			out.Monitors, err = st.UsageMonitors(ctx, owner, a.WorkerID, allowed...)
 		}
 		for i := range out.Sessions {
 			if !own[out.Sessions[i].WorkerID] {

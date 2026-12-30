@@ -175,7 +175,8 @@ func TestUsageAccountDescriptionIsSharedAndOwned(t *testing.T) {
 		t.Fatalf("the order is not each viewer's own: %d / %d", a.Position, b.Position)
 	}
 	// A page that was opened before the last change saves only its order.
-	must(f.set("bob", ops.UsageAccountSetArgs{AccountID: f.account, Description: new("Newer name")}))
+	// The command line sends the new name as label too, for an earlier Hub.
+	must(f.set("bob", ops.UsageAccountSetArgs{AccountID: f.account, Description: new("Newer name"), Label: "Newer name"}))
 	must(f.set("bob", ops.UsageAccountSetArgs{AccountID: f.account, Position: 2}))
 	must(f.set("bob", ops.UsageAccountSetArgs{AccountID: f.account, Description: new("Team plan"), DescriptionIfUnset: true, Position: 2}))
 	if err := f.set("bob", ops.UsageAccountSetArgs{AccountID: f.account, Label: "Team plan", Position: 2}); !errors.Is(err, ops.ErrInvalidArgument) {
@@ -426,6 +427,31 @@ func TestUsageAccountNameOfASessionOnAnotherWorker(t *testing.T) {
 	}
 	if got, err := f.s.UsageMonitors(t.Context(), "bob", second.ID); err != nil || len(got) != 1 || got[0].AccountAlias != "Team plan" {
 		t.Fatalf("monitors %+v, %v", got, err)
+	}
+
+	// The person who does not report the account anywhere sees the name only
+	// where they may see somebody else's Worker that does.
+	for _, q := range []string{`INSERT INTO users(id,username,created_at,updated_at) VALUES('carol','carol',1,1)`, `INSERT INTO user_roles(user_id,role,source) VALUES('carol','user','local')`} {
+		if _, err := f.s.db.Exec(q); err != nil {
+			t.Fatal(err)
+		}
+	}
+	carol := worker(NewID(), 4, "carol", "carol-laptop")
+	if err := f.s.InsertWorker(t.Context(), nil, carol); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SaveUsage(t.Context(), carol.ID, "carol", ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: at.UnixMilli(), Sessions: []ops.UsageSession{session}}, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetUsageMonitor(t.Context(), "carol", ops.UsageMonitorSetArgs{WorkerID: carol.ID, SessionID: ops.UsageID("hub-session", carol.ID, session.ID),
+		AccountID: f.account, Binding: session.MonitorBinding, Enabled: true}, at); err != nil {
+		t.Fatal(err)
+	}
+	own := []ops.WorkerInfo{{ID: carol.ID, OwnerID: "carol"}}
+	for want, visible := range map[string][]ops.WorkerInfo{"": own, "Team plan": append(own, f.workers...)} {
+		if got, err := f.s.UsageMonitors(t.Context(), "carol", carol.ID, visible...); err != nil || len(got) != 1 || got[0].AccountAlias != want {
+			t.Fatalf("want the name %q: monitors %+v, %v", want, got, err)
+		}
 	}
 }
 
