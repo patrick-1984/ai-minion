@@ -145,6 +145,7 @@ type UsageMonitor struct {
 	// an explicitly selected subscription. It never grants console access.
 	PrivatePrompt bool   `json:"private_prompt,omitempty"`
 	NativeLabel   string `json:"native_label,omitempty"`
+	AccountAlias  string `json:"account_alias,omitempty"` // the name of the account, as in UsageAccountRow.Alias
 	AutoUpdate    bool   `json:"auto_update,omitempty"`
 	UpdateStatus  string `json:"update_status,omitempty"`
 	// UpdateReason names, for UpdateStatus installed_manual, which check

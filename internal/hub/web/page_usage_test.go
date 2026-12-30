@@ -29,7 +29,7 @@ func usagePageFixtures() *fakeOps {
 			AuthMode: "subscription", Source: "codex-app-server", ObservedAt: at,
 			Windows: []ops.UsageWindow{{Scope: "Codex", Unit: "requests", Period: "rolling", DurationMS: &duration, ResetsAt: &reset, UsedPercent: &percent}},
 		},
-		WorkerID: build.ID, BucketID: "b", Alias: "Personal subscription", Position: 20,
+		WorkerID: build.ID, BucketID: "b", Alias: "Personal subscription", AliasEditable: true, Position: 20,
 		Collector: &ops.UsageCollector{Status: "ready", ActiveWorker: build.ID, PreferredWorker: build.ID, PreferredSession: sessionID, LastSuccess: &at, NextDue: &reset},
 		Sources: []ops.UsageSource{
 			{WorkerID: build.ID, Label: build.Name},
@@ -195,9 +195,9 @@ func TestUsageReadOnlyInventoryAndPassiveCollectorEntryPoints(t *testing.T) {
 	}
 	onbPost(t, srv, "/usage/scan", url.Values{"for_user": {onbUserID}, "view": {"workers"}, "worker": {"build"}})
 	onbPost(t, srv, "/usage/account", url.Values{
-		"for_user": {onbUserID}, "view": {"accounts"}, "account": {accountID}, "label": {"Work account"}, "position": {"2"},
+		"for_user": {onbUserID}, "view": {"accounts"}, "account": {accountID}, "description_shown": {"Personal subscription"}, "description": {"Work account"}, "position": {"2"},
 	})
-	if calls := f.called(ops.OpUsageAccountSet); len(calls) != 1 || calls[0].Args["label"] != "Work account" ||
+	if calls := f.called(ops.OpUsageAccountSet); len(calls) != 1 || calls[0].Args["description"] != "Work account" || calls[0].Args["description_if_unset"] != nil ||
 		calls[0].Args["position"] != float64(2) || calls[0].Args["account_id"] != accountID {
 		t.Fatalf("account display settings: %+v", calls)
 	}

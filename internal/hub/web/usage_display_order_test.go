@@ -206,21 +206,21 @@ func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
 			t.Fatalf("%s needs one account display settings form in the editor", view)
 		}
 		values := formValues(forms[0])
-		if values.Get("account") != a.ID || values.Get("label") != alias || values.Get("position") != position {
+		if values.Get("account") != a.ID || values.Get("description") != alias || values.Get("description_shown") != alias || values.Has("label") || values.Get("position") != position {
 			t.Errorf("%s editor settings = %v, want %s / %q / %q", view, values, a.ID, alias, position)
 		}
 	}
-	save := func(view string, row *html.Node, index int, label, position string) {
+	save := func(view string, row *html.Node, index int, name, position string) {
 		t.Helper()
 		forms := editors(row)
 		if len(forms) != 1 || attr(forms[0], "method") != "post" {
 			t.Fatalf("%s needs one account display settings form on the row", view)
 		}
 		values := formValues(forms[0])
-		if values.Get("account") != f.accounts[index].ID || !values.Has("label") || !values.Has("position") {
+		if values.Get("account") != f.accounts[index].ID || !values.Has("description") || !values.Has("position") {
 			t.Fatalf("%s form is missing identity or editable values: %v", view, values)
 		}
-		values.Set("label", label)
+		values.Set("description", name)
 		values.Set("position", position)
 		res := post(t, srv, attr(forms[0], "action"), userHeader, values)
 		if got := res.Header().Get("HX-Redirect"); got != usagePathFor(view, true) {
@@ -263,17 +263,33 @@ func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
 		for _, identity := range []string{adminHeader, adminHeader + ":actas-bob"} {
 			rows := read(view, identity, false, 0, 1, 2, 3, 4, 5)
 			for i, row := range rows {
-				mustNotHave(t, text(row), "Fixture account alias", "Fixture overview alias")
-				mustHave(t, usageVisibleAccountText(accountCell(row)), f.accounts[i].Provider, f.accounts[i].NativeLabel)
-				if identity != adminHeader && len(editors(row)) != 0 {
-					t.Fatalf("%s exposed account display settings while acting as another user", view)
+				cell := usageVisibleAccountText(accountCell(row))
+				switch i {
+				case 1:
+					mustHave(t, cell, "Fixture account alias")
+				case 2:
+					mustHave(t, cell, "Fixture overview alias")
+				default:
+					mustHave(t, cell, f.accounts[i].Provider, f.accounts[i].NativeLabel)
 				}
+				forms := editors(row)
+				if identity != adminHeader {
+					if len(forms) != 0 {
+						t.Fatalf("%s exposed account display settings while acting as another user", view)
+					}
+					continue
+				}
+				// Someone else reads the name and arranges only their own list.
+				if len(forms) != 1 || !formValues(forms[0]).Has("position") || formValues(forms[0]).Has("description") || formValues(forms[0]).Has("label") {
+					t.Fatalf("%s offers a name field to a person who did not set up the account", view)
+				}
+				mustHave(t, text(popover(view, row, accountCell(row), "display")), "Only the person who set up this account can change its name.")
 			}
 		}
 	}
 	refused := post(t, srv, "/usage/account", adminHeader+":actas-bob", url.Values{
 		"for_user": {usageDisplayOwner}, "view": {"overview"}, "account": {f.accounts[1].ID},
-		"label": {"Forbidden fixture alias"}, "position": {"0"},
+		"description": {"Forbidden fixture alias"}, "position": {"0"},
 	})
 	mustHave(t, refused.Body.String(), "Account names and order are available in your own signed-in account.")
 	rows = read("overview", userHeader, true, 1, 2, 0)
@@ -289,6 +305,84 @@ func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
 			mustNotHave(t, name, "Fixture account alias", "Fixture overview alias", "#2", "#10")
 		}
 	}
+}
+
+// An account form that was opened earlier saves the name only when the person
+// edited it there, and an old private label only as long as nobody else has
+// seen a name of the account.
+func TestUsageAccountFormOfAnOlderTab(t *testing.T) {
+	f := newUsageDisplayFixture(t)
+	connect(t, f)
+	srv := adminServer(t)
+	account := f.accounts[0].ID
+	if _, err := f.st.DB().Exec(`INSERT INTO usage_account_prefs(owner_id,account_id,label,position) VALUES(?,?,'Old private label',1)`, usageDisplayOwner, account); err != nil {
+		t.Fatal(err)
+	}
+	open := func(identity string) (url.Values, string) {
+		t.Helper()
+		page := parse(t, get(t, srv, "/usage?view=accounts", "X-Test-Session", identity).Body.String())
+		editor := find(page, func(n *html.Node) bool { return attr(n, "id") == "usage-display-"+account })
+		if len(editor) != 1 {
+			t.Fatalf("%d account editors", len(editor))
+		}
+		values := url.Values{}
+		for _, input := range find(editor[0], func(n *html.Node) bool { return n.Data == "input" }) {
+			values.Add(attr(input, "name"), attr(input, "value"))
+		}
+		return values, text(editor[0])
+	}
+	submit := func(identity string, values url.Values, change ...string) string {
+		t.Helper()
+		form := url.Values{}
+		for k, v := range values {
+			form[k] = slices.Clone(v)
+		}
+		for i := 0; i < len(change); i += 2 {
+			form.Set(change[i], change[i+1])
+		}
+		return post(t, srv, "/usage/account", identity, form).Body.String()
+	}
+	check := func(name, position string) {
+		t.Helper()
+		values, _ := open(userHeader)
+		if values.Get("description") != name || values.Get("position") != position {
+			t.Fatalf("name and order = %q / %q, want %q / %q", values.Get("description"), values.Get("position"), name, position)
+		}
+		page := get(t, srv, "/usage?view=accounts", "X-Test-Session", adminHeader).Body.String()
+		if name != "" && !strings.Contains(page, name) || strings.Contains(page, "Old private label") && name != "Old private label" {
+			t.Fatalf("another person does not see exactly the name %q", name)
+		}
+	}
+
+	before, help := open(userHeader)
+	mustHave(t, help, "Only you see this name now. Saving shows it to everyone who can see this account.")
+	if before.Get("description") != "Old private label" {
+		t.Fatalf("the editor does not offer the old label: %v", before)
+	}
+	mustNotHave(t, get(t, srv, "/usage?view=accounts", "X-Test-Session", adminHeader).Body.String(), "Old private label")
+	// A page from before the upgrade posts the label it showed.
+	legacy := url.Values{"for_user": {usageDisplayOwner}, "view": {"accounts"}, "account": {account}, "label": {"Old private label"}, "position": {"3"}}
+	submit(userHeader, legacy)
+	mustNotHave(t, get(t, srv, "/usage?view=accounts", "X-Test-Session", adminHeader).Body.String(), "Old private label")
+	mustHave(t, submit(userHeader, legacy, "label", "Renamed there"), "The Hub could not complete the request.")
+
+	submit(userHeader, before)
+	check("Old private label", "1")
+	saved, help := open(userHeader)
+	mustHave(t, help, "Everyone who can see this account sees this name.", "Only you see this order.")
+	submit(userHeader, saved, "description", "Team plan")
+	check("Team plan", "1")
+	for _, older := range []url.Values{before, saved} {
+		submit(userHeader, older, "position", "6")
+		check("Team plan", "6")
+	}
+	other, help := open(adminHeader)
+	mustHave(t, help, "Team plan", "Only the person who set up this account can change its name.")
+	submit(adminHeader, other, "position", "9")
+	check("Team plan", "6")
+	current, _ := open(userHeader)
+	submit(userHeader, current, "description", "")
+	check("", "6")
 }
 
 func usageVisibleAccountText(node *html.Node) string {
@@ -314,7 +408,7 @@ func TestUsageAccountDisplayOrderCursor(t *testing.T) {
 	ctx := t.Context()
 	positions := []int{0, 10, 2, 2, 1000000}
 	for i, position := range positions {
-		args := ops.UsageAccountSetArgs{AccountID: f.accounts[i].ID, Label: "Saved fixture alias", Position: position}
+		args := ops.UsageAccountSetArgs{AccountID: f.accounts[i].ID, Description: new("Saved fixture alias"), Position: position}
 		if err := f.st.SetUsageAccount(ctx, usageDisplayOwner, f.workers, args); err != nil {
 			t.Fatal(err)
 		}

@@ -455,6 +455,18 @@ func (p usagePage) NativeAccount(label string) string {
 	return label
 }
 
+// AccountName is the name of an account where one is set, else its login.
+func (p usagePage) AccountName(alias, label string) string {
+	if alias != "" {
+		return alias
+	}
+	return p.NativeAccount(label)
+}
+
+// CanName reports whether the reader may change the name of the account: for
+// everyone, or their own private name of a row that is not one account.
+func (c usageAccountCard) CanName() bool { return c.Account.AliasEditable || c.Account.AliasPrivate }
+
 func (p usagePage) BucketName(id string) string {
 	for _, b := range p.Buckets {
 		if b.ID == id {
@@ -986,6 +998,13 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 			return
 		}
 		args := ops.UsageAccountSetArgs{AccountID: r.PostFormValue("account"), Label: r.PostFormValue("label"), Position: position}
+		// The form carries the name it was opened with. A name that was not
+		// edited is not sent, so saving the order in an older tab cannot undo a
+		// newer name. A name nobody else saw yet is sent for its first save.
+		if name, first := r.PostFormValue("description"), r.PostFormValue("description_first") == "yes"; r.PostForm.Has("description") &&
+			(first || name != r.PostFormValue("description_shown")) {
+			args.Description, args.DescriptionIfUnset = &name, first && name == r.PostFormValue("description_shown")
+		}
 		if err := c.CallOp(r, ops.OpUsageAccountSet, args, nil); err != nil {
 			writeResultError(w, failureText(err))
 			return

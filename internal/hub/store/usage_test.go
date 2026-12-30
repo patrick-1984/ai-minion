@@ -734,7 +734,7 @@ func TestUsageShowsNativeLabelsOnlyForMatchingWorkerAccount(t *testing.T) {
 	save(0, 1, ops.UsageAccount{ID: accountID, Provider: "Anthropic", NativeLabel: nativeEmail, Label: nativeEmail,
 		AuthMode: "subscription", Source: "native-account"})
 	save(1, 2)
-	if err := s.SetUsageAccount(ctx, workers[0].OwnerID, workers[:1], ops.UsageAccountSetArgs{AccountID: accountID, Label: userAlias}); err != nil {
+	if err := s.SetUsageAccount(ctx, workers[0].OwnerID, workers[:1], ops.UsageAccountSetArgs{AccountID: accountID, Description: new(userAlias)}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -756,10 +756,10 @@ func TestUsageShowsNativeLabelsOnlyForMatchingWorkerAccount(t *testing.T) {
 		t.Fatalf("read fixture sessions: %v", err)
 	}
 	for _, session := range sessions.Sessions {
-		if session.WorkerID == workers[0].ID && session.NativeLabel != nativeEmail {
-			t.Fatal("session did not use the exact Worker account's native identity")
+		if session.WorkerID == workers[0].ID && (session.NativeLabel != nativeEmail || session.AccountAlias != userAlias) {
+			t.Fatal("session did not use the exact Worker account's native identity and its name")
 		}
-		if session.WorkerID == workers[1].ID && session.NativeLabel != "" {
+		if session.WorkerID == workers[1].ID && (session.NativeLabel != "" || session.AccountAlias != "") {
 			t.Fatal("session borrowed an identity from another Worker")
 		}
 	}
@@ -781,7 +781,7 @@ func TestUsageWorkerProfilesAreBoundedCurrentAndWorkerScoped(t *testing.T) {
 		localLabel   = "local-provider@example.invalid"
 		foreignLabel = "foreign-provider@example.invalid"
 		endedLabel   = "ended-provider@example.invalid"
-		alias        = "private display alias"
+		alias        = "shared account name"
 	)
 	account := func(id, provider, label string) ops.UsageAccount {
 		source := "native-account"
@@ -824,7 +824,7 @@ func TestUsageWorkerProfilesAreBoundedCurrentAndWorkerScoped(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.SetUsageAccount(ctx, workers[0].OwnerID, workers[:1], ops.UsageAccountSetArgs{AccountID: localID, Label: alias}); err != nil {
+	if err := s.SetUsageAccount(ctx, workers[0].OwnerID, workers[:1], ops.UsageAccountSetArgs{AccountID: localID, Description: new(alias)}); err != nil {
 		t.Fatal(err)
 	}
 	read := func(visible []ops.WorkerInfo, profiles bool) []ops.UsageWorkerRow {
@@ -845,7 +845,7 @@ func TestUsageWorkerProfilesAreBoundedCurrentAndWorkerScoped(t *testing.T) {
 		t.Fatalf("unexpected profile bounds: %+v", rows)
 	}
 	want := []ops.UsageProfileSummary{
-		{Harness: "claude", NativeLabel: localLabel, Sessions: 3},
+		{Harness: "claude", NativeLabel: localLabel, AccountAlias: alias, Sessions: 3},
 		{Harness: "codex", Sessions: 2},
 		{Harness: "claude", Sessions: 1},
 	}
@@ -858,7 +858,7 @@ func TestUsageWorkerProfilesAreBoundedCurrentAndWorkerScoped(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, disallowed := range []string{localID, foreignID, foreignLabel, endedLabel, alias, "unknown-profile"} {
+	for _, disallowed := range []string{localID, foreignID, foreignLabel, endedLabel, "unknown-profile"} {
 		if strings.Contains(string(encoded), disallowed) {
 			t.Fatal("Worker summary exposed information outside its projection")
 		}
