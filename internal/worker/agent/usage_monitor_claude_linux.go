@@ -30,7 +30,9 @@ const (
 // Start one fresh CLI from the monitor's own native installation. The
 // runtime receives none of the interactive command line, shell environment
 // or project directory. Keep the executable open across preflight and send.
-func runClaudeMonitor(ctx context.Context, p monitorProcess, target ops.UsageMonitorTarget, recheck func() string) (ops.Outcome, string) {
+// recheck repeats every guard of the selection; authorized is the quick last
+// look at the authority to send.
+func runClaudeMonitor(ctx context.Context, p monitorProcess, target ops.UsageMonitorTarget, recheck, authorized func() string) (ops.Outcome, string) {
 	refuse := ops.OutcomeFailedNotSent
 	dataHome, ok := claudeMonitorDataHome(p)
 	if !ok {
@@ -115,7 +117,16 @@ func runClaudeMonitor(ctx context.Context, p monitorProcess, target ops.UsageMon
 		}
 		return ""
 	}
-	return runClaudeMonitorCommand(ctx, layout, binary, dir, release, account, login, stillCurrent)
+	return runClaudeMonitorCommand(ctx, layout, binary, dir, release, account, login, stillCurrent, authorized)
+}
+
+// loginWritten is when the profile's stored login was last written, zero
+// when that is unknown.
+func (p monitorProcess) loginWritten() time.Time {
+	if files := credentialGeneration(p); files.valid && files.first != nil {
+		return files.first.ModTime()
+	}
+	return time.Time{}
 }
 
 // Managed sources remain active even with safe/restricted modes. Never
@@ -180,7 +191,7 @@ func claudeMonitorLogin(ctx context.Context, layout claudeMaintenanceProcess, bi
 }
 
 func runClaudeMonitorCommand(ctx context.Context, layout claudeMaintenanceProcess, binary *os.File, dir, release string,
-	expected ops.UsageAccount, login nativeAccount, stillCurrent func() string,
+	expected ops.UsageAccount, login nativeAccount, stillCurrent, authorized func() string,
 ) (ops.Outcome, string) {
 	run, stop := context.WithTimeout(ctx, 15*time.Second)
 	defer stop()
@@ -215,7 +226,7 @@ func runClaudeMonitorCommand(ctx context.Context, layout claudeMaintenanceProces
 		_ = out.Close()
 	})
 	defer closeOnCancel()
-	outcome, reason := claudeMonitorExchange(run, in, out, dir, release, expected, login, stillCurrent)
+	outcome, reason := claudeMonitorExchange(run, in, out, dir, release, expected, login, stillCurrent, authorized)
 	_ = in.Close()
 	if outcome == ops.OutcomeUnknown {
 		stop()
@@ -291,7 +302,7 @@ func claudeMonitorModelActive(pipe claudeControl) bool {
 }
 
 func claudeMonitorExchange(ctx context.Context, in io.Writer, out io.Reader, dir, release string, expected ops.UsageAccount,
-	login nativeAccount, stillCurrent func() string,
+	login nativeAccount, stillCurrent, authorized func() string,
 ) (ops.Outcome, string) {
 	refuse := ops.OutcomeFailedNotSent
 	pipe := newClaudeControl(in, out)
@@ -368,6 +379,9 @@ func claudeMonitorExchange(ctx context.Context, in io.Writer, out io.Reader, dir
 	if ctx.Err() != nil {
 		return refuse, "unavailable"
 	}
+	if reason := authorized(); reason != "" {
+		return refuse, reason
+	}
 
 	// There is only one possible user frame. Once it is attempted, a
 	// broken pipe or lost reply cannot establish that inference did not run.
@@ -382,8 +396,9 @@ func claudeMonitorExchange(ctx context.Context, in io.Writer, out io.Reader, dir
 // claudeMonitorQuotaUnmeasured reports that the account has no running quota
 // window, the one state a message can change. The display reader drops what it
 // cannot read, so its empty answer is not enough: a window Minion knows must
-// be absent, empty or over, and one it cannot read refuses. The CLI adds members with every other release; they do not
-// refuse, but one that describes a running window counts as a measurement.
+// be absent, empty or over, and one it cannot read refuses. The CLI adds
+// members with every other release; they do not refuse, but one that
+// describes a running window or a used share counts as a measurement.
 func claudeMonitorQuotaUnmeasured(raw json.RawMessage, now time.Time) bool {
 	var limits claudePlanLimits
 	if jsonv2.Unmarshal(raw, &limits) != nil {
@@ -410,33 +425,72 @@ func claudeMonitorQuotaUnmeasured(raw json.RawMessage, now time.Time) bool {
 		}
 	}
 	var all any
-	return json.Unmarshal(raw, &all) == nil && !claudeRunningWindow(all, now, 0)
+	return json.Unmarshal(raw, &all) == nil && !claudeRunningWindow(all, now, false, 0)
 }
 
 // claudeRunningWindow reports whether a decoded value holds, at any depth, a
-// reset that is still to come or that cannot be read: a limit under any name
-// that may be running is a reason not to spend.
-func claudeRunningWindow(value any, now time.Time, depth int) bool {
+// reset that is still to come or that cannot be read, or a used percentage
+// above zero that nothing says is over: a limit under any name that may be
+// running is a reason not to spend. over: the value belongs to a window whose
+// reset has passed.
+func claudeRunningWindow(value any, now time.Time, over bool, depth int) bool {
 	if depth > 8 {
 		return true
 	}
 	switch value := value.(type) {
 	case []any:
-		return slices.ContainsFunc(value, func(v any) bool { return claudeRunningWindow(v, now, depth+1) })
+		return slices.ContainsFunc(value, func(v any) bool { return claudeRunningWindow(v, now, over, depth+1) })
 	case map[string]any:
+		running, passed := claudeResets(value, now)
+		if running {
+			return true
+		}
+		over = over || passed
 		for name, v := range value {
-			if text, ok := v.(string); ok && strings.Contains(strings.ToLower(name), "reset") {
-				if reset, err := time.Parse(time.RFC3339Nano, text); err != nil || reset.UnixMilli() > now.UnixMilli() {
-					return true
-				}
-			}
-			if number, ok := v.(float64); ok && strings.Contains(strings.ToLower(name), "reset") && number != 0 {
+			if used, ok := v.(float64); ok && used > 0 && !over && claudeUsedShare(name) {
 				return true
 			}
-			if claudeRunningWindow(v, now, depth+1) {
+			within := over
+			if window, ok := value[strings.TrimSuffix(name, "_breakdown")].(map[string]any); ok {
+				// seven_day_breakdown splits the usage of seven_day.
+				_, passed := claudeResets(window, now)
+				within = within || passed
+			}
+			if claudeRunningWindow(v, now, within, depth+1) {
 				return true
 			}
 		}
+	}
+	return false
+}
+
+// claudeResets reads the times an object itself names: a reset that is still
+// to come or cannot be read (running), or one that has passed. What an answer
+// said more than a week ago is over too, no window lasts longer.
+func claudeResets(value map[string]any, now time.Time) (running, passed bool) {
+	for name, v := range value {
+		name = strings.ToLower(name)
+		switch v := v.(type) {
+		case string:
+			at, err := time.Parse(time.RFC3339Nano, v)
+			if strings.Contains(name, "reset") {
+				running = running || err != nil || at.UnixMilli() > now.UnixMilli()
+				passed = true
+			} else if name == "as_of" && err == nil && now.Sub(at) > 7*24*time.Hour {
+				passed = true
+			}
+		case float64:
+			running = running || strings.Contains(name, "reset") && v != 0
+		}
+	}
+	return running, passed
+}
+
+// claudeUsedShare: the member is a used percentage by its name.
+func claudeUsedShare(name string) bool {
+	switch strings.ReplaceAll(strings.ToLower(name), "_", "") {
+	case "percent", "percentage", "usedpercent", "usedpercentage", "percentused", "utilization", "utilizationprecise":
+		return true
 	}
 	return false
 }

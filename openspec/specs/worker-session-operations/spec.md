@@ -397,7 +397,7 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 
 #### Scenario: Honor a Worker pause before submission
 
-- **WHEN** work pauses during the private preflight before the detached user frame
+- **WHEN** work pauses during the private preflight, its last check included, before the detached user frame
 - **THEN** the Worker withholds the turn, retains a failed_not_sent receipt and preserves the private editor
 
 [Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
@@ -424,7 +424,7 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 
 #### Scenario: Withhold inference when native quota evidence is unreadable
 
-- **WHEN** the rate-limit report is missing or malformed, or unreadable or unfamiliar windows leave no usable native reading
+- **WHEN** the rate-limit report is missing or malformed, unreadable or unfamiliar windows leave no usable native reading, or any member holds a used percentage above zero that nothing shows to be over
 - **THEN** the Worker reports monitor_unavailable without treating the malformed report as permission to spend
 
 [Source](../../../internal/worker/agent/usage_monitor_claude_linux.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
@@ -487,7 +487,7 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 
 #### Scenario: Honor a Worker pause before shared submission
 
-- **WHEN** work pauses during the shared preflight before the detached user frame
+- **WHEN** work pauses during the shared preflight, its last check included, before the detached user frame
 - **THEN** the Worker withholds the turn under the changed local authority and leaves the interactive editor intact
 
 [Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)

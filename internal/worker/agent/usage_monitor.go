@@ -24,7 +24,7 @@ type monitorGrantReader interface {
 
 type monitorStateReader interface {
 	MonitorHarnessState(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
-	MonitorAuthEvidence(context.Context, string, string, int64, int, string, time.Time) (string, error)
+	MonitorAuthEvidence(context.Context, string, string, int64, int, string, time.Time, time.Time) (string, error)
 }
 
 // Set only by the authenticated operation server. A direct Executor
@@ -40,6 +40,8 @@ type monitorSession struct {
 	session term.Session
 	pane    term.PaneRef
 	process monitorProcess
+	// target is the selection this session was located for.
+	target ops.UsageMonitorTarget
 	// starts reads the pane's start command where the host can (tmux).
 	starts paneStartHost
 }
@@ -103,7 +105,7 @@ func locateMonitorProcess(ctx context.Context, host usageMonitorHost, workerID s
 			return monitorSession{}, "changed"
 		}
 		starts, _ := host.(paneStartHost)
-		return monitorSession{session: session, pane: pane.Ref, process: process, starts: starts}, ""
+		return monitorSession{session: session, pane: pane.Ref, process: process, target: target, starts: starts}, ""
 	}
 	return monitorSession{}, "unavailable"
 }
@@ -137,14 +139,29 @@ func (e *Executor) inspectMonitor(ctx context.Context, workerID string, target o
 	return e.monitorAllowed(ctx, current, target.PrivatePrompt), true
 }
 
+// monitorAuthReason reads the last login failure the console reported. It
+// stands until a later turn of the console succeeds, or until the profile's
+// stored login was written again after it and is proven to be the selected
+// account's: an idle console reports no turn, only that it is still there.
 func (e *Executor) monitorAuthReason(ctx context.Context, current monitorSession) string {
 	reader, ok := e.state.(monitorStateReader)
 	if !ok {
 		return "unavailable"
 	}
-	evidence, err := reader.MonitorAuthEvidence(ctx, current.session.Name, current.pane.ID, current.session.Created.Unix(), current.process.pid, current.process.birth, time.Now())
+	now := time.Now()
+	read := func(loginSince time.Time) (string, error) {
+		return reader.MonitorAuthEvidence(ctx, current.session.Name, current.pane.ID, current.session.Created.Unix(),
+			current.process.pid, current.process.birth, now, loginSince)
+	}
+	evidence, err := read(time.Time{})
 	if err != nil {
 		return "unavailable"
+	}
+	if written := current.process.loginWritten(); evidence != "" && !written.IsZero() && !written.After(now) {
+		if later, err := read(written); err == nil && later == "" &&
+			nativeMonitorStatus(ctx, current.target, current.process) == "ready" && current.process.loginWritten().Equal(written) {
+			return ""
+		}
 	}
 	switch evidence {
 	case "failed":
@@ -286,7 +303,10 @@ func (e *Executor) runUsageMonitor(ctx context.Context, rq Request, op ops.Op, d
 		_, reason := verify()
 		return reason
 	}
-	outcome, reason := runClaudeMonitor(ctx, current.process, target, recheck)
+	// The recheck lists sessions and reads the login after its own look at
+	// the authority. A pause or a withdrawal meanwhile must still count, so
+	// the authority alone is read once more right before the message.
+	outcome, reason := runClaudeMonitor(ctx, current.process, target, recheck, checkReady)
 	return monitorOutcome(outcome, reason)
 }
 

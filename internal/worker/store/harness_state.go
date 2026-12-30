@@ -198,15 +198,22 @@ func decodeHarnessRegistry(raw string, e *HarnessEvent) error {
 // MonitorAuthEvidence reads the last typed authentication result of the exact
 // Claude process and its latest native conversation generation. A different
 // conversation with an unresolved failure yields "pending" until this one
-// reports a subsequent successful Stop.
-func (s *Store) MonitorAuthEvidence(ctx context.Context, session, pane string, created int64, pid int, birth string, now time.Time) (string, error) {
+// reports a subsequent successful Stop. A failure up to loginSince (zero for
+// none) belongs to an earlier login: the caller proved the login the profile
+// has had since then.
+func (s *Store) MonitorAuthEvidence(ctx context.Context, session, pane string, created int64, pid int, birth string, now, loginSince time.Time) (string, error) {
 	if birth == "" || agentdetect.ProcessBirth(pid) != birth {
 		return "", errors.New("the monitored Claude process changed")
 	}
 	var kind string
+	var since int64
+	if !loginSince.IsZero() {
+		since = loginSince.UnixNano()
+	}
 	err := s.db.QueryRowContext(ctx, `WITH bound AS (
  SELECT native,kind,at,seq FROM harness_events
  WHERE session=?1 AND pane=?2 AND created=?3 AND harness='claude' AND pid=?4 AND birth=?5 AND at<=?6
+   AND (kind<>'turn_auth_failed' OR at>?8)
    AND EXISTS(SELECT 1 FROM effective_usage_enrollment WHERE id=1)
  ), generation AS (
  SELECT native,at,seq FROM bound WHERE kind='session_start' ORDER BY at DESC,seq DESC LIMIT 1
@@ -229,7 +236,7 @@ func (s *Store) MonitorAuthEvidence(ctx context.Context, session, pane string, c
    ) THEN 'failed' ELSE 'pending' END
    WHEN u.at IS NOT NULL AND (a.at IS NULL OR (u.at,u.seq)>(a.at,a.seq)) THEN 'pending'
    ELSE '' END
- FROM (SELECT 1) LEFT JOIN authentication a ON TRUE LEFT JOIN unresolved u ON TRUE`, session, pane, created, pid, birth, now.UnixNano(), now.Add(-UsageMonitorStateAge).UnixNano()).Scan(&kind)
+ FROM (SELECT 1) LEFT JOIN authentication a ON TRUE LEFT JOIN unresolved u ON TRUE`, session, pane, created, pid, birth, now.UnixNano(), now.Add(-UsageMonitorStateAge).UnixNano(), since).Scan(&kind)
 	return kind, err
 }
 

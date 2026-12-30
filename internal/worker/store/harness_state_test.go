@@ -150,7 +150,7 @@ func TestUsageMonitorAuthenticationEvidenceSurvivesOnlyUntilSuccess(t *testing.T
 	}
 	check := func(pane, want string) {
 		t.Helper()
-		got, err := st.MonitorAuthEvidence(ctx, e.Session, pane, e.Created, e.ProcessPID, e.ProcessBirth, now)
+		got, err := st.MonitorAuthEvidence(ctx, e.Session, pane, e.Created, e.ProcessPID, e.ProcessBirth, now, time.Time{})
 		if err != nil || got != want {
 			t.Fatalf("auth evidence in %s = %q, %v; want %q", pane, got, err, want)
 		}
@@ -162,6 +162,16 @@ func TestUsageMonitorAuthenticationEvidenceSurvivesOnlyUntilSuccess(t *testing.T
 	add(now.Add(-3*time.Minute), "heartbeat")
 	check(e.Pane, "failed")
 	check("%2", "")
+	// A login proven since then ends the failure, an older one does not,
+	// and a failure after the proven login counts again.
+	for _, c := range []struct {
+		since time.Time
+		want  string
+	}{{start, "failed"}, {start.Add(2 * time.Second), ""}, {now.Add(-time.Minute), ""}} {
+		if got, err := st.MonitorAuthEvidence(ctx, e.Session, e.Pane, e.Created, e.ProcessPID, e.ProcessBirth, now, c.since); err != nil || got != c.want {
+			t.Fatalf("auth evidence with a login proven since %s = %q, %v; want %q", c.since, got, err, c.want)
+		}
+	}
 	e.NativeID = ops.UsageID("new conversation")
 	add(now.Add(-2*time.Minute), "session_start")
 	check(e.Pane, "pending")
