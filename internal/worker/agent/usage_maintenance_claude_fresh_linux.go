@@ -116,7 +116,7 @@ func claudeFreshPane(ctx context.Context, current monitorSession) (claudeFreshSt
 	}
 	line, ok := term.LiteralLine(invocation)
 	cwd, birth := procCwd(current.process.pid), agentdetect.ProcessBirth(paneProc.PID)
-	environment, kept := shellEnvironment(current.process.pid, paneProc.PID)
+	environment, kept := shellEnvironment(current.process.pid, paneProc.PID, invocation[0])
 	if !ok || !kept || cwd == "" || birth == "" || procCwd(paneProc.PID) != cwd {
 		return none, false
 	}
@@ -210,7 +210,7 @@ func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshSt
 	}
 	_, parsed := parseClaudeMaintenanceArgs(invocation)
 	line, literal := term.LiteralLine(invocation)
-	environment, kept := shellEnvironment(current.process.pid, paneProc.PID)
+	environment, kept := shellEnvironment(current.process.pid, paneProc.PID, invocation[0])
 	if !parsed || !literal || !kept {
 		return none, "wait_start_command"
 	}
@@ -225,7 +225,11 @@ func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshSt
 // be read: the environment it was started with is compared, and whatever the
 // process has different, and its profile in any case, is named again. False
 // when the process lacks a value the shell has, or a value cannot be typed.
-func shellEnvironment(process, shell int) (string, bool) {
+//
+// The line then names the program by its path as well, the one the process
+// finds under the name it was started by: an alias of the person could set
+// another profile, and env does not see one.
+func shellEnvironment(process, shell int, program string) (string, bool) {
 	read := func(pid int) ([]byte, bool) {
 		dir := openOwnedProc(pid)
 		if dir == nil {
@@ -253,12 +257,19 @@ func shellEnvironment(process, shell int) (string, bool) {
 	if len(words) == 0 {
 		return "", true
 	}
-	// The shell still finds the command the way the person's own line did, by
-	// an alias or a function. Only a value that must be quoted needs env.
-	if line, ok := term.ProfileAssignments(words); ok {
-		return line, true
+	if program == "claude" {
+		for _, dir := range filepath.SplitList(procEnvValue(runs, "PATH")) {
+			path := filepath.Join(dir, program)
+			if info, err := os.Stat(path); filepath.IsAbs(dir) && err == nil && info.Mode().IsRegular() && unix.Access(path, unix.X_OK) == nil {
+				program = path
+				break
+			}
+		}
 	}
-	return term.LiteralLine(append([]string{"env"}, words...))
+	if !filepath.IsAbs(program) {
+		return "", false
+	}
+	return term.LiteralLine(append(append([]string{"env"}, words...), program))
 }
 
 // plainShellInvocation is the command line an interactive shell ran to
@@ -323,7 +334,9 @@ func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, str
 		return "", "wait_start_command"
 	}
 	if s.environment != "" {
-		line = s.environment + " " + line
+		// It ends in the program's path, which stands for the name.
+		options, _ := term.LiteralLine(typed[1:])
+		line = s.environment + " " + options
 	}
 	return line, ""
 }

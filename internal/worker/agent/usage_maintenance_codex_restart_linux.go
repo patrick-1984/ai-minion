@@ -382,7 +382,7 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 	default:
 		return refuse("lineage")
 	}
-	if !plan.respawn && shellRunsMore(lineage) {
+	if shellRunsMore(lineage) {
 		return refuse("wait_activity")
 	}
 	plan.native = ops.UsageID("codex-thread", m.grant, plan.conversation)

@@ -692,6 +692,11 @@ func TestClaudeEndedSourceSessionFreesTheOtherWorkers(t *testing.T) {
 // first one no more. A passing change, or one the account still has readings
 // from, keeps the choice.
 func TestClaudeSourceSessionWithAnotherAccountIsGivenUp(t *testing.T) {
+	t.Run("another account", func(t *testing.T) { testClaudeSourceGivenUp(t, false) })
+	t.Run("only a shell", func(t *testing.T) { testClaudeSourceGivenUp(t, true) })
+}
+
+func testClaudeSourceGivenUp(t *testing.T, left bool) {
 	s := openTest(t)
 	now, a, session := nativeCheckAccountFixture()
 	w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-moved-pin", 1), OwnerID: "usage-moved-pin", Online: true}
@@ -701,13 +706,19 @@ func TestClaudeSourceSessionWithAnotherAccountIsGivenUp(t *testing.T) {
 	if _, err := s.SetUsageCollector(t.Context(), []ops.WorkerInfo{w, peer}, ops.UsageCollectorSetArgs{AccountID: a.ID, WorkerID: w.ID, SessionID: ops.UsageID("hub-session", w.ID, session.ID)}); err != nil {
 		t.Fatal(err)
 	}
-	unknown, moved := session, session
+	unknown, moved, shell := session, session, session
 	unknown.AccountID, moved.AccountID = "", ops.UsageID("another-account")
+	// The harness was left; its terminal and the shell in it stay.
+	shell.AccountID, shell.Harness, shell.Provider, shell.AuthMode, shell.NativeID = "", "", "", "unknown", ""
+	last := map[bool]ops.UsageSession{true: shell, false: moved}[left]
+	// A harness that starts again shows neither for some seconds, however old
+	// its last measurement is.
 	for _, c := range []struct {
 		after time.Duration
 		row   ops.UsageSession
 		freed bool
-	}{{time.Minute, moved, false}, {20 * time.Minute, session, false}, {21 * time.Minute, unknown, false}, {22 * time.Minute, moved, true}} {
+	}{{time.Minute, last, false}, {20 * time.Minute, session, false}, {21 * time.Minute, unknown, false}, {22 * time.Minute, last, false},
+		{23 * time.Minute, session, false}, {24 * time.Minute, last, false}, {38 * time.Minute, last, false}, {40 * time.Minute, last, true}} {
 		at := now.Add(c.after)
 		saveInsightReport(t, s, w, at, []ops.UsageSession{c.row})
 		lease, err := s.ClaimUsagePollFor(t.Context(), peer.ID, peer.OwnerID, at, true)
@@ -739,6 +750,15 @@ func TestClaudeRepeatedAnswerIsRecognisedAfterASessionReading(t *testing.T) {
 			}
 		}
 		answer(claimNativeCheck(t, s, w, a.ID, now), 21, now)
+		if before == "covered" {
+			// The earlier Hub showed what a session wrote after that answer.
+			over := a
+			over.Source, over.SourceSessionID, over.TimeSource = "claude-statusline", session.ID, ""
+			saveInsightReport(t, s, w, now.Add(time.Minute), []ops.UsageSession{session}, over)
+			if _, err := s.db.ExecContext(t.Context(), `UPDATE usage_accounts SET body=json_remove(json_set(body,'$.source','claude-statusline'),'$.native_answer')`); err != nil {
+				t.Fatal(err)
+			}
+		}
 		if before == "upgraded" {
 			if _, err := s.db.ExecContext(t.Context(), `UPDATE usage_accounts SET body=json_remove(body,'$.native_answer','$.windows[0].basis')`); err != nil {
 				t.Fatal(err)
@@ -763,11 +783,37 @@ func TestClaudeRepeatedAnswerIsRecognisedAfterASessionReading(t *testing.T) {
 	for _, c := range []struct {
 		before       string
 		answer, want float64
-	}{{"kept", 21, 31}, {"kept", 22, 22}, {"upgraded", 21, 31}, {"upgraded", 22, 22}} {
+	}{{"kept", 21, 31}, {"kept", 22, 22}, {"upgraded", 21, 31}, {"upgraded", 22, 22}, {"covered", 21, 31}, {"covered", 22, 22}} {
 		for _, first := range []bool{true, false} {
 			if used, age := read(c.before, first, c.answer); used != c.want || age != 0 {
 				t.Errorf("answer before: %s, answer %v%% (before the session: %v): shown %v%% measured %d ms later, want %v%%", c.before, c.answer, first, used, age, c.want)
 			}
+		}
+	}
+}
+
+// Every report of a Worker with a fast clock repeats what it still carries. An
+// allowance that changes all the time does not make an unchanged one new.
+func TestClaudeCarriedReadingOfAFastClockStaysOld(t *testing.T) {
+	const week = 7 * 24 * time.Hour
+	s := openTest(t)
+	now, a, session := nativeCheckAccountFixture()
+	w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-carried", 1), OwnerID: "usage-carried", Online: true}
+	session.MonitorBinding = ops.UsageID("carried")
+	a.Source, a.SourceSessionID, a.TimeSource = "claude-statusline", session.ID, ""
+	for i := range 40 {
+		at := now.Add(time.Duration(i) * 5 * time.Second)
+		reported := at.Add(time.Minute).UnixMilli()
+		a.ObservedAt, session.ObservedAt = reported, reported
+		a.Windows = []ops.UsageWindow{limitWindow(week, 50, now.Add(3*24*time.Hour)), limitWindow(5*time.Hour, float64(i), now.Add(3*time.Hour))}
+		a.Windows[0].Basis, a.Windows[0].MeasuredAt = ops.UsageBasisSession, now.Add(time.Minute).UnixMilli()
+		a.Windows[1].Basis, a.Windows[1].MeasuredAt = ops.UsageBasisSession, reported
+		if err := s.SaveUsage(t.Context(), w.ID, w.OwnerID, ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: reported,
+			Sessions: []ops.UsageSession{session}, Accounts: []ops.UsageAccount{a}}, at); err != nil {
+			t.Fatal(err)
+		}
+		if _, shown, in := readInsightWindow(t, s, w, at, a.ID, week); *shown.UsedPercent != 50 || in.MeasuredAt != now.UnixMilli() {
+			t.Fatalf("report %d: %v%% of %d, want 50%% of %d", i, *shown.UsedPercent, in.MeasuredAt, now.UnixMilli())
 		}
 	}
 }

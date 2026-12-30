@@ -129,6 +129,9 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 		// The start command names another model than the session uses (the
 		// person chose it since): the session's own takes its place.
 		{"no_offer_other_model_exits", "resumed", ""},
+		// A background job of the start command outlives Claude Code: tmux
+		// would not start it again.
+		{"no_offer_job_exits", "installed", ""},
 		// The start command names the conversation in a second place.
 		{"no_offer_command_fixed", "installed", ""},
 		// The conversation has no transcript: there is nothing to resume.
@@ -307,8 +310,12 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			if tc.name == "no_shell_end" {
 				end = ""
 			}
+			job := ""
+			if tc.name == "no_offer_job_exits" {
+				job = "sleep 90 & "
+			}
 			script := `: restored claude ` + thread + `; test -n "$CLEAN" || exec env -i CLEAN=1 HOME=` + home + ` PATH=/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; ` +
-				`( cd ` + home + ` && { ` + body + `; } )` + end
+				job + `( cd ` + home + ` && { ` + body + `; } )` + end
 			var pane string
 			switch tc.name {
 			case "apostrophe_dir":
@@ -575,7 +582,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				"cleared_busy_entry": "wait_activity", "cleared_elsewhere": "wait_conversation",
 				"no_offer_mode_differs": "wait_start_mode", "no_offer_launcher_mode": "wait_start_mode", "no_offer_mode_unknown": "wait_start_mode",
 				"no_offer_status_unknown": "wait_status_row",
-				"no_offer_command_fixed":  "wait_start_command", "unused": "wait_unused"}[tc.name]; got.Reason != wait {
+				"no_offer_command_fixed":  "wait_start_command", "unused": "wait_unused", "no_offer_job_exits": "wait_activity"}[tc.name]; got.Reason != wait {
 				t.Fatalf("waiting reason = %q, want %q", got.Reason, wait)
 			}
 			if tc.name == "busy_shell" {
@@ -595,6 +602,12 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				return
 			}
 			_, after := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")
+			if tc.name == "no_offer_job_exits" {
+				if after.pane.PID != before.pane.PID || after.process.pid != before.process.pid {
+					t.Fatal("a session with a background job was restarted")
+				}
+				return
+			}
 			switch tc.name {
 			case "in_place":
 				if after.pane.PID != before.pane.PID || after.process.pid != before.process.pid {

@@ -9,6 +9,9 @@ ALTER TABLE usage_sessions ADD COLUMN monitor_seat TEXT NOT NULL DEFAULT '';
 ALTER TABLE usage_sessions ADD COLUMN monitor_conversation TEXT NOT NULL DEFAULT '';
 ALTER TABLE usage_monitors ADD COLUMN seat TEXT NOT NULL DEFAULT '';
 ALTER TABLE usage_monitors ADD COLUMN conversation TEXT NOT NULL DEFAULT '';
+-- The process that took the seat of the selected one and to which the
+-- conversation belongs. Empty while it belongs to the selected process.
+ALTER TABLE usage_monitors ADD COLUMN conversation_binding TEXT NOT NULL DEFAULT '';
 -- Outcomes that used to stop a selection for good are checked again: every
 -- later attempt verifies the session from the start.
 UPDATE usage_monitors SET next_update=1
@@ -30,9 +33,15 @@ ALTER TABLE usage_monitor_readings ADD COLUMN dated_at INTEGER NOT NULL DEFAULT 
 UPDATE usage_monitor_readings SET windows=coalesce((SELECT json_extract(a.body,'$.windows') FROM usage_accounts a
 WHERE a.worker_id=usage_monitor_readings.worker_id AND a.account_id=usage_monitor_readings.account_id),'[]');
 -- An account view with another chosen source does not show the used-up
--- allowance: only its reset is known. It ends there by itself.
+-- allowance: only its reset is known. It ends there by itself. The largest
+-- number stood for no known reset: that one ends with the next reading.
 UPDATE usage_monitor_readings SET windows=json_insert(windows,'$[#]',json_object('scope','before-upgrade','period','',
-'used_percent',100,'duration_ms',1,'resets_at',exhausted_until,'measured_at',observed_at,'basis','account'))
+'used_percent',100,'duration_ms',CASE WHEN exhausted_until<9223372036854775807 THEN 1 END,
+'resets_at',nullif(exhausted_until,9223372036854775807),'measured_at',observed_at,'basis','account'))
 WHERE exhausted_until>observed_at AND NOT EXISTS(SELECT 1 FROM json_each(windows) w
-WHERE json_extract(w.value,'$.used_percent')>=100 AND json_extract(w.value,'$.resets_at')>=exhausted_until);
+WHERE json_extract(w.value,'$.used_percent')>=100
+AND coalesce(json_extract(w.value,'$.resets_at'),9223372036854775807)>=exhausted_until);
 ALTER TABLE usage_monitor_readings DROP COLUMN exhausted_until;
+-- Since when the session chosen as the only source of an account does not
+-- show that account any more. A harness that starts again is back in seconds.
+ALTER TABLE usage_collectors ADD COLUMN source_lost_at INTEGER NOT NULL DEFAULT 0;

@@ -485,8 +485,11 @@ func claudePlanWindows(data claudePlanUsage, now time.Time) []ops.UsageWindow {
 		if hours > 0 {
 			row.DurationMS = new((time.Duration(hours) * time.Hour).Milliseconds())
 			if row.ResetsAt != nil && measured > 0 {
-				// A cycle that began after that date was measured since it began.
-				row.MeasuredAt = max(measured, min(*row.ResetsAt-*row.DurationMS, now.Add(-claudeAnswerKept).UnixMilli()))
+				if began := *row.ResetsAt - *row.DurationMS; began > measured {
+					// The date belongs to an earlier cycle: like one that
+					// cannot be right.
+					row.MeasuredAt = max(min(began, now.UnixMilli()), now.Add(-claudeAnswerKept).UnixMilli())
+				}
 			}
 		}
 		result = append(result, row)

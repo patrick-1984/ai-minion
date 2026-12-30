@@ -281,11 +281,11 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 			// events are behind the conversation it holds.
 			return none, "busy"
 		}
-		if known && !recoverable(transcript, registered.Untouched, evidence) {
+		if !known || !recoverable(found.process, transcript, registered.Untouched, evidence) {
 			return none, "needs_turn"
 		}
 		if !evidence.SessionStarted.IsZero() && !evidence.TurnSeen && evidence.State == ops.PaneStateStable &&
-			(!known || transcript != transcriptAbsent || untouched) {
+			(transcript != transcriptAbsent || untouched) {
 			return evidence, "fresh"
 		}
 		return evidence, ""
@@ -312,7 +312,7 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 	if !seen {
 		old = store.HarnessState{}
 	}
-	if !recoverable(transcript, registered.Untouched, old) {
+	if !recoverable(found.process, transcript, registered.Untouched, old) {
 		return none, "needs_turn"
 	}
 	if transcript == transcriptPresent && seen && !old.SessionStarted.IsZero() && !old.TurnSeen {
@@ -322,13 +322,24 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 }
 
 // recoverable: a clear loses nothing. The conversation has a transcript and
-// can be opened again, or it has none and was never used: Claude Code's own
-// registry shows an untouched process, or the events of the conversation its
-// beginning and no turn. A transcript that cannot be read, or a conversation
-// without one that nothing is known about, may have been used.
-func recoverable(transcript transcriptState, untouched bool, events store.HarnessState) bool {
-	return transcript == transcriptPresent ||
-		transcript == transcriptAbsent && !events.TurnSeen && (untouched || !events.SessionStarted.IsZero())
+// can be opened again, or it has none because nothing was ever said in it:
+// Claude Code's own registry shows a process nobody used, which was started
+// for no earlier conversation, and no turn is recorded. Everything else, a
+// transcript that cannot be read included, may have been used.
+func recoverable(p monitorProcess, transcript transcriptState, untouched bool, events store.HarnessState) bool {
+	if transcript != transcriptAbsent {
+		return transcript == transcriptPresent
+	}
+	if !untouched || events.TurnSeen {
+		return false
+	}
+	dir := openOwnedProc(p.pid)
+	if dir == nil {
+		return false
+	}
+	defer func() { _ = dir.Close() }()
+	launch, ok := parseClaudeMaintenanceArgs(procCommandArgs(dir))
+	return ok && launch.resume == "" && !launch.continueRecent
 }
 
 // clearedMark names a conversation together with its transcript as it stood

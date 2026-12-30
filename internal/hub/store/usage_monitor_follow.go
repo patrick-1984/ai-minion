@@ -64,23 +64,29 @@ func awaitsReturn(job MonitorJob, ended sql.NullInt64, now time.Time) bool {
 // an older conversation would be taken for the one it held. The binding is of
 // a process that runs, so it counts beside metrics of any age. A process that
 // names no conversation for a moment keeps the one it proved. Once another
-// process has taken the same seat, only what that one holds counts, or nothing
-// while it names nothing or another account: a later report can show no more
-// than the shell it left.
+// process has taken the same seat, only what that one holds counts: a later
+// report can show no more than the shell it left. After it named another
+// account it holds nothing for the selection until it names the selected one:
+// a report that leaves the account out takes nothing back.
 func rememberMonitor(ctx context.Context, tx *sql.Tx, workerID, owner string, row ops.UsageSession) error {
 	if row.MonitorBinding == "" || row.MonitorSeat == "" {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET seat=?1,conversation=CASE ?2 WHEN '' THEN conversation ELSE ?2 END
+	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET seat=?1,conversation_binding='',
+		conversation=CASE WHEN ?2<>'' THEN ?2 WHEN conversation_binding<>'' THEN '' ELSE conversation END
 		WHERE session_id=?3 AND worker_id=?4 AND owner_id=?5 AND binding=?6 AND ?7 IN ('',account_id) AND next_check>0
-		AND (seat<>?1 OR ?2 NOT IN ('',conversation))`,
+		AND (seat<>?1 OR ?2 NOT IN ('',conversation) OR conversation_binding<>'')`,
 		row.MonitorSeat, row.MonitorConversation, row.ID, workerID, owner, row.MonitorBinding, row.AccountID)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET conversation=CASE WHEN ?7 IN ('',account_id) THEN ?2 ELSE '' END
+	_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET conversation_binding=?6,conversation=CASE
+		WHEN ?7 NOT IN ('',account_id) THEN ''
+		WHEN conversation_binding<>?6 THEN ?2
+		WHEN ?2='' OR ?7='' AND conversation='' THEN conversation
+		ELSE ?2 END
 		WHERE session_id=?3 AND worker_id=?4 AND owner_id=?5 AND binding NOT IN ('',?6) AND seat=?1 AND next_check>0
-		AND conversation<>CASE WHEN ?7 IN ('',account_id) THEN ?2 ELSE '' END`,
+		AND (conversation_binding<>?6 OR ?7 NOT IN ('',account_id) AND conversation<>'' OR ?2 NOT IN ('',conversation))`,
 		row.MonitorSeat, row.MonitorConversation, row.ID, workerID, owner, row.MonitorBinding, row.AccountID)
 	return err
 }
@@ -113,11 +119,11 @@ func followMonitor(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Tim
 	} else {
 		if row.MonitorBinding != "" && row.MonitorBinding != job.Binding {
 			// Another process had taken the place before the session ended:
-			// what that one held counts, not what the selected one had left.
+			// what that one held counts (rememberMonitor), not what the
+			// selected one had left.
 			if replacedMonitor(job, row) != "unavailable" {
 				return job, false, nil
 			}
-			job.Conversation = row.MonitorConversation
 		}
 		if job.Conversation == "" || !awaitsReturn(job, ended, now) {
 			return job, false, nil
@@ -132,7 +138,7 @@ func followMonitor(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Tim
 	revision := NewID()
 	due := contextClearFirstDue(job.Harness, job.Provider, now)
 	if err := confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET
-		session_id=?,binding=?,seat=?,conversation=?,revision=?,status='pending',
+		session_id=?,binding=?,seat=?,conversation=?,conversation_binding='',revision=?,status='pending',
 		handoff_previous_binding='',handoff_until=0,
 		update_status=CASE auto_update WHEN 1 THEN 'pending' ELSE update_status END,
 		update_reason=CASE auto_update WHEN 1 THEN '' ELSE update_reason END,

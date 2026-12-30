@@ -891,7 +891,7 @@ The Hub SHALL give the last successful automatic Worker the first fifteen second
 
 #### Scenario: Return to the native readers when the chosen session has ended
 
-- **WHEN** the session chosen as the only source of an account ended, or signed in to another account, more than 15 minutes ago
+- **WHEN** the session chosen as the only source of an account ended, went back to its shell, or signed in to another account, more than 15 minutes ago
 - **THEN** the choice of that session and its Worker ends and any eligible Worker with the account can claim the next check. A Worker chosen without a session stays chosen
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeEndedSourceSessionFreesTheOtherWorkers](../../../internal/hub/store/usage_claude_test.go)

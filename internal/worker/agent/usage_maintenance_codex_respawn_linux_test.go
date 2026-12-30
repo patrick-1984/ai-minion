@@ -89,9 +89,10 @@ func TestUsageMaintenanceCodexRespawnsWrappedPane(t *testing.T) {
 	// The script cleans its environment once and runs the same string
 	// again, so the pane process is "bash -c <script>" with a known
 	// environment, like a workbench pane.
+	job := ""
 	script := func(body string) string {
 		return `test -n "$CLEAN" || exec env -i CLEAN=1 HOME=` + home + ` PATH=` + binDir + `:/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; ` +
-			`: restored codex ` + id + `; ( cd ` + home + ` && { ` + body + `; } ); exec /bin/bash -i`
+			job + `: restored codex ` + id + `; ( cd ` + home + ` && { ` + body + `; } ); exec /bin/bash -i`
 	}
 	start := func(name, body string) monitorSession {
 		t.Helper()
@@ -135,7 +136,16 @@ func TestUsageMaintenanceCodexRespawnsWrappedPane(t *testing.T) {
 	}
 	stubborn := start("codex-stubborn", resumeLine)
 	before := start("codex-wrapped", resumeLine)
+	job = "sleep 90 & "
+	start("codex-job", resumeLine)
+	job = ""
 
+	// A background job of the start command outlives Codex: tmux would not
+	// start it again.
+	a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-job")
+	if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "installed" || got.Reason != "wait_activity" || quits() != 0 {
+		t.Fatalf("start command with a background job = %+v (quits %d)", got, quits())
+	}
 	// Two resumes in the start command: the shape cannot be repeated.
 	if got := call("codex-twice"); got != withReason(manual, "start_invocations") || quits() != 0 {
 		t.Fatalf("two resumes = %+v (quits %d)", got, quits())

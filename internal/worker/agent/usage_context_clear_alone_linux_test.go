@@ -35,9 +35,10 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 		{"hook_reports", "cleared", true},
 		{"silent", "cleared", true},
 		{"never_used", "cleared", true},
-		{"began_without_transcript", "cleared", true},
-		// Nothing tells whether it was used: its events are gone, and Claude
-		// Code last changed its status long after the start.
+		// Nothing tells whether it was used: Claude Code last changed its
+		// status long after the start, with a start and no turn reported or
+		// with all events gone.
+		{"began_without_transcript", "needs_turn", false},
 		{"unknown_without_transcript", "needs_turn", false},
 		// Its events are recent and complete, its transcript is not there.
 		{"turn_without_transcript", "needs_turn", false},

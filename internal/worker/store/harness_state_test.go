@@ -236,25 +236,23 @@ func TestHarnessOpenWorkOutlivesTheJournal(t *testing.T) {
 		name            string
 		events          []report
 		pending, active bool
-		// Kept beyond the day: what is open, and the last turn.
-		kept int
 	}{
-		{"wake-up", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: map[string]string{}, known: true, pending: true}}, true, false, 1},
-		{"wake-up of a subagent", []report{{ago: 72 * hour, kind: "turn_start"}, {ago: 71 * hour, kind: "subagent_end", entity: ops.UsageID("entity", "agent"), known: true, pending: true}}, true, false, 2},
+		{"wake-up", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: map[string]string{}, known: true, pending: true}}, true, false},
+		{"wake-up of a subagent", []report{{ago: 72 * hour, kind: "turn_start"}, {ago: 71 * hour, kind: "subagent_end", entity: ops.UsageID("entity", "agent"), known: true, pending: true}}, true, false},
 		{"wake-up, then a report without schedules", []report{{ago: 72 * hour, kind: "turn_succeeded", known: true, pending: true},
-			{ago: 48 * hour, kind: "turn_succeeded", registry: map[string]string{}}}, true, false, 2},
-		{"background shell", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true}}, false, true, 1},
+			{ago: 48 * hour, kind: "turn_succeeded", registry: map[string]string{}}}, true, false},
+		{"background shell", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true}}, false, true},
 		{"resolved", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true},
-			{ago: 48 * hour, kind: "turn_succeeded", registry: map[string]string{}, known: true}}, false, false, 1},
-		{"at rest", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: map[string]string{}, known: true}}, false, false, 1},
+			{ago: 48 * hour, kind: "turn_succeeded", registry: map[string]string{}, known: true}}, false, false},
+		{"at rest", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: map[string]string{}, known: true}}, false, false},
 		// Escape ends a turn without a report and a planning list has no
 		// end: neither may hold a session for good.
-		{"open turn and planning item", []report{{ago: 72 * hour, kind: "task_start", entity: ops.UsageID("entity", "plan")}, {ago: 71 * hour, kind: "turn_start"}}, false, false, 1},
+		{"open turn and planning item", []report{{ago: 72 * hour, kind: "task_start", entity: ops.UsageID("entity", "plan")}, {ago: 71 * hour, kind: "turn_start"}}, false, false},
 		{"another conversation", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true, native: "left"},
-			{ago: 48 * hour, kind: "session_start"}}, false, false, 1},
-		{"ended", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true}, {ago: 48 * hour, kind: "session_end"}}, false, false, 0},
-		{"another process", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true, birth: "gone"}}, false, false, 0},
-		{"another pane", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true, pane: "%2"}}, false, false, 0},
+			{ago: 48 * hour, kind: "session_start"}}, false, false},
+		{"ended", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true}, {ago: 48 * hour, kind: "session_end"}}, false, false},
+		{"another process", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true, birth: "gone"}}, false, false},
+		{"another pane", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true, pane: "%2"}}, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -301,63 +299,8 @@ func TestHarnessOpenWorkOutlivesTheJournal(t *testing.T) {
 			if err := st.db.QueryRowContext(ctx, "SELECT count(*) FROM harness_events WHERE pane='%1' AND kind<>'heartbeat'").Scan(&kept); err != nil {
 				t.Fatal(err)
 			}
-			if kept != tc.kept {
-				t.Fatalf("%d old events were kept, want %d", kept, tc.kept)
-			}
-		})
-	}
-}
-
-// Whether a conversation was ever used stays known after days of silence: a
-// used one without a transcript is not taken for a new one.
-func TestHarnessUseOfAConversationOutlivesTheJournal(t *testing.T) {
-	birth := agentdetect.ProcessBirth(os.Getpid())
-	if birth == "" {
-		t.Skip("process lifetime unavailable on this platform")
-	}
-	const hour = time.Hour
-	for _, tc := range []struct {
-		name          string
-		kinds         []string // two hours apart, the last one 26 hours ago
-		started, used bool
-	}{
-		{"a start and no turn", []string{"session_start"}, true, false},
-		{"a start and turns", []string{"session_start", "turn_start", "turn_end", "turn_start", "turn_succeeded"}, true, true},
-		{"a turn without a start", []string{"turn_succeeded"}, false, true},
-		{"a turn left with Escape", []string{"session_start", "turn_start"}, true, true},
-		{"a failed turn", []string{"session_start", "turn_start", "turn_auth_failed"}, true, true},
-		{"turns before the last start", []string{"session_start", "turn_start", "turn_end", "session_start"}, true, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			ctx := t.Context()
-			st, en := limitsStore(t)
-			grant, err := st.UsageGrantID(ctx, en.WorkerID)
-			if err != nil || grant == "" {
-				t.Fatalf("no usage grant: %v", err)
-			}
-			now := time.Now()
-			e := HarnessEvent{Session: "used", Pane: "%1", Created: now.Add(-96 * hour).Unix(), Harness: "claude", ProcessPID: os.Getpid(),
-				ProcessBirth: birth, NativeID: ops.UsageID("native")}
-			for i, kind := range tc.kinds {
-				e.Kind, e.At = kind, now.Add(-26*hour-time.Duration(len(tc.kinds)-1-i)*2*hour)
-				if err := st.RecordHarnessEvent(ctx, grant, e); err != nil {
-					t.Fatal(err)
-				}
-			}
-			e.Kind, e.At = "heartbeat", now
-			if err := st.RecordHarnessEvent(ctx, grant, e); err != nil {
-				t.Fatal(err)
-			}
-			got, ok, err := st.MonitorHarnessStateRetained(ctx, e.Session, e.Pane, e.Harness, e.Created, now)
-			if err != nil || !ok || got.State != ops.PaneStateStable || !got.SessionStarted.IsZero() != tc.started || got.TurnSeen != tc.used {
-				t.Fatalf("retained state = %+v, %t, %v; want started=%t used=%t at rest", got, ok, err, tc.started, tc.used)
-			}
-			if _, ok, err := st.MonitorHarnessState(ctx, e.Session, e.Pane, e.Harness, e.Created, now); err != nil || ok {
-				t.Fatalf("old evidence was taken for the current state: %t, %v", ok, err)
-			}
-			var kept int
-			if err := st.db.QueryRowContext(ctx, "SELECT count(*) FROM harness_events WHERE kind<>'heartbeat'").Scan(&kept); err != nil || kept > 2 {
-				t.Fatalf("%d old events were kept, %v", kept, err)
+			if want := tc.pending || tc.active; kept > 1 || (kept == 1) != want {
+				t.Fatalf("%d old events were kept", kept)
 			}
 		})
 	}

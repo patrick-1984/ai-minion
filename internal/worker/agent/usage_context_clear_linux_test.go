@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -153,7 +154,7 @@ func TestUsageContextClearWireRefusesIndirectCallers(t *testing.T) {
 func TestUsageContextClearClaudeTmux(t *testing.T) {
 	binary := maintenanceTestBinary(t)
 	fixture := maintenanceFixtureVersion(binary, maintenanceClaudeOld)
-	const thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+	const thread, next = "f1643221-937d-4479-a6c5-ec9f3a5cc00b", "0b0f2f7e-5a53-4f0e-9a53-6a1c0c1d2e3f"
 	for _, tc := range []struct {
 		name, wanted string
 		cleared      bool
@@ -242,6 +243,17 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 			if strings.HasPrefix(tc.name, "other_") {
 				otherHome, _ = start("other")
 			}
+			// Claude Code registers the conversation it holds and keeps its transcript.
+			register := func(id string) {
+				t.Helper()
+				profile := filepath.Join(home, ".claude")
+				_, started, _ := cutLast(current.process.birth, ":")
+				maintenanceTestWrite(t, filepath.Join(profile, "projects", claudeProjectDir(procCwd(current.process.pid)), id+".jsonl"), []byte("{}\n"), 0o600)
+				maintenanceTestWrite(t, filepath.Join(profile, "sessions", fmt.Sprint(current.process.pid)+".json"),
+					fmt.Appendf(nil, `{"pid":%d,"sessionId":%q,"procStart":%q,"version":%q,"status":"idle","startedAt":1000000,"statusUpdatedAt":9000000}`,
+						current.process.pid, id, started, maintenanceClaudeOld), 0o600)
+			}
+			register(thread)
 
 			type commitResult struct {
 				at  time.Time
@@ -397,7 +409,8 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 						Entity: store.HarnessClearStart}
 					_ = state.RecordHarnessEvent(context.Background(), grant, event)
 				default:
-					record(current, "a new synthetic conversation", "session_clear", "heartbeat")
+					register(next)
+					record(current, next, "session_clear", "heartbeat")
 				}
 			}
 

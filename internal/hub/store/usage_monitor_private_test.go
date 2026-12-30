@@ -1,8 +1,10 @@
 package store
 
 import (
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"testing"
 	"time"
 
@@ -184,12 +186,14 @@ func TestUsageMonitorUpgradeKeepsItsGuards(t *testing.T) {
 		"shown": {Source: "claude-statusline", Windows: []ops.UsageWindow{{UsedPercent: new(100.0)}}},
 		// Another Worker is the chosen source: this reading was never shown.
 		"hidden": {Source: "native-account"},
+		// Its reset was not known: the next reading says more.
+		"no reset": {Source: "native-account"},
 	} {
-		t.Run(name, func(t *testing.T) { testMonitorUpgradeGuards(t, shown) })
+		t.Run(name, func(t *testing.T) { testMonitorUpgradeGuards(t, shown, name == "no reset") })
 	}
 }
 
-func testMonitorUpgradeGuards(t *testing.T, shown ops.UsageAccount) {
+func testMonitorUpgradeGuards(t *testing.T, shown ops.UsageAccount, unknownReset bool) {
 	dir, ctx := t.TempDir(), t.Context()
 	old := openBefore(t, dir, "0077")
 	now := time.Now().UTC().Truncate(time.Millisecond)
@@ -203,13 +207,17 @@ func testMonitorUpgradeGuards(t *testing.T, shown ops.UsageAccount) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	until := now.Add(4 * time.Hour).UnixMilli()
+	if unknownReset {
+		until = math.MaxInt64
+	}
 	for _, insert := range []struct {
 		statement string
 		args      []any
 	}{
 		{`INSERT INTO usage_accounts(worker_id,account_id,observed_at,body) VALUES(?,?,?,?)`, []any{workerID, account, now.UnixMilli(), string(body)}},
 		{`INSERT INTO usage_monitor_readings(worker_id,account_id,provider,observed_at,valid_until,exhausted_until,measured_at) VALUES(?,?,'Anthropic',?,?,?,?)`,
-			[]any{workerID, account, now.UnixMilli(), now.Add(4 * time.Hour).UnixMilli(), now.Add(4 * time.Hour).UnixMilli(), now.UnixMilli()}},
+			[]any{workerID, account, now.UnixMilli(), until, until, now.UnixMilli()}},
 		{`INSERT INTO usage_monitors(session_id,owner_id,worker_id,name,account_id,provider,harness,auth_mode,binding,revision,status,next_check,clear_status,last_clear_check)
 			VALUES('session',?,?,'name',?,'Anthropic','claude','subscription','binding','revision','pending',?,'uncertain',?)`,
 			[]any{owner, workerID, account, now.UnixMilli(), now.UnixMilli()}},
@@ -227,7 +235,7 @@ func testMonitorUpgradeGuards(t *testing.T, shown ops.UsageAccount) {
 	}
 	defer func() { _ = s.Close() }()
 	job := MonitorJob{UsageMonitor: ops.UsageMonitor{WorkerID: workerID, AccountID: account, Provider: "Anthropic"}, OwnerID: owner}
-	for after, exhausted := range map[time.Duration]bool{time.Hour: true, 4*time.Hour + time.Minute: false} {
+	for after, exhausted := range map[time.Duration]bool{time.Hour: true, 4*time.Hour + time.Minute: unknownReset} {
 		evidence, err := readUsageMonitorEvidence(ctx, s.db, job, now.Add(after))
 		if err != nil || evidence.exhausted != exhausted || evidence.measured == 0 || evidence.dated != 0 {
 			t.Fatalf("after %v: %+v, %v", after, evidence, err)
@@ -236,6 +244,18 @@ func testMonitorUpgradeGuards(t *testing.T, shown ops.UsageAccount) {
 	var sent int64
 	if err := s.db.QueryRowContext(ctx, `SELECT clear_sent_at FROM usage_monitors`).Scan(&sent); err != nil || sent != now.UnixMilli() {
 		t.Fatalf("the unconfirmed clear was forgotten: %d, %v", sent, err)
+	}
+	if !unknownReset {
+		return
+	}
+	later := now.Add(5 * time.Hour)
+	shown.Source, shown.ObservedAt = "claude-usage", later.UnixMilli()
+	shown.Windows = []ops.UsageWindow{insightReportWindow("general", 5*time.Hour, later.Add(4*time.Hour), 7)}
+	if err := s.Tx(ctx, func(tx *sql.Tx) error { return saveMonitorReading(ctx, tx, workerID, shown, false) }); err != nil {
+		t.Fatal(err)
+	}
+	if evidence, err := readUsageMonitorEvidence(ctx, s.db, job, later); err != nil || evidence.exhausted {
+		t.Fatalf("used up for good: %+v, %v", evidence, err)
 	}
 }
 

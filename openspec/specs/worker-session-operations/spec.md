@@ -299,7 +299,7 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 #### Scenario: Keep evidence of open work until it is over
 
 - **WHEN** the last report of a conversation named a wake-up still to come or work running in the background, and the events of that day are removed
-- **THEN** the Worker keeps that report, and shows the open work to its idle checks, until a later report, another conversation or another process in the pane ends it. An open turn, dialog or planning item is not kept. That the conversation started, and whether it ever had a turn, stays known
+- **THEN** the Worker keeps that report, and shows the open work to its idle checks, until a later report, another conversation or another process in the pane ends it. An open turn, dialog or planning item is not kept
 
 [Source](../../../internal/worker/store/harness_state.go) · [TestHarnessOpenWorkOutlivesTheJournal](../../../internal/worker/store/harness_state_test.go)
 
@@ -826,7 +826,7 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 
 #### Scenario: Leave a new or recently active conversation alone
 
-- **WHEN** the conversation has had no turn since it started, its last lifecycle event is younger than the idle minimum, or its transcript cannot be read, or is missing without evidence that the conversation was never used
+- **WHEN** the conversation has had no turn since it started, its last lifecycle event is younger than the idle minimum, Claude Code's own record of the process is missing, or its transcript cannot be read, or is missing without evidence that the conversation was never used
 - **THEN** the Worker answers fresh, recent or that a turn is needed first, without typing
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)

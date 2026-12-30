@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"path/filepath"
 	"testing"
 	"time"
@@ -597,6 +598,22 @@ func shellAgain(row *ops.UsageSession) {
 	row.MonitorSeat, row.MonitorConversation = "", ""
 }
 
+// The account of a restarted harness is known a moment after its process, and
+// its metrics can still be from before it.
+func TestUsageMonitorFollowsARestartWhoseAccountCameLater(t *testing.T) {
+	s := openTest(t)
+	f, before := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+	at := due(before)
+	saveMonitorIdentityObservation(t, s, f, at.Add(-3*time.Minute), func(row *ops.UsageSession) { restarted(row); row.AccountID = "" })
+	saveMonitorIdentityObservation(t, s, f, at, func(row *ops.UsageSession) {
+		restarted(row)
+		row.Source, row.ObservedAt = "claude-statusline", at.Add(-4*time.Minute).UnixMilli()
+	})
+	if job, err := s.ClaimUsageMonitor(t.Context(), at); err != nil || job.AttemptID == "" || !job.Followed {
+		t.Fatalf("the restarted session was not taken up: %+v, %v", job, err)
+	}
+}
+
 // The metrics of a restarted harness can be from before the shell that a
 // snapshot saw in between. The process itself is what the newest report saw.
 func TestUsageMonitorFollowsARestartSeenBehindAShell(t *testing.T) {
@@ -627,8 +644,10 @@ func TestUsageMonitorFollowsARestartSeenBehindAShell(t *testing.T) {
 // its shell is left before the next check: the conversation of the process
 // before it is no longer the selected one.
 func TestUsageMonitorForgetsAConversationThatWasReplaced(t *testing.T) {
+	const omitted = "another conversation, then none"
 	for name, change := range map[string]func(*ops.UsageSession){
 		"another conversation": func(row *ops.UsageSession) { row.MonitorConversation = ops.UsageID("another-conversation") },
+		omitted:                func(row *ops.UsageSession) { row.MonitorConversation = ops.UsageID("another-conversation") },
 		"unknown conversation": func(row *ops.UsageSession) { row.MonitorConversation = "" },
 		"another account":      func(row *ops.UsageSession) { row.AccountID = ops.UsageID("another-account") },
 	} {
@@ -636,13 +655,16 @@ func TestUsageMonitorForgetsAConversationThatWasReplaced(t *testing.T) {
 			s := openTest(t)
 			f, before := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
 			at := due(before)
-			saveMonitorIdentityObservation(t, s, f, at.Add(-3*time.Minute), func(row *ops.UsageSession) { restarted(row); change(row) })
+			saveMonitorIdentityObservation(t, s, f, at.Add(-4*time.Minute), func(row *ops.UsageSession) { restarted(row); change(row) })
+			if name == omitted {
+				saveMonitorIdentityObservation(t, s, f, at.Add(-3*time.Minute), func(row *ops.UsageSession) { restarted(row); row.MonitorConversation = "" })
+			}
 			saveMonitorIdentityObservation(t, s, f, at.Add(-2*time.Minute), shellAgain)
 			former := hostRestarted(t, s, f, at, nil)
 			if job, err := s.ClaimUsageMonitor(t.Context(), at); err != nil || job.Followed || job.SessionID == former[0] {
 				t.Fatalf("the selection moved to a conversation it had left: %+v, %v", job, err)
 			}
-			if name != "another conversation" {
+			if name != "another conversation" && name != omitted {
 				return
 			}
 			at = at.Add(2 * usageMonitorInterval)
@@ -651,5 +673,38 @@ func TestUsageMonitorForgetsAConversationThatWasReplaced(t *testing.T) {
 				t.Fatalf("the conversation it held last was not followed: %+v, %v", job, err)
 			}
 		})
+	}
+}
+
+// A process that named another account holds nothing for the selection until
+// it names the selected one: leaving the account out proves nothing.
+func TestUsageMonitorReplacementWithAnotherAccountMustProveItsOwn(t *testing.T) {
+	for _, shell := range []bool{false, true} {
+		for _, proved := range []bool{false, true} {
+			t.Run(fmt.Sprintf("shell %t, proved %t", shell, proved), func(t *testing.T) {
+				s := openTest(t)
+				f, before := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+				at := due(before)
+				save := func(ago time.Duration, account string) {
+					saveMonitorIdentityObservation(t, s, f, at.Add(-ago), func(row *ops.UsageSession) {
+						restarted(row)
+						row.MonitorConversation, row.AccountID = ops.UsageID("another-conversation"), account
+					})
+				}
+				save(4*time.Minute, ops.UsageID("another-account"))
+				save(3*time.Minute, "")
+				if proved {
+					save(150*time.Second, f.session.AccountID)
+					save(140*time.Second, "")
+				}
+				if shell {
+					saveMonitorIdentityObservation(t, s, f, at.Add(-2*time.Minute), shellAgain)
+				}
+				hostRestarted(t, s, f, at, func(row *ops.UsageSession) { row.MonitorConversation = ops.UsageID("another-conversation") })
+				if job, err := s.ClaimUsageMonitor(t.Context(), at); err != nil || job.Followed != proved {
+					t.Fatalf("followed = %t: %+v, %v", job.Followed, job, err)
+				}
+			})
+		}
 	}
 }

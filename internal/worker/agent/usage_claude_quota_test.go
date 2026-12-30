@@ -239,7 +239,7 @@ func TestClaudeQuotaDatesOnlyWindowsOfARunningCycle(t *testing.T) {
 	for _, w := range windows {
 		want := asOf.UnixMilli()
 		if *w.DurationMS == (5 * time.Hour).Milliseconds() {
-			want = now.Add(-time.Hour).UnixMilli() // began then
+			want = now.Add(-claudeAnswerKept).UnixMilli() // began an hour ago
 		}
 		if w.MeasuredAt != want {
 			t.Errorf("%s %d ms dated %d, want %d", w.Scope, *w.DurationMS, w.MeasuredAt, want)

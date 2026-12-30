@@ -567,8 +567,8 @@ func TestPlainShellInvocation(t *testing.T) {
 	}
 	// The profile a person gave that one command is named again.
 	alt := plain("/abs/claude")
-	alt.environment = "CLAUDE_CONFIG_DIR=/srv/alt"
-	if line, wait := alt.line(id, keeps); wait != "" || line != "CLAUDE_CONFIG_DIR=/srv/alt /abs/claude --resume "+id+" --model haiku --effort medium" || !term.LiteralLineValid(line) {
+	alt.environment = "env 'CLAUDE_CONFIG_DIR=/srv/alt' /abs/claude"
+	if line, wait := alt.line(id, keeps); wait != "" || line != "env 'CLAUDE_CONFIG_DIR=/srv/alt' /abs/claude --resume "+id+" --model haiku --effort medium" || !term.LiteralLineValid(line) {
 		t.Errorf("line with a profile = %q, waits for %q", line, wait)
 	}
 	// A fresh-start script names no conversation and keeps its own model.
@@ -613,8 +613,10 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 		{"pinned_other", "claude --model claude-haiku-4-5 --effort high", "resumed", "", "--model claude-haiku-5-5 --effort medium --resume " + thread},
 		// The profile was given to that one command.
 		{"one_shot_profile", `CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
-		// The person's own alias finds the program, also after an assignment.
+		// Only the person's own alias finds the program.
 		{"alias_profile", `CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// The alias would name another profile than the person gave.
+		{"other_alias_profile", `env CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
 		// bash's Ctrl-O runs a line of the history and puts the next one into
 		// the editor: that one must not run with the start command.
 		{"next_history_line", "", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
@@ -693,6 +695,9 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 			if tc.name == "alias_profile" {
 				maintenanceTestWrite(t, filepath.Join(home, ".bashrc"), []byte("alias claude='PATH=\"$HOME/.local/bin:$PATH\" claude'\n"), 0o600)
 				path = "/usr/bin:/bin"
+			}
+			if tc.name == "other_alias_profile" {
+				maintenanceTestWrite(t, filepath.Join(home, ".bashrc"), []byte("alias claude='CLAUDE_CONFIG_DIR=\"$HOME/.claude\" claude'\n"), 0o600)
 			}
 			maintenanceTestWrite(t, filepath.Join(home, ".bash_history"), []byte("claude\ntouch from-history\n"), 0o600)
 			// tmux starts its default shell, a login shell, which replaces
@@ -851,7 +856,8 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 				command = launcher
 			}
 			if strings.HasSuffix(tc.name, "_profile") {
-				command = "CLAUDE_CONFIG_DIR=" + profile + " claude"
+				// The program by its path: the alias counts no more.
+				command = "env 'CLAUDE_CONFIG_DIR=" + profile + "' " + launcher
 			}
 			if _, err := os.Stat(filepath.Join(home, "from-history")); err == nil {
 				t.Fatal("the next line of the history was run")

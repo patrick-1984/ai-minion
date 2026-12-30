@@ -556,6 +556,11 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 			return m.waiting(result, "wait_shared")
 		}
 	}
+	// A job of the pane's shell that would still run after the exit.
+	jobs := isWrapped && shellRunsMore(maintenanceForegroundLineage(ctx, current))
+	if offer == "" && jobs {
+		return m.waiting(result, "wait_activity")
+	}
 	if offer == "" && isWrapped {
 		words, ok := wrapped.restarting("claude", held, keeps, claudeResumeOf)
 		if !ok {
@@ -608,7 +613,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 			return keeps, isWrapped
 		}
 		shown, ok := claudeStatusOptions(screen, row)
-		if !ok || !startsInMode(install) {
+		if !ok || jobs || !startsInMode(install) {
 			return claudeStartOptions{}, false
 		}
 		words, ok := wrapped.restarting("claude", held, shown, claudeResumeOf)
@@ -720,7 +725,11 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 				return false
 			}
 		}
+		jobs = isWrapped && shellRunsMore(maintenanceForegroundLineage(ctx, last))
 		again, respawns = fallback(screen, now.cursor.Row, checkedInstall)
+		if offer == "" && jobs {
+			return false
+		}
 		if offer != "" {
 			return true
 		}

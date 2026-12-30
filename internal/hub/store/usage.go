@@ -169,7 +169,7 @@ func revokeMissingClaudePollers(ctx context.Context, tx *sql.Tx, workerID string
 // saveUsageSession never reopens (or rewrites) an ended row unless the report
 // proves it is the same host session (the same start time): a replayed or
 // reused ID cannot revive an ended session. That it runs is what the Worker saw
-// when it made the report (snapshot), and so is which process it is: SaveUsage
+// when it made the report (snapshot), and so is which process it is and its account: SaveUsage
 // takes no older report. Its metrics keep their own time, which can be from
 // before a scan that missed the session or saw only its shell.
 func saveUsageSession(ctx context.Context, tx *sql.Tx, workerID string, row ops.UsageSession, snapshot int64) error {
@@ -191,7 +191,8 @@ func saveUsageSession(ctx context.Context, tx *sql.Tx, workerID string, row ops.
 		  ELSE excluded.observed_at>=coalesce(usage_sessions.ended_at,usage_sessions.observed_at)
 		   OR usage_sessions.ended_at IS NULL AND excluded.ended_at IS NULL AND json_extract(excluded.body,'$.monitor_binding')<>''
 		   AND (json_extract(excluded.body,'$.monitor_binding') IS NOT json_extract(usage_sessions.body,'$.monitor_binding')
-		    OR excluded.monitor_seat<>usage_sessions.monitor_seat OR excluded.monitor_conversation NOT IN ('',usage_sessions.monitor_conversation)) END AND (excluded.body<>usage_sessions.body OR usage_sessions.ended_at IS NOT excluded.ended_at
+		    OR excluded.monitor_seat<>usage_sessions.monitor_seat OR excluded.monitor_conversation NOT IN ('',usage_sessions.monitor_conversation)
+		    OR coalesce(json_extract(excluded.body,'$.account_id'),'') NOT IN ('',coalesce(json_extract(usage_sessions.body,'$.account_id'),''))) END AND (excluded.body<>usage_sessions.body OR usage_sessions.ended_at IS NOT excluded.ended_at
 		  OR excluded.monitor_seat<>usage_sessions.monitor_seat OR excluded.monitor_conversation<>usage_sessions.monitor_conversation)
 		 AND NOT (usage_sessions.ended_at IS NOT NULL AND excluded.ended_at IS NULL
 		  AND coalesce(json_extract(excluded.body,'$.started_at')=json_extract(usage_sessions.body,'$.started_at'),0)=0)`, row.ID, workerID, at, row.StoppedAt, string(body), seat, conversation, snapshot)
