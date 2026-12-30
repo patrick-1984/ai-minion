@@ -155,8 +155,9 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	// Date each returned window before combining it with older ones.
 	// An unrelated or repeated reading cannot restore a carried limit.
 	incoming, prior, native := a, old.UsageAccount, old.Native
-	if native == nil && a.Source == "claude-usage" && stored != "" {
-		// Stored by an earlier Hub, which kept no answer apart.
+	if native == nil && len(old.Windows) > 0 && a.Provider == "Anthropic" && a.AuthMode == "subscription" {
+		// Stored by an earlier Hub, which kept no answer apart. This report,
+		// whoever made it, can replace the last trace of that answer.
 		if native, err = earlierNativeAnswer(ctx, tx, workerID, old.UsageAccount); err != nil {
 			return err
 		}
@@ -260,13 +261,15 @@ func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, n
 		// A session chosen as the only source that has ended, that shows only
 		// its shell, or that has signed in to another account, reports
 		// nothing any more. After a while the account returns to its native
-		// readers. The Worker was part of that choice and may have no login
+		// readers, unless it names the account again: a report that leaves the
+		// account out proves neither. The Worker was part of that choice and may have no login
 		// or session left to read it with, so it does not stay chosen on its
 		// own.
 		if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors AS c SET source_lost_at=CASE source_lost_at WHEN 0 THEN ?1 ELSE 0 END
-			WHERE preferred_session<>'' AND (source_lost_at=0)=EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=c.preferred_session
-				AND s.ended_at IS NULL AND (coalesce(json_extract(s.body,'$.harness'),'')=''
-				 OR coalesce(json_extract(s.body,'$.account_id'),'') NOT IN ('',c.account_id)))`, now.UnixMilli()); err != nil {
+			WHERE preferred_session<>'' AND EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=c.preferred_session AND s.ended_at IS NULL
+				AND CASE source_lost_at WHEN 0 THEN coalesce(json_extract(s.body,'$.harness'),'')=''
+				  OR coalesce(json_extract(s.body,'$.account_id'),'') NOT IN ('',c.account_id)
+				 ELSE coalesce(json_extract(s.body,'$.account_id'),'')=c.account_id END)`, now.UnixMilli()); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors AS c SET preferred_session='',preferred_worker=NULL,status='waiting',source_lost_at=0

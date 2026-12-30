@@ -403,7 +403,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	var started claudeFreshStart
 	isFresh, startWait := false, "wait_start_shape"
 	if !isWrapped {
-		started, startWait = claudeShellStart(ctx, original)
+		started, startWait = claudeShellStart(ctx, original, install.bin)
 		isFresh = startWait == ""
 	}
 	if deadline, _ := ctx.Deadline(); (isWrapped || isFresh) && time.Until(deadline) < harnessRestartLeast+harnessRespawnConfirmMin+5*time.Second {
@@ -556,9 +556,10 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 			return m.waiting(result, "wait_shared")
 		}
 	}
-	// A job of the pane's shell that would still run after the exit.
-	jobs := isWrapped && shellRunsMore(maintenanceForegroundLineage(ctx, current))
-	if offer == "" && jobs {
+	// A job of the pane's shells would still run after the exit, or end with
+	// the pane. Claude Code's own /restart can end in that exit too.
+	jobs := func(s monitorSession) bool { return isWrapped && shellRunsMore(maintenanceForegroundLineage(ctx, s)) }
+	if jobs(current) {
 		return m.waiting(result, "wait_activity")
 	}
 	if offer == "" && isWrapped {
@@ -613,7 +614,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 			return keeps, isWrapped
 		}
 		shown, ok := claudeStatusOptions(screen, row)
-		if !ok || jobs || !startsInMode(install) {
+		if !ok || !startsInMode(install) {
 			return claudeStartOptions{}, false
 		}
 		words, ok := wrapped.restarting("claude", held, shown, claudeResumeOf)
@@ -670,7 +671,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		}
 	}
 	if typed {
-		if again, wait := claudeShellStart(ctx, checked); wait != "" || again != started {
+		if again, wait := claudeShellStart(ctx, checked, install.bin); wait != "" || again != started {
 			return m.claudeRestartRefused(ctx, result)
 		}
 	}
@@ -716,7 +717,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		if typed {
 			// The same start, the same line, the same conversation in
 			// Claude Code's own record, and a session that may be typed in.
-			again, wait := claudeShellStart(ctx, last)
+			again, wait := claudeShellStart(ctx, last, install.bin)
 			registered, known := claudeRegistered(last.process)
 			if wait != "" || again != started || !known || registered.SessionID != held || !m.ordinaryInput(ctx, last) {
 				return false
@@ -725,11 +726,10 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 				return false
 			}
 		}
-		jobs = isWrapped && shellRunsMore(maintenanceForegroundLineage(ctx, last))
-		again, respawns = fallback(screen, now.cursor.Row, checkedInstall)
-		if offer == "" && jobs {
+		if jobs(last) {
 			return false
 		}
+		again, respawns = fallback(screen, now.cursor.Row, checkedInstall)
 		if offer != "" {
 			return true
 		}
@@ -1058,10 +1058,12 @@ func (m *usageMaintenanceRun) resumedClaudeBinding(ctx context.Context, hashes [
 	m.latePolicy = install.policy
 	read := m.state.MonitorHarnessState
 	if retained, ok := m.state.(interface {
-		MonitorHarnessStateRetained(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
+		MonitorHarnessStateRetained(context.Context, string, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
 	}); m.late && ok {
 		// The start of the restarted process may be hours old by now.
-		read = retained.MonitorHarnessStateRetained
+		read = func(ctx context.Context, session, pane, harness string, created int64, now time.Time) (store.HarnessState, bool, error) {
+			return retained.MonitorHarnessStateRetained(ctx, session, pane, harness, "", created, now)
+		}
 	}
 	state, found, err := read(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), time.Now())
 	if err != nil {

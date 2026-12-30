@@ -288,7 +288,7 @@ func TestHarnessOpenWorkOutlivesTheJournal(t *testing.T) {
 			for range 3 {
 				record(report{kind: "heartbeat"})
 			}
-			got, _, err := st.MonitorHarnessStateRetained(ctx, "alone", "%1", "claude", created, now)
+			got, _, err := st.MonitorHarnessStateRetained(ctx, "alone", "%1", "claude", "", created, now)
 			if err != nil || got.PendingSchedules != tc.pending || (got.State == ops.PaneStateBusy) != tc.active || tc.active && got.Reason != "1 shell" {
 				t.Fatalf("retained state = %+v, %v; want pending=%t active=%t", got, err, tc.pending, tc.active)
 			}
@@ -333,7 +333,7 @@ func TestHarnessOpenWorkShowsAfterABusyDay(t *testing.T) {
 	if err := st.RecordHarnessEvent(ctx, grant, e); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := st.MonitorHarnessStateRetained(ctx, e.Session, e.Pane, e.Harness, e.Created, now); err != nil || !ok || !got.PendingSchedules {
+	if got, ok, err := st.MonitorHarnessStateRetained(ctx, e.Session, e.Pane, e.Harness, "", e.Created, now); err != nil || !ok || !got.PendingSchedules {
 		t.Fatalf("retained state = %+v, %t, %v; want the pending wake-up", got, ok, err)
 	}
 	// Neither does it matter how much was recorded after that report.
@@ -346,7 +346,7 @@ func TestHarnessOpenWorkShowsAfterABusyDay(t *testing.T) {
 	if err := st.RecordHarnessEvent(ctx, grant, e); err != nil {
 		t.Fatal(err)
 	}
-	if got, ok, err := st.MonitorHarnessStateRetained(ctx, e.Session, e.Pane, e.Harness, e.Created, now); err != nil || !ok || !got.PendingSchedules {
+	if got, ok, err := st.MonitorHarnessStateRetained(ctx, e.Session, e.Pane, e.Harness, "", e.Created, now); err != nil || !ok || !got.PendingSchedules {
 		t.Fatalf("retained state = %+v, %t, %v; want the wake-up before %d newer events", got, ok, err, maxHarnessEvents+100)
 	}
 }

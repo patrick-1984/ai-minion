@@ -366,13 +366,19 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 				WHEN ?=0 THEN update_hold_until WHEN ?='resumed' THEN 0 ELSE min(update_hold_until,1) END,
 			handoff_previous_binding=?,handoff_until=?,
 			status=CASE WHEN ?<>'' THEN 'handoff_pending' ELSE status END,
+			conversation=CASE WHEN binding=? OR conversation_binding IN ('',?) THEN conversation ELSE '' END,
+			conversation_binding=CASE WHEN binding=? THEN conversation_binding ELSE '' END,
+			conversation_foreign=CASE WHEN binding=? THEN conversation_foreign ELSE 0 END,
 			binding=?,revision=?,next_check=CASE WHEN ?='resumed' THEN ? ELSE next_check END,
 			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END,
 			next_clear=CASE WHEN ?='wait_unused' AND keep_small=1 AND next_clear>? AND max(last_clear,clear_sent_at)<=? THEN ? ELSE next_clear END
 			WHERE session_id=? AND revision=? AND update_attempt=?`,
 			status, r.Reason, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion,
 			r.Status, now.Add(usageRestartHold).UnixMilli(), sent, r.Status,
-			previousBinding, handoffUntil, previousBinding, binding, revision,
+			previousBinding, handoffUntil, previousBinding,
+			// The verified restart holds the conversation of the process
+			// before it: the one remembered for either of them is its own.
+			binding, binding, binding, binding, binding, revision,
 			r.Status, now.Add(usageHandoffRetry).UnixMilli(), r.Status,
 			// A conversation that was never used cannot be resumed after a
 			// restart. The clear of a selection that keeps its context

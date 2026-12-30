@@ -12,6 +12,9 @@ ALTER TABLE usage_monitors ADD COLUMN conversation TEXT NOT NULL DEFAULT '';
 -- The process that took the seat of the selected one and to which the
 -- conversation belongs. Empty while it belongs to the selected process.
 ALTER TABLE usage_monitors ADD COLUMN conversation_binding TEXT NOT NULL DEFAULT '';
+-- 1 while that process last named another account: what it holds counts for
+-- the selection only after it has named the selected one.
+ALTER TABLE usage_monitors ADD COLUMN conversation_foreign INTEGER NOT NULL DEFAULT 0;
 -- Outcomes that used to stop a selection for good are checked again: every
 -- later attempt verifies the session from the start.
 UPDATE usage_monitors SET next_update=1

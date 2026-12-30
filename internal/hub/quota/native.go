@@ -22,6 +22,23 @@ func (n NativeWindow) matches(a ops.UsageAccount, w ops.UsageWindow) bool {
 		w.DurationMS != nil && n.Duration == *w.DurationMS && w.ResetsAt != nil && n.Reset == *w.ResetsAt
 }
 
+// FirstAnswered is when the provider first returned the last amount. A later
+// check with the same amount can have read a cached answer. The first one can
+// have been replaced in its checkpoint by a repeat: it is no older than that.
+func (n NativeWindow) FirstAnswered() int64 {
+	i := len(n.Points) - 1
+	for ; i >= 0; i-- {
+		p := n.Points[i]
+		if p.NativeRepeat != nil && !*p.NativeRepeat {
+			return p.At
+		}
+		if i == 0 || n.Points[i-1].Used != p.Used {
+			return p.At - p.At%spacing
+		}
+	}
+	return 0
+}
+
 // RecordNative replaces the set. Omitted allowances lose check evidence.
 // Call only with a successful, authorized, unmerged account lease response.
 func RecordNative(previous []NativeWindow, raw ops.UsageAccount, checkedAt int64) []NativeWindow {

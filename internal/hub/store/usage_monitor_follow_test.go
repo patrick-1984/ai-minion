@@ -708,3 +708,93 @@ func TestUsageMonitorReplacementWithAnotherAccountMustProveItsOwn(t *testing.T) 
 		}
 	}
 }
+
+// A replacement names its account and its conversation in any order, and a
+// report can leave either out again. What it proved goes with the selection
+// when that follows it, in its pane or by a verified restart, and still finds
+// it after the host restarted.
+func TestUsageMonitorKeepsWhatAReplacementProved(t *testing.T) {
+	conversation := ops.UsageID("replacement-conversation")
+	for name, prove := range map[string]func(*testing.T, *Store, monitorFixture, time.Time, func(time.Time, string, string)) time.Time{
+		"account first": func(t *testing.T, s *Store, f monitorFixture, at time.Time, save func(time.Time, string, string)) time.Time {
+			save(at.Add(-4*time.Minute), f.session.AccountID, "")
+			save(at.Add(-3*time.Minute), "", conversation)
+			saveMonitorIdentityObservation(t, s, f, at.Add(-2*time.Minute), shellAgain)
+			return at
+		},
+		"followed in its pane": func(t *testing.T, s *Store, f monitorFixture, at time.Time, save func(time.Time, string, string)) time.Time {
+			save(at.Add(-4*time.Minute), f.session.AccountID, conversation)
+			save(at.Add(-3*time.Minute), f.session.AccountID, "")
+			job, err := s.ClaimUsageMonitor(t.Context(), at)
+			if err != nil || !job.Followed {
+				t.Fatalf("the replacement was not followed: %+v, %v", job, err)
+			}
+			if err := s.FinishUsageMonitor(t.Context(), job, "native", at); err != nil {
+				t.Fatal(err)
+			}
+			return due(getMonitor(t, s, f))
+		},
+		"verified restart": func(t *testing.T, s *Store, f monitorFixture, at time.Time, save func(time.Time, string, string)) time.Time {
+			job := claimMaintenance(t, s, at)
+			if ok, err := s.DispatchMaintenance(t.Context(), job, at); err != nil || !ok {
+				t.Fatalf("not dispatched: %v, %v", ok, err)
+			}
+			save(at.Add(time.Second), f.session.AccountID, conversation)
+			if err := s.FinishUsageMaintenance(t.Context(), job, ops.UsageMaintenanceResult{Status: "resumed", Binding: ops.UsageID("restarted-process"),
+				RunningVersion: "2.1.353", AvailableVersion: "2.1.353"}, at.Add(2*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			save(at.Add(3*time.Second), f.session.AccountID, "")
+			return due(getMonitor(t, s, f))
+		},
+		"restart reported late": func(t *testing.T, s *Store, f monitorFixture, at time.Time, save func(time.Time, string, string)) time.Time {
+			job := claimMaintenance(t, s, at)
+			if ok, err := s.DispatchMaintenance(t.Context(), job, at); err != nil || !ok {
+				t.Fatalf("not dispatched: %v, %v", ok, err)
+			}
+			held := func(row *ops.UsageSession) { row.MonitorConversation = conversation }
+			saveMonitorIdentityObservation(t, s, f, at.Add(time.Second), held)
+			if err := s.FinishUsageMaintenance(t.Context(), job, ops.UsageMaintenanceResult{Status: "resumed", Binding: ops.UsageID("restarted-process"),
+				RunningVersion: "2.1.353", AvailableVersion: "2.1.353"}, at.Add(2*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			saveMonitorIdentityObservation(t, s, f, at.Add(3*time.Second), held)
+			save(at.Add(4*time.Second), f.session.AccountID, "")
+			return at.Add(2 * usageHandoffGrace)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTest(t)
+			f, before := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+			at := prove(t, s, f, due(before), func(at time.Time, account, conversation string) {
+				saveMonitorIdentityObservation(t, s, f, at, func(row *ops.UsageSession) {
+					restarted(row)
+					row.AccountID, row.MonitorConversation = account, conversation
+				})
+			})
+			ids := hostRestarted(t, s, f, at, func(row *ops.UsageSession) { row.MonitorConversation = conversation })
+			if job, err := s.ClaimUsageMonitor(t.Context(), at); err != nil || !job.Followed || job.SessionID != ids[0] {
+				t.Fatalf("the conversation was not found again: %+v, %v", job, err)
+			}
+		})
+	}
+}
+
+// While the account of the process is not known for a moment, the report shows
+// the metrics of an earlier process in the same terminal, with the API access
+// that one used. That does not end the selection.
+func TestUsageMonitorKeepsItsProcessBesideMetricsOfAnEarlierOne(t *testing.T) {
+	s := openTest(t)
+	f, before := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+	at := due(before)
+	saveMonitorIdentityObservation(t, s, f, at, func(row *ops.UsageSession) {
+		row.ObservedAt = at.Add(-time.Hour).Add(time.Second).UnixMilli()
+		row.Source, row.AuthMode, row.AccountID = "claude-statusline", "api", ops.UsageID("earlier-api-access")
+	})
+	if _, err := s.ClaimUsageMonitor(t.Context(), at); err != nil {
+		t.Fatal(err)
+	}
+	if m := getMonitor(t, s, f); m.NextCheck == 0 || !m.AutoUpdate {
+		t.Fatalf("the selection ended: %+v", m)
+	}
+}

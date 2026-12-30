@@ -67,12 +67,14 @@ func awaitsReturn(job MonitorJob, ended sql.NullInt64, now time.Time) bool {
 // process has taken the same seat, only what that one holds counts: a later
 // report can show no more than the shell it left. After it named another
 // account it holds nothing for the selection until it names the selected one:
-// a report that leaves the account out takes nothing back.
+// a report that leaves the account out takes nothing back. During a verified
+// restart a late report still shows the process before it, which took no
+// place.
 func rememberMonitor(ctx context.Context, tx *sql.Tx, workerID, owner string, row ops.UsageSession) error {
 	if row.MonitorBinding == "" || row.MonitorSeat == "" {
 		return nil
 	}
-	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET seat=?1,conversation_binding='',
+	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET seat=?1,conversation_binding='',conversation_foreign=0,
 		conversation=CASE WHEN ?2<>'' THEN ?2 WHEN conversation_binding<>'' THEN '' ELSE conversation END
 		WHERE session_id=?3 AND worker_id=?4 AND owner_id=?5 AND binding=?6 AND ?7 IN ('',account_id) AND next_check>0
 		AND (seat<>?1 OR ?2 NOT IN ('',conversation) OR conversation_binding<>'')`,
@@ -80,13 +82,15 @@ func rememberMonitor(ctx context.Context, tx *sql.Tx, workerID, owner string, ro
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET conversation_binding=?6,conversation=CASE
+	_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET conversation_binding=?6,
+		conversation_foreign=CASE WHEN ?7<>'' THEN ?7<>account_id WHEN conversation_binding<>?6 THEN 0 ELSE conversation_foreign END,
+		conversation=CASE
 		WHEN ?7 NOT IN ('',account_id) THEN ''
 		WHEN conversation_binding<>?6 THEN ?2
-		WHEN ?2='' OR ?7='' AND conversation='' THEN conversation
+		WHEN ?2='' OR ?7='' AND conversation_foreign=1 THEN conversation
 		ELSE ?2 END
-		WHERE session_id=?3 AND worker_id=?4 AND owner_id=?5 AND binding NOT IN ('',?6) AND seat=?1 AND next_check>0
-		AND (conversation_binding<>?6 OR ?7 NOT IN ('',account_id) AND conversation<>'' OR ?2 NOT IN ('',conversation))`,
+		WHERE session_id=?3 AND worker_id=?4 AND owner_id=?5 AND binding NOT IN ('',?6) AND handoff_previous_binding<>?6 AND seat=?1 AND next_check>0
+		AND (conversation_binding<>?6 OR ?7<>'' AND conversation_foreign<>(?7<>account_id) OR ?2 NOT IN ('',conversation))`,
 		row.MonitorSeat, row.MonitorConversation, row.ID, workerID, owner, row.MonitorBinding, row.AccountID)
 	return err
 }
@@ -138,21 +142,24 @@ func followMonitor(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Tim
 	revision := NewID()
 	due := contextClearFirstDue(job.Harness, job.Provider, now)
 	if err := confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET
-		session_id=?,binding=?,seat=?,conversation=?,conversation_binding='',revision=?,status='pending',
+		session_id=?1,binding=?2,seat=?3,
+		conversation=CASE WHEN ?4<>'' THEN ?4 WHEN conversation_binding=?2 THEN conversation ELSE '' END,
+		conversation_binding='',conversation_foreign=0,revision=?5,status='pending',
 		handoff_previous_binding='',handoff_until=0,
 		update_status=CASE auto_update WHEN 1 THEN 'pending' ELSE update_status END,
 		update_reason=CASE auto_update WHEN 1 THEN '' ELSE update_reason END,
 		running_version=CASE auto_update WHEN 1 THEN '' ELSE running_version END,
 		available_version=CASE auto_update WHEN 1 THEN '' ELSE available_version END,
-		next_update=CASE auto_update WHEN 1 THEN ? ELSE next_update END,
+		next_update=CASE auto_update WHEN 1 THEN ?6 ELSE next_update END,
 		update_hold_until=CASE auto_update WHEN 1 THEN 0 ELSE update_hold_until END,
-		next_clear=CASE WHEN keep_small=0 THEN 0 WHEN next_clear>0 THEN next_clear ELSE ? END
-		WHERE session_id=? AND worker_id=? AND owner_id=? AND revision=? AND next_check>0
-		AND attempt_until<=? AND update_attempt='' AND clear_attempt=''`,
-		// Without a proof of its own the new process has no conversation yet:
-		// the one of the process before it is no evidence.
+		next_clear=CASE WHEN keep_small=0 THEN 0 WHEN next_clear>0 THEN next_clear ELSE ?7 END
+		WHERE session_id=?8 AND worker_id=?9 AND owner_id=?10 AND revision=?11 AND next_check>0
+		AND attempt_until<=?6 AND update_attempt='' AND clear_attempt=''`,
+		// The new process keeps the conversation it proved before. Without a
+		// proof of its own it has none yet: the one of the process before it
+		// is no evidence.
 		session, row.MonitorBinding, row.MonitorSeat, row.MonitorConversation, revision, now.UnixMilli(), due,
-		job.SessionID, job.WorkerID, job.OwnerID, job.Revision, now.UnixMilli())); err != nil {
+		job.SessionID, job.WorkerID, job.OwnerID, job.Revision)); err != nil {
 		return job, false, err
 	}
 	if session != job.SessionID {

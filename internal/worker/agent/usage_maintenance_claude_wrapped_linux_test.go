@@ -130,8 +130,11 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 		// person chose it since): the session's own takes its place.
 		{"no_offer_other_model_exits", "resumed", ""},
 		// A background job of the start command outlives Claude Code: tmux
-		// would not start it again.
+		// would not start it again. One below a nested shell would end with
+		// the pane, and Claude Code's own /restart can end in an exit too.
 		{"no_offer_job_exits", "installed", ""},
+		{"no_offer_nested_job_exits", "installed", ""},
+		{"offered_job", "installed", ""},
 		// The start command names the conversation in a second place.
 		{"no_offer_command_fixed", "installed", ""},
 		// The conversation has no transcript: there is nothing to resume.
@@ -311,8 +314,11 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				end = ""
 			}
 			job := ""
-			if tc.name == "no_offer_job_exits" {
+			switch tc.name {
+			case "no_offer_job_exits", "offered_job":
 				job = "sleep 90 & "
+			case "no_offer_nested_job_exits":
+				body = "sleep 90 & " + body
 			}
 			script := `: restored claude ` + thread + `; test -n "$CLEAN" || exec env -i CLEAN=1 HOME=` + home + ` PATH=/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; ` +
 				job + `( cd ` + home + ` && { ` + body + `; } )` + end
@@ -582,7 +588,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				"cleared_busy_entry": "wait_activity", "cleared_elsewhere": "wait_conversation",
 				"no_offer_mode_differs": "wait_start_mode", "no_offer_launcher_mode": "wait_start_mode", "no_offer_mode_unknown": "wait_start_mode",
 				"no_offer_status_unknown": "wait_status_row",
-				"no_offer_command_fixed":  "wait_start_command", "unused": "wait_unused", "no_offer_job_exits": "wait_activity"}[tc.name]; got.Reason != wait {
+				"no_offer_command_fixed":  "wait_start_command", "unused": "wait_unused", "no_offer_job_exits": "wait_activity",
+				"no_offer_nested_job_exits": "wait_activity", "offered_job": "wait_activity"}[tc.name]; got.Reason != wait {
 				t.Fatalf("waiting reason = %q, want %q", got.Reason, wait)
 			}
 			if tc.name == "busy_shell" {
@@ -602,7 +609,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				return
 			}
 			_, after := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")
-			if tc.name == "no_offer_job_exits" {
+			if strings.Contains(tc.name, "job") {
+				assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), false, "")
 				if after.pane.PID != before.pane.PID || after.process.pid != before.process.pid {
 					t.Fatal("a session with a background job was restarted")
 				}

@@ -28,6 +28,7 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 	binary := maintenanceTestBinary(t)
 	fixture := maintenanceFixtureVersion(binary, maintenanceClaudeOld)
 	const thread, next = "f1643221-937d-4479-a6c5-ec9f3a5cc00b", "0b0f2f7e-5a53-4f0e-9a53-6a1c0c1d2e3f"
+	const before = "a1643221-937d-4479-a6c5-ec9f3a5cc00b"
 	for _, tc := range []struct {
 		name, wanted string
 		cleared      bool
@@ -57,6 +58,10 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 		// The status line repaints for days; the wake-up is still to come.
 		{"old_open_schedule", "recent", false},
 		{"began_unused", "fresh", false},
+		// The last report came late, from the conversation before this one,
+		// whose start is not kept any more: what this one reported counts.
+		{"late_heartbeat_open_schedule", "recent", false},
+		{"late_wake_up_of_the_one_before", "cleared", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			alone, confirm := restartAloneAfter, usageContextClearConfirm
@@ -152,6 +157,21 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 				record("heartbeat", "", thread, 0)
 			case "began_unused":
 				record("session_start", store.HarnessClearStart, thread, 2*time.Hour)
+			case "late_heartbeat_open_schedule":
+				record("turn_succeeded", "", thread, 25*time.Hour)
+				record("heartbeat", "", before, 0)
+			case "late_wake_up_of_the_one_before":
+				record("turn_succeeded", "", thread, 0)
+				if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{Harness: "claude", Session: current.session.Name, Pane: current.pane.ID,
+					Created: current.session.Created.Unix(), ProcessPID: current.process.pid, ProcessBirth: current.process.birth,
+					NativeID: ops.UsageID("claude-state-session", grant, before), At: time.Now(), Kind: "subagent_end",
+					Entity: ops.UsageID("fixture", "agent"), SchedulesKnown: true, PendingSchedules: true}); err != nil {
+					t.Fatal(err)
+				}
+				record("heartbeat", "", thread, 25*time.Hour)
+				if _, err := state.DB().ExecContext(t.Context(), `DELETE FROM harness_events WHERE kind='heartbeat'`); err != nil {
+					t.Fatal(err)
+				}
 			default:
 				// The status line repaints on a timer: not an activity.
 				record("heartbeat", "", thread, 0)
@@ -183,7 +203,7 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 				// conversation's transcript.
 				maintenanceTestWrite(t, transcript(next), []byte("{}\n"), 0o600)
 				switch tc.name {
-				case "hook_reports":
+				case "hook_reports", "late_wake_up_of_the_one_before":
 					hooks.Go(func() { record("session_start", store.HarnessClearStart, next, 0) })
 				case "other_event":
 					// Its hooks do report, and not a clear.

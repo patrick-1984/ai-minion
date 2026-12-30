@@ -110,7 +110,11 @@ func (m *usageMaintenanceRun) claudeRestartConversation(ctx context.Context, cur
 		}
 		target.conversation = evidence.NativeID
 	} else {
-		if wait := m.leftAlone(ctx, current, "claude", now); wait != "" {
+		held := ""
+		if known {
+			held = digest(registered.SessionID)
+		}
+		if wait := m.leftAlone(ctx, current, "claude", held, now); wait != "" {
 			return claudeRestartTarget{}, wait, false
 		}
 		if !known {

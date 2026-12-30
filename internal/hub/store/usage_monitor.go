@@ -250,7 +250,7 @@ func resumeUsageMonitor(ctx context.Context, tx *sql.Tx, old MonitorJob, row ops
 	return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET
 		binding=?,account_id=?,provider=?,auth_mode=?,private_prompt=?,revision=?,status='pending',next_check=?,last_check=0,
 		update_status='off',update_reason='',last_update_check=0,running_version='',available_version='',next_update=0,update_hold_until=0,
-		next_clear=CASE WHEN keep_small=1 THEN ? ELSE 0 END,seat=?,conversation=?,conversation_binding=''
+		next_clear=CASE WHEN keep_small=1 THEN ? ELSE 0 END,seat=?,conversation=?,conversation_binding='',conversation_foreign=0
 		WHERE owner_id=? AND worker_id=? AND session_id=? AND revision=?
 		AND attempt_id='' AND update_attempt='' AND clear_attempt='' AND auto_update=0 AND next_check=0`,
 		row.MonitorBinding, row.AccountID, row.Provider, row.AuthMode, privatePrompt, NewID(), now.UnixMilli(),

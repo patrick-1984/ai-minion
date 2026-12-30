@@ -469,7 +469,7 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 			if _, wrapped := claudeWrappedPane(t.Context(), after); wrapped {
 				t.Fatal("a fresh-start pane is taken for one whose start command resumes")
 			}
-			again, ok := claudeFreshPane(t.Context(), after)
+			again, ok := claudeFreshPane(t.Context(), after, launcher)
 			if !ok || again.shell.PID != before.pane.PID {
 				t.Fatalf("the restarted pane is not recognised: %+v", again)
 			}
@@ -617,6 +617,9 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 		{"alias_profile", `CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
 		// The alias would name another profile than the person gave.
 		{"other_alias_profile", `env CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// The shell runs another program than the path finds, or another env.
+		{"hash_profile", `CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		{"env_function_profile", `CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
 		// bash's Ctrl-O runs a line of the history and puts the next one into
 		// the editor: that one must not run with the start command.
 		{"next_history_line", "", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
@@ -698,6 +701,15 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 			}
 			if tc.name == "other_alias_profile" {
 				maintenanceTestWrite(t, filepath.Join(home, ".bashrc"), []byte("alias claude='CLAUDE_CONFIG_DIR=\"$HOME/.claude\" claude'\n"), 0o600)
+			}
+			if tc.name == "hash_profile" {
+				other := filepath.Join(home, "other", "claude")
+				maintenanceTestWrite(t, other, []byte("#!/bin/bash\necho another program\n"), 0o700)
+				path = filepath.Dir(other) + ":" + path
+				maintenanceTestWrite(t, filepath.Join(home, ".bashrc"), []byte("hash -p "+launcher+" claude\n"), 0o600)
+			}
+			if tc.name == "env_function_profile" {
+				maintenanceTestWrite(t, filepath.Join(home, ".bashrc"), []byte("env() { echo another program; }\n"), 0o600)
 			}
 			maintenanceTestWrite(t, filepath.Join(home, ".bash_history"), []byte("claude\ntouch from-history\n"), 0o600)
 			// tmux starts its default shell, a login shell, which replaces
@@ -846,7 +858,7 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 			// The next update finds the same kind of pane, and its shell
 			// would get the line it ran this time, unchanged.
 			after.starts = host
-			again, wait := claudeShellStart(t.Context(), after)
+			again, wait := claudeShellStart(t.Context(), after, launcher)
 			if wait != "" || again.shell.PID != before.pane.PID || again.start != "" {
 				t.Fatalf("the restarted pane is not recognised: %+v, %q", again, wait)
 			}
@@ -857,7 +869,7 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 			}
 			if strings.HasSuffix(tc.name, "_profile") {
 				// The program by its path: the alias counts no more.
-				command = "env 'CLAUDE_CONFIG_DIR=" + profile + "' " + launcher
+				command = "/usr/bin/env 'CLAUDE_CONFIG_DIR=" + profile + "' " + launcher
 			}
 			if _, err := os.Stat(filepath.Join(home, "from-history")); err == nil {
 				t.Fatal("the next line of the history was run")

@@ -38,8 +38,8 @@ type claudeFreshStart struct {
 	// for a plain shell the command line it ran.
 	invocation string
 	// environment is what stands before the invocation so that it uses the
-	// profile of the running process whatever the shell exports: "env" with
-	// assignments, or empty (shellEnvironment).
+	// profile of the running process whatever the shell exports: env with
+	// assignments and the program, or empty (shellEnvironment).
 	environment string
 	// plain: a plain shell (claudePlainPane), typed into only at its prompt.
 	plain bool
@@ -62,7 +62,7 @@ type claudeShellHost interface {
 // command) or, after an earlier restart of this kind, the login shell the
 // script left, of which Claude Code is a job; tmux's record of the start
 // command stays the same for the life of the pane process.
-func claudeFreshPane(ctx context.Context, current monitorSession) (claudeFreshStart, bool) {
+func claudeFreshPane(ctx context.Context, current monitorSession, launcher string) (claudeFreshStart, bool) {
 	none := claudeFreshStart{}
 	if current.starts == nil {
 		return none, false
@@ -116,7 +116,7 @@ func claudeFreshPane(ctx context.Context, current monitorSession) (claudeFreshSt
 	}
 	line, ok := term.LiteralLine(invocation)
 	cwd, birth := procCwd(current.process.pid), agentdetect.ProcessBirth(paneProc.PID)
-	environment, kept := shellEnvironment(current.process.pid, paneProc.PID, invocation[0])
+	environment, kept := shellEnvironment(current.process.pid, paneProc.PID, invocation[0], launcher)
 	if !ok || !kept || cwd == "" || birth == "" || procCwd(paneProc.PID) != cwd {
 		return none, false
 	}
@@ -133,11 +133,12 @@ func claudeFreshPane(ctx context.Context, current monitorSession) (claudeFreshSt
 
 // claudeShellStart is the start of a pane whose own shell can start Claude
 // Code again after its exit command: a fresh-start pane (claudeFreshPane) or
-// a plain shell (claudePlainPane). The waiting code tells why there is none.
-func claudeShellStart(ctx context.Context, current monitorSession) (claudeFreshStart, string) {
-	start, ok := claudeFreshPane(ctx, current)
+// a plain shell (claudePlainPane). launcher is the verified path of the
+// installation. The waiting code tells why there is none.
+func claudeShellStart(ctx context.Context, current monitorSession, launcher string) (claudeFreshStart, string) {
+	start, ok := claudeFreshPane(ctx, current, launcher)
 	if !ok {
-		plain, wait := claudePlainPane(ctx, current)
+		plain, wait := claudePlainPane(ctx, current, launcher)
 		if wait != "" {
 			return claudeFreshStart{}, wait
 		}
@@ -170,7 +171,7 @@ func claudeShellStart(ctx context.Context, current monitorSession) (claudeFreshS
 // conversation, model and effort. The options must be ones this maintenance
 // types (parseClaudeMaintenanceArgs) and literal words; otherwise the shape
 // waits with wait_start_command.
-func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshStart, string) {
+func claudePlainPane(ctx context.Context, current monitorSession, launcher string) (claudeFreshStart, string) {
 	const shape = "wait_start_shape"
 	none := claudeFreshStart{}
 	if current.starts == nil {
@@ -210,7 +211,7 @@ func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshSt
 	}
 	_, parsed := parseClaudeMaintenanceArgs(invocation)
 	line, literal := term.LiteralLine(invocation)
-	environment, kept := shellEnvironment(current.process.pid, paneProc.PID, invocation[0])
+	environment, kept := shellEnvironment(current.process.pid, paneProc.PID, invocation[0], launcher)
 	if !parsed || !literal || !kept {
 		return none, "wait_start_command"
 	}
@@ -226,10 +227,11 @@ func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshSt
 // process has different, and its profile in any case, is named again. False
 // when the process lacks a value the shell has, or a value cannot be typed.
 //
-// The line then names the program by its path as well, the one the process
-// finds under the name it was started by: an alias of the person could set
-// another profile, and env does not see one.
-func shellEnvironment(process, shell int, program string) (string, bool) {
+// The line then names both programs by their paths, for "claude" the
+// launcher of the verified installation: an alias, a function or a remembered
+// command of the shell could stand for either name, and env sees none of them.
+func shellEnvironment(process, shell int, program, launcher string) (string, bool) {
+	const env = "/usr/bin/env"
 	read := func(pid int) ([]byte, bool) {
 		dir := openOwnedProc(pid)
 		if dir == nil {
@@ -258,18 +260,12 @@ func shellEnvironment(process, shell int, program string) (string, bool) {
 		return "", true
 	}
 	if program == "claude" {
-		for _, dir := range filepath.SplitList(procEnvValue(runs, "PATH")) {
-			path := filepath.Join(dir, program)
-			if info, err := os.Stat(path); filepath.IsAbs(dir) && err == nil && info.Mode().IsRegular() && unix.Access(path, unix.X_OK) == nil {
-				program = path
-				break
-			}
-		}
+		program = launcher
 	}
-	if !filepath.IsAbs(program) {
+	if !filepath.IsAbs(program) || unix.Access(env, unix.X_OK) != nil {
 		return "", false
 	}
-	return term.LiteralLine(append(append([]string{"env"}, words...), program))
+	return term.LiteralLine(append(append([]string{env}, words...), program))
 }
 
 // plainShellInvocation is the command line an interactive shell ran to

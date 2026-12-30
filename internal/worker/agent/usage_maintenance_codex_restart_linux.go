@@ -571,7 +571,11 @@ func (m *usageMaintenanceRun) codexIdleEvidence(ctx context.Context, current mon
 		return store.HarnessState{}, restartLater
 	}
 	if !found {
-		if wait := m.leftAlone(ctx, current, "codex", now); wait != "" {
+		held := native
+		if conversation == "" {
+			held = ""
+		}
+		if wait := m.leftAlone(ctx, current, "codex", held, now); wait != "" {
 			return store.HarnessState{}, wait
 		}
 		if conversation == "" || codexOpenConversation(current.process.pid, current.process.profile) != conversation {
@@ -596,12 +600,12 @@ var restartAloneAfter = store.UsageMonitorStateAge
 // leftAlone reports "" when the pane of this process recorded no lifecycle
 // event for restartAloneAfter, the process is at least that old (a process
 // started a moment ago has had no time to report anything), and no older
-// event still kept left work open for this process. Otherwise it is the
-// waiting reason.
-func (m *usageMaintenanceRun) leftAlone(ctx context.Context, current monitorSession, harness string, now time.Time) string {
+// event still kept left work open for this process, in the conversation it
+// holds where that is known. Otherwise it is the waiting reason.
+func (m *usageMaintenanceRun) leftAlone(ctx context.Context, current monitorSession, harness, held string, now time.Time) string {
 	state, ok := m.state.(interface {
 		MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
-		MonitorHarnessStateRetained(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
+		MonitorHarnessStateRetained(context.Context, string, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
 	})
 	if !ok {
 		return "wait_activity"
@@ -613,7 +617,7 @@ func (m *usageMaintenanceRun) leftAlone(ctx context.Context, current monitorSess
 	if silent, err := state.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, harness, created, now.Add(-restartAloneAfter)); err != nil || !silent {
 		return "wait_activity"
 	}
-	old, found, err := state.MonitorHarnessStateRetained(ctx, current.session.Name, current.pane.ID, harness, created, now)
+	old, found, err := state.MonitorHarnessStateRetained(ctx, current.session.Name, current.pane.ID, harness, held, created, now)
 	if err != nil {
 		return "wait_activity"
 	}
@@ -1226,16 +1230,19 @@ func shellChildren(shell int) ([]string, bool) {
 	return strings.Fields(string(children)), err == nil
 }
 
-// shellRunsMore: the pane's shell has another child than the one that leads
-// to the harness, a background job for example. It would still be there after
-// the harness left, and shellWaiting then types nothing: the restart has to
-// wait before the exit, not after it.
+// shellRunsMore: a shell between the harness and its pane, the pane's own
+// included, has another child than the one that leads to the harness, a
+// background job for example. The job would still run after the harness left,
+// when shellWaiting types nothing, or end with a pane that starts again: the
+// restart has to wait before the exit, not after it.
 func shellRunsMore(lineage []agentdetect.Proc) bool {
-	if len(lineage) < 2 {
-		return true
+	for i := 1; i < len(lineage); i++ {
+		children, ok := shellChildren(lineage[i].PID)
+		if !ok || len(children) != 1 || children[0] != strconv.Itoa(lineage[i-1].PID) {
+			return true
+		}
 	}
-	children, ok := shellChildren(lineage[len(lineage)-1].PID)
-	return !ok || len(children) != 1 || children[0] != strconv.Itoa(lineage[len(lineage)-2].PID)
+	return len(lineage) < 2
 }
 
 // confirmCodexResume accepts only the new process of the same verified
@@ -1411,13 +1418,13 @@ func (m *usageMaintenanceRun) restartedCodexLaunch(args []string) (string, bool)
 func (m *usageMaintenanceRun) restartedCodexHolds(ctx context.Context, current monitorSession, conversation string, since time.Time) bool {
 	state, ok := m.state.(interface {
 		MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
-		MonitorHarnessStateRetained(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
+		MonitorHarnessStateRetained(context.Context, string, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
 	})
 	if !ok {
 		return false
 	}
 	created := current.session.Created.Unix()
-	s, found, err := state.MonitorHarnessStateRetained(ctx, current.session.Name, current.pane.ID, "codex", created, time.Now())
+	s, found, err := state.MonitorHarnessStateRetained(ctx, current.session.Name, current.pane.ID, "codex", "", created, time.Now())
 	if err != nil {
 		return false
 	}

@@ -292,7 +292,7 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 	}
 	run := usageMaintenanceRun{executor: r.executor, state: r.state}
 	switch {
-	case run.leftAlone(ctx, found, "claude", now) != "":
+	case run.leftAlone(ctx, found, "claude", held, now) != "":
 		return none, "recent"
 	case !known:
 		return none, "needs_turn"
@@ -304,7 +304,7 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 	if untouched {
 		return evidence, "fresh"
 	}
-	old, seen, err := run.retained(ctx, found, now)
+	old, seen, err := run.retained(ctx, found, held, now)
 	if err != nil {
 		return none, "unavailable"
 	}
@@ -395,15 +395,16 @@ func (r *usageContextClearRun) transcript(found monitorSession, id string) (clau
 	return claudeTranscriptAnywhere(found.process.profile, src.Cwd, id)
 }
 
-// retained is the state the pane's still kept lifecycle events show.
-func (m *usageMaintenanceRun) retained(ctx context.Context, current monitorSession, now time.Time) (store.HarnessState, bool, error) {
+// retained is the state the pane's still kept lifecycle events show for the
+// held conversation.
+func (m *usageMaintenanceRun) retained(ctx context.Context, current monitorSession, held string, now time.Time) (store.HarnessState, bool, error) {
 	state, ok := m.state.(interface {
-		MonitorHarnessStateRetained(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
+		MonitorHarnessStateRetained(context.Context, string, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
 	})
 	if !ok {
 		return store.HarnessState{}, false, nil
 	}
-	return state.MonitorHarnessStateRetained(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), now)
+	return state.MonitorHarnessStateRetained(ctx, current.session.Name, current.pane.ID, "claude", held, current.session.Created.Unix(), now)
 }
 
 // monitorIdleState applies the idle checks to one lifecycle snapshot, so a

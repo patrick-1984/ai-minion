@@ -139,12 +139,15 @@ func TestUsageMaintenanceCodexRespawnsWrappedPane(t *testing.T) {
 	job = "sleep 90 & "
 	start("codex-job", resumeLine)
 	job = ""
+	start("codex-nested-job", "sleep 90 & "+resumeLine)
 
 	// A background job of the start command outlives Codex: tmux would not
-	// start it again.
-	a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-job")
-	if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "installed" || got.Reason != "wait_activity" || quits() != 0 {
-		t.Fatalf("start command with a background job = %+v (quits %d)", got, quits())
+	// start it again. One below its nested shell would end with the pane.
+	for _, name := range []string{"codex-job", "codex-nested-job"} {
+		a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "installed" || got.Reason != "wait_activity" || quits() != 0 {
+			t.Fatalf("%s = %+v (quits %d)", name, got, quits())
+		}
 	}
 	// Two resumes in the start command: the shape cannot be repeated.
 	if got := call("codex-twice"); got != withReason(manual, "start_invocations") || quits() != 0 {

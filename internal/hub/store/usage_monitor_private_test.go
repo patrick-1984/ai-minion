@@ -149,7 +149,13 @@ func TestUsageMonitorPrivatePromptMigration(t *testing.T) {
 	columns(`usage_sessions ADD COLUMN monitor_seat TEXT NOT NULL DEFAULT ''`, `usage_sessions ADD COLUMN monitor_conversation TEXT NOT NULL DEFAULT ''`,
 		`usage_monitor_readings ADD COLUMN windows TEXT NOT NULL DEFAULT '[]'`, `usage_monitor_readings ADD COLUMN dated_at INTEGER NOT NULL DEFAULT 0`,
 		`usage_monitor_readings DROP COLUMN exhausted_until`)
+	if _, err := old.db.ExecContext(t.Context(), `CREATE TABLE usage_native_checks(worker_id,account_id,plan,windows)`); err != nil {
+		t.Fatal(err)
+	}
 	f := privatePromptFixture(t, old, now, "")
+	if _, err := old.db.ExecContext(t.Context(), `DROP TABLE usage_native_checks`); err != nil {
+		t.Fatal(err)
+	}
 	columns(`usage_sessions DROP COLUMN monitor_seat`, `usage_sessions DROP COLUMN monitor_conversation`,
 		`usage_monitor_readings DROP COLUMN windows`, `usage_monitor_readings DROP COLUMN dated_at`,
 		`usage_monitor_readings ADD COLUMN exhausted_until INTEGER NOT NULL DEFAULT 0`)

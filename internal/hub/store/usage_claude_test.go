@@ -712,13 +712,13 @@ func testClaudeSourceGivenUp(t *testing.T, left bool) {
 	shell.AccountID, shell.Harness, shell.Provider, shell.AuthMode, shell.NativeID = "", "", "", "unknown", ""
 	last := map[bool]ops.UsageSession{true: shell, false: moved}[left]
 	// A harness that starts again shows neither for some seconds, however old
-	// its last measurement is.
+	// its last measurement is. A report without an account proves no return.
 	for _, c := range []struct {
 		after time.Duration
 		row   ops.UsageSession
 		freed bool
 	}{{time.Minute, last, false}, {20 * time.Minute, session, false}, {21 * time.Minute, unknown, false}, {22 * time.Minute, last, false},
-		{23 * time.Minute, session, false}, {24 * time.Minute, last, false}, {38 * time.Minute, last, false}, {40 * time.Minute, last, true}} {
+		{23 * time.Minute, session, false}, {24 * time.Minute, last, false}, {30 * time.Minute, unknown, false}, {38 * time.Minute, last, false}, {40 * time.Minute, unknown, true}} {
 		at := now.Add(c.after)
 		saveInsightReport(t, s, w, at, []ops.UsageSession{c.row})
 		lease, err := s.ClaimUsagePollFor(t.Context(), peer.ID, peer.OwnerID, at, true)
@@ -759,7 +759,19 @@ func TestClaudeRepeatedAnswerIsRecognisedAfterASessionReading(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		if before == "upgraded" {
+		if before == "repeated" || before == "failed" {
+			// The earlier Hub gave the receipt of a repeated answer the time
+			// of its check, and kept none after a check without an answer.
+			later := now.Add(48 * time.Minute)
+			answer(claimNativeCheck(t, s, w, a.ID, later), 21, later)
+			later = now.Add(54 * time.Minute)
+			if before == "repeated" {
+				answer(claimNativeCheck(t, s, w, a.ID, later), 21, later)
+			} else if err := s.CompleteUsagePoll(t.Context(), claimNativeCheck(t, s, w, a.ID, later), nil, "unavailable", 0, later); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if before == "upgraded" || before == "repeated" || before == "failed" {
 			if _, err := s.db.ExecContext(t.Context(), `UPDATE usage_accounts SET body=json_remove(body,'$.native_answer','$.windows[0].basis')`); err != nil {
 				t.Fatal(err)
 			}
@@ -783,7 +795,8 @@ func TestClaudeRepeatedAnswerIsRecognisedAfterASessionReading(t *testing.T) {
 	for _, c := range []struct {
 		before       string
 		answer, want float64
-	}{{"kept", 21, 31}, {"kept", 22, 22}, {"upgraded", 21, 31}, {"upgraded", 22, 22}, {"covered", 21, 31}, {"covered", 22, 22}} {
+	}{{"kept", 21, 31}, {"kept", 22, 22}, {"upgraded", 21, 31}, {"upgraded", 22, 22}, {"covered", 21, 31}, {"covered", 22, 22},
+		{"repeated", 21, 31}, {"repeated", 22, 22}, {"failed", 21, 31}, {"failed", 22, 22}} {
 		for _, first := range []bool{true, false} {
 			if used, age := read(c.before, first, c.answer); used != c.want || age != 0 {
 				t.Errorf("answer before: %s, answer %v%% (before the session: %v): shown %v%% measured %d ms later, want %v%%", c.before, c.answer, first, used, age, c.want)

@@ -36,7 +36,9 @@ func nativeWindowsFromPoll(ctx context.Context, tx *sql.Tx, lease UsageLease, a 
 // earlierNativeAnswer is what the provider said last to an earlier Hub, which
 // kept it only as the receipts of its checks. The account it showed (old) can
 // hold the values of a session written later: it counts for an allowance
-// without a receipt, and only when the provider's answer came last.
+// without a receipt, and only when the provider's answer came last. Every
+// receipt of a repeated answer has the time of its check, so an answer counts
+// from its first receipt.
 func earlierNativeAnswer(ctx context.Context, tx *sql.Tx, workerID string, old ops.UsageAccount) (*nativeAnswer, error) {
 	var plan, body string
 	err := tx.QueryRowContext(ctx, `SELECT plan,windows FROM usage_native_checks WHERE worker_id=? AND account_id=?`, workerID, old.ID).Scan(&plan, &body)
@@ -53,9 +55,14 @@ func earlierNativeAnswer(ctx context.Context, tx *sql.Tx, workerID string, old o
 			if len(r.Points) == 0 {
 				continue
 			}
-			last := r.Points[len(r.Points)-1]
-			answer.Windows = append(answer.Windows, ops.UsageWindow{Scope: r.Scope, Unit: r.Unit, Period: r.Period, UsedPercent: &last.Used,
-				DurationMS: &r.Duration, ResetsAt: &r.Reset, MeasuredAt: last.At, Basis: ops.UsageBasisAccount})
+			w := ops.UsageWindow{Scope: r.Scope, Unit: r.Unit, Period: r.Period, UsedPercent: &r.Points[len(r.Points)-1].Used,
+				DurationMS: &r.Duration, ResetsAt: &r.Reset, MeasuredAt: r.FirstAnswered(), Basis: ops.UsageBasisAccount}
+			for _, shown := range old.DatedWindows() {
+				if ops.SameUsageValue(shown, w) {
+					w.MeasuredAt = min(w.MeasuredAt, shown.MeasuredAt)
+				}
+			}
+			answer.Windows = append(answer.Windows, w)
 		}
 	}
 	if old.Source == "claude-usage" && (len(answer.Windows) == 0 || plan == old.Plan) {
