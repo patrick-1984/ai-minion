@@ -562,7 +562,7 @@ An individual provider account SHALL have one name, the same text for everyone w
 #### Scenario: Show one name to everyone who can see the account
 
 - **WHEN** the person who set up the account saves or clears its name
-- **THEN** every other person who can see the account reads the same text on accounts, sessions, Worker profiles and monitors. Each keeps their own order. A form opened before the last change that saves only the order leaves the newer name
+- **THEN** every other person who can see the account reads the same text on accounts, sessions, Worker profiles and monitors, also where the Worker of a session does not report the account itself but another visible Worker does. Each keeps their own order. A form opened before the last change that saves only the order leaves the newer name
 
 [Source](../../../internal/hub/store/usage_buckets.go) · [TestUsageAccountDescriptionIsSharedAndOwned](../../../internal/hub/store/usage_account_descriptions_test.go)
 
@@ -579,8 +579,8 @@ An individual provider account SHALL have one name, the same text for everyone w
 
 #### Scenario: Pass the account on when its owner has left
 
-- **WHEN** the last approved Worker of the recorded owner with this account is removed, or that person is deleted
-- **THEN** the name stays and the owner of the earliest registered approved Worker that still reports the account can change it. The name is deleted with the last observation of the account
+- **WHEN** the last approved Worker of the recorded owner with this account is removed, or that person is deactivated or deleted
+- **THEN** the name stays and the owner of the earliest registered approved Worker that still reports the account can change it. A person who only signed out of the account still set it up and keeps the name. The name is deleted with the last observation of the account
 
 [Source](../../../internal/hub/store/usage_buckets.go) · [TestUsageAccountDescriptionPassesToTheNextOwner](../../../internal/hub/store/usage_account_descriptions_test.go)
 
@@ -602,7 +602,7 @@ A label that was saved as private MUST NOT be shown to anyone but its author. A 
 #### Scenario: Keep labels from before the upgrade private
 
 - **WHEN** a Hub with private account labels is upgraded
-- **THEN** nobody but the author reads an old label. The person who set up the account, by the earliest usage evidence and then the earliest registered Worker, still sees their own until they save a name once, also an empty one. An order saved by an older client or page publishes nothing
+- **THEN** nobody but the author reads an old label. The person who set up the account, by the earliest retained observation and then the earliest registered Worker, still sees their own until they save a changed or empty name or choose **Show this name to everyone**. Saving the order publishes nothing
 
 [Source](../../../internal/hub/store/usage_buckets.go) · [TestUsageAccountDescriptionsMigrationKeepsLabelsPrivate](../../../internal/hub/store/usage_account_descriptions_test.go)
 

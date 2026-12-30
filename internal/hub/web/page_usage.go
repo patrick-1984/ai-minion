@@ -999,11 +999,12 @@ func usagePost(w http.ResponseWriter, r *http.Request, c OpCaller, u pageUser) {
 		}
 		args := ops.UsageAccountSetArgs{AccountID: r.PostFormValue("account"), Label: r.PostFormValue("label"), Position: position}
 		// The form carries the name it was opened with. A name that was not
-		// edited is not sent, so saving the order in an older tab cannot undo a
-		// newer name. A name nobody else saw yet is sent for its first save.
-		if name, first := r.PostFormValue("description"), r.PostFormValue("description_first") == "yes"; r.PostForm.Has("description") &&
-			(first || name != r.PostFormValue("description_shown")) {
-			args.Description, args.DescriptionIfUnset = &name, first && name == r.PostFormValue("description_shown")
+		// edited is not sent: saving the order in an older tab cannot undo a
+		// newer name, and it publishes no name that only its owner sees. That
+		// one has its own button, which gives no older name back either.
+		name, same := r.PostFormValue("description"), r.PostFormValue("description") == r.PostFormValue("description_shown")
+		if r.PostForm.Has("description") && (!same || r.PostFormValue("description_share") == "yes") {
+			args.Description, args.DescriptionIfUnset = &name, same
 		}
 		if err := c.CallOp(r, ops.OpUsageAccountSet, args, nil); err != nil {
 			writeResultError(w, failureText(err))

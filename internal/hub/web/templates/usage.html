@@ -175,11 +175,10 @@
     <input type="hidden" name="account" value="{{$a.ID}}">
     {{if $a.AliasEditable}}
     <input type="hidden" name="description_shown" value="{{$a.Alias}}">
-    {{if $a.AliasPrivate}}<input type="hidden" name="description_first" value="yes">{{end}}
     <label class="field">Display name
       <input name="description" value="{{$a.Alias}}" maxlength="80" placeholder="Use account name" aria-describedby="name-help-{{$a.ID}}" autofocus>
     </label>
-    <span class="help" id="name-help-{{$a.ID}}">{{if $a.AliasPrivate}}Only you see this name now. Saving shows it to everyone who can see this account.{{else}}Everyone who can see this account sees this name.{{end}}</span>
+    <span class="help" id="name-help-{{$a.ID}}">{{if $a.AliasPrivate}}Only you see this name now. Saving a changed name shows it to everyone who can see this account.{{else}}Everyone who can see this account sees this name.{{end}}</span>
     {{else if $a.AliasPrivate}}
     <label class="field">Display name
       <input name="label" value="{{$a.Alias}}" maxlength="80" placeholder="Use account name" autofocus>
@@ -190,6 +189,8 @@
     </label>
     <span class="help" id="order-help-{{$a.ID}}">Lower numbers appear first. Leave blank or use 0 for automatic order after numbered accounts. {{if and $a.AliasPrivate (not $a.AliasEditable)}}Only you see these settings.{{else}}Only you see this order.{{end}}</span>
     <button type="submit" class="btn">Save display settings</button>
+    {{/* After the save button: Enter in a field presses the first one. */}}
+    {{if and $a.AliasEditable $a.AliasPrivate}}<button type="submit" class="btn btn-secondary" name="description_share" value="yes" data-control="share-name">Show this name to everyone</button>{{end}}
   </form>
 </div>
 {{end}}

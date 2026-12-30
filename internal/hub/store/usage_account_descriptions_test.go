@@ -222,6 +222,10 @@ func TestUsageAccountDescriptionPassesToTheNextOwner(t *testing.T) {
 			_, err := f.s.db.Exec(`DELETE FROM users WHERE id='bob'`)
 			return err
 		},
+		"person deactivated": func(f *accountNames) error {
+			_, err := f.s.DeactivateUser(context.Background(), DeactivateUserParams{UserID: "bob", NowMS: f.now.Add(2 * time.Minute).UnixMilli()})
+			return err
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := newAccountNames(t, openTest(t))
@@ -332,4 +336,128 @@ func TestUsageAccountDescriptionsMigrationKeepsLabelsPrivate(t *testing.T) {
 	}
 	f.sees(t, "bob", "", true, false)
 	f.sees(t, "alice", "", false, false)
+}
+
+// Signing out ends the use of the account on that Worker, not who set it up.
+func TestUsageAccountDescriptionStaysWithAPersonWhoSignedOut(t *testing.T) {
+	f := newAccountNames(t, openTest(t))
+	f.report(t, 1, 0)
+	f.report(t, 0, 1)
+	at := f.now.Add(2 * time.Minute)
+	if err := f.s.SaveUsage(t.Context(), f.workers[1].ID, "bob", ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: at.UnixMilli(),
+		Inventory: []ops.UsageHarness{{Name: "claude", Status: "installed", AccountStatus: "signed_out"}}}, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.set("alice", ops.UsageAccountSetArgs{AccountID: f.account, Description: new("Mine")}); !errors.Is(err, ErrUsageAccountNotOwner) {
+		t.Fatalf("another person took over the name after a sign-out: %v", err)
+	}
+	if err := f.set("bob", ops.UsageAccountSetArgs{AccountID: f.account, Description: new("Team plan")}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A Worker can name the account of a session without reporting the account
+// itself. The session shows the name to everyone who sees that account on
+// another Worker, also in a list of the one Worker, and to nobody else.
+func TestUsageAccountNameOfASessionOnAnotherWorker(t *testing.T) {
+	f := newAccountNames(t, openTest(t))
+	f.report(t, 1, 0)
+	if err := f.set("bob", ops.UsageAccountSetArgs{AccountID: f.account, Description: new("Team plan")}); err != nil {
+		t.Fatal(err)
+	}
+	at := f.now.Add(time.Minute)
+	alone := f.workers[0]
+	if err := f.s.SaveUsage(t.Context(), alone.ID, alone.OwnerID, ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: at.UnixMilli(),
+		Sessions: []ops.UsageSession{{ID: ops.UsageID("names", "session"), Name: "editor", Harness: "claude", Provider: "Anthropic", AuthMode: "subscription",
+			AccountID: f.account, Source: "session-host", ObservedAt: at.UnixMilli()}}}, at); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		workers []ops.WorkerInfo
+		want    string
+	}{"both Workers": {f.workers, "Team plan"}, "only the session's Worker": {f.workers[:1], ""}} {
+		for _, viewer := range []string{"alice", "bob"} {
+			for _, filter := range []string{"", alone.ID} {
+				list, err := f.s.ReadUsage(t.Context(), c.workers, viewer, ops.UsageListArgs{Section: "sessions", WorkerID: filter}, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				inventory, err := f.s.ReadUsageWorkerProfiles(t.Context(), c.workers, viewer, ops.UsageListArgs{Section: "workers", WorkerID: filter}, at)
+				if err != nil {
+					t.Fatal(err)
+				}
+				checked := 0
+				for _, row := range list.Sessions {
+					if row.WorkerID == alone.ID {
+						checked++
+						if row.AccountAlias != c.want || row.NativeLabel != "" {
+							t.Errorf("%s, filter %q: %s reads a session of %q / %q, want %q", name, filter, viewer, row.AccountAlias, row.NativeLabel, c.want)
+						}
+					}
+				}
+				for _, w := range inventory.Workers {
+					if w.ID == alone.ID && len(w.Profiles) == 1 {
+						checked++
+						if p := w.Profiles[0]; p.AccountAlias != c.want || p.NativeLabel != "" {
+							t.Errorf("%s, filter %q: %s reads the profile %+v, want %q", name, filter, viewer, p, c.want)
+						}
+					}
+				}
+				if checked != 2 {
+					t.Fatalf("%s, filter %q: %d rows of the Worker", name, filter, checked)
+				}
+			}
+		}
+	}
+
+	// The same for a monitor on another Worker of the person.
+	second := worker(NewID(), 3, "bob", "bob-second")
+	if err := f.s.InsertWorker(t.Context(), nil, second); err != nil {
+		t.Fatal(err)
+	}
+	session := ops.UsageSession{ID: ops.UsageID("names", "second"), Name: "editor", Harness: "claude", Provider: "Anthropic", AuthMode: "subscription",
+		AccountID: f.account, MonitorBinding: ops.UsageID("names", "binding"), Source: "session-host", ObservedAt: at.UnixMilli()}
+	if err := f.s.SaveUsage(t.Context(), second.ID, "bob", ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: at.UnixMilli(), Sessions: []ops.UsageSession{session}}, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.SetUsageMonitor(t.Context(), "bob", ops.UsageMonitorSetArgs{WorkerID: second.ID, SessionID: ops.UsageID("hub-session", second.ID, session.ID),
+		AccountID: f.account, Binding: session.MonitorBinding, Enabled: true}, at); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := f.s.UsageMonitors(t.Context(), "bob", second.ID); err != nil || len(got) != 1 || got[0].AccountAlias != "Team plan" {
+		t.Fatalf("monitors %+v, %v", got, err)
+	}
+}
+
+// Who reported an account first is read from what the previous version kept,
+// to the millisecond: both people can have used it within the same hour, and
+// a session without counters leaves an event but no hour.
+func TestUsageAccountDescriptionsMigrationFindsTheFirstReporter(t *testing.T) {
+	for name, forget := range map[string]string{"hours and events": "", "hours": "usage_events", "events": "usage_hours"} {
+		t.Run(name, func(t *testing.T) {
+			dir := t.TempDir()
+			s, err := Open(dir, WithMigrations(subsetMigrations(t, "0078"), migrationsDir))
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := newAccountNames(t, s)
+			f.report(t, 1, 1)
+			f.report(t, 0, 45)
+			if forget != "" {
+				if _, err := s.db.Exec(`DELETE FROM ` + forget); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if f.s, err = Open(dir); err != nil {
+				t.Fatal(err)
+			}
+			defer f.s.Close()
+			if a, b := f.row(t, "alice", f.account), f.row(t, "bob", f.account); a.AliasEditable || !b.AliasEditable {
+				t.Fatalf("alice, who reported it 44 minutes later, may name it: %v, bob: %v", a.AliasEditable, b.AliasEditable)
+			}
+		})
+	}
 }
