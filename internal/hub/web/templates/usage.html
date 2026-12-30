@@ -702,7 +702,7 @@
     <small class="usage-dim">{{$m.WorkerName}} · {{$p.Harness $m.Harness}}</small>
     <small class="usage-identity usage-monitor-account-inline">{{$p.AccountName $m.AccountAlias $m.NativeLabel}}</small>
     {{with $m.Issue}}<small class="usage-blocked" data-monitor-issue>{{.}}</small>{{end}}
-    {{if $m.Reading}}<small class="usage-dim" data-monitor-reading>{{if $m.LastEvidence}}Limits read {{$p.CheckedMs $m.LastEvidence}}{{else}}Limits not read yet{{end}}</small>{{end}}
+    {{if $m.Reading}}<small class="usage-dim" data-monitor-reading>{{if $m.LastEvidence}}Limits read {{$p.ShortTime $m.LastEvidence}}{{else}}Limits not read yet{{end}}</small>{{end}}
   </th>
   <td class="usage-monitor-account"><span class="usage-identity">{{$p.AccountName $m.AccountAlias $m.NativeLabel}}</span></td>
   <td class="usage-maintenance-column">

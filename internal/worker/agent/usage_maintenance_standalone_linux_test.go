@@ -702,8 +702,17 @@ func TestCodexStandaloneExclusiveIgnoresEndedProcess(t *testing.T) {
 	if comm, _ := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(ended.Process.Pid), "comm")); strings.TrimSpace(string(comm)) != "codex" {
 		t.Fatalf("the ended process is named %q", comm)
 	}
+	// The holder runs a program file of its own: other copies of this test
+	// program can run at the same time.
+	reader := filepath.Join(privateMonitorFixtureDir(t), "reader")
+	maintenanceTestWrite(t, reader, body, 0o700)
+	holder := exec.Command(reader, "60")
+	if err := holder.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Process.Kill(); _ = holder.Wait() })
 	c := codexMaintenanceInstall{packageDir: packageDir, standaloneLauncher: filepath.Join(packageDir, "codex")}
-	if !c.exclusiveStandalone(t.Context(), os.Getpid()) {
+	if !c.exclusiveStandalone(t.Context(), holder.Process.Pid) {
 		t.Fatal("an ended process held the installation")
 	}
 	if processEnded(os.Getpid()) {

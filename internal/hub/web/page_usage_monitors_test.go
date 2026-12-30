@@ -326,7 +326,7 @@ func TestUsageMonitorResumeCurrentSelection(t *testing.T) {
 		monitor.LastEvidence = onbNow.UnixMilli()
 		srv, _ = fixture(t, worker, gone, monitor)
 		body = onbGet(t, srv, path).Body.String()
-		mustHave(t, body, "data-monitor-issue>Session closed; waiting for it<", "Limits read <time")
+		mustHave(t, body, "data-monitor-issue>Session closed; waiting for it<", "Limits read 9 Nov 09:30 CET<")
 		mustNotHave(t, body, resume, "Limits not read yet")
 	})
 
