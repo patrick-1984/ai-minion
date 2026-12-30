@@ -66,7 +66,7 @@ func TestMergeUsageWindowsDoesNotDependOnTheOrder(t *testing.T) {
 	}
 	var kinds []UsageWindow
 	for _, basis := range []string{UsageBasisAccount, UsageBasisSession, ""} {
-		for _, ago := range []time.Duration{0, 8 * time.Minute, 16 * time.Minute, 40 * time.Minute, 30 * time.Hour} {
+		for _, ago := range []time.Duration{-time.Minute, 0, 8 * time.Minute, 16 * time.Minute, 40 * time.Minute, 30 * time.Hour} {
 			for _, used := range []float64{1, 31, 60} {
 				for _, end := range []time.Time{reset, reset.Add(time.Second), reset.Add(-time.Hour), now.Add(-time.Minute), {}} {
 					kinds = append(kinds, w(basis, ago, used, end))
@@ -124,6 +124,8 @@ func TestMergeUsageWindowsPrefersTheLaterMeasurement(t *testing.T) {
 		"two sessions within minutes":                 {w(UsageBasisSession, 2*time.Minute, 34), w(UsageBasisSession, 0, 33), 34},
 		"a session much later with a lower value":     {w(UsageBasisSession, 5*time.Hour, 34), w(UsageBasisSession, 0, 12), 12},
 		"any running cycle over one that has ended":   {ended, w("", 0, 2), 2},
+		"a date still to come says nothing yet":       {w(UsageBasisAccount, -time.Minute, 31), w(UsageBasisSession, time.Hour, 21), 21},
+		"a date still to come and no date":            {w(UsageBasisSession, -time.Minute, 31), w("", 0, 21), 31},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for _, order := range [][2]UsageWindow{{c.a, c.b}, {c.b, c.a}} {
@@ -133,5 +135,19 @@ func TestMergeUsageWindowsPrefersTheLaterMeasurement(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUsageAccountArrivedByLimitsAFastClock(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 0, 0, 0, time.UTC)
+	ms := now.UnixMilli()
+	a := UsageAccount{ObservedAt: ms + 5000, Windows: []UsageWindow{{MeasuredAt: ms - 1}, {MeasuredAt: ms + 4000}, {MeasuredAt: ms + 6000}, {}}}
+	got := a.ArrivedBy(now)
+	want := []UsageWindow{{MeasuredAt: ms - 1}, {MeasuredAt: ms}, {MeasuredAt: ms + 6000}, {}}
+	if got.ObservedAt != ms || !reflect.DeepEqual(got.Windows, want) || a.Windows[1].MeasuredAt != ms+4000 {
+		t.Fatalf("%+v, input %+v", got, a)
+	}
+	if later := now.Add(5 * time.Second); !reflect.DeepEqual(a.ArrivedBy(later), a) {
+		t.Fatal("a reading of the past was changed")
 	}
 }

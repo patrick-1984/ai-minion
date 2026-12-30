@@ -245,12 +245,21 @@ The Hub SHALL preserve missing observations as unknown, merge comparable windows
 
 #### Scenario: Keep observation age after failed or identical reads
 
-- **WHEN** a failed, empty or identical cached Claude result follows a usable quota measurement
+- **WHEN** a failed, empty or identical cached Claude result follows a usable quota measurement, also when a session reported another amount in between
 - **THEN** the previous usable windows retain their measurement age and the latest query status remains a separate fact
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeQuotaLeaseAndFreshness](../../../internal/hub/store/usage_claude_test.go)
 
 <!-- transition {"id":"hub-usage.claude-freshness","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"hub","event":"poll","outcome":"claude-no-new-measurement","expect":{"identicalResultRestamped":false,"failedReadErasedMeasurement":false,"lastProbeSeparate":true},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","feature:usage.claude_quota.v1"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeQuotaLeaseAndFreshness","via":["test"],"logs":[],"paths":["internal/hub/store/usage_claude.go","internal/hub/store/usage_read.go","internal/ops/usage_windows_merge.go","internal/hub/store/usage_monitor_prompt.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Count a reading of a fast Worker clock from its arrival
+
+- **WHEN** a Worker whose clock is ahead of the Hub, within the accepted two minutes, dates a session reading or a native answer after its arrival
+- **THEN** the Hub saves it with the time of its arrival, so it replaces older readings at once. An answer the Hub refuses ends its check as unavailable and is logged
+
+[Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeQuotaOfAWorkerWithAFastClock](../../../internal/hub/store/usage_claude_test.go)
+
+<!-- transition {"id":"hub-usage.claude-fast-clock","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"hub","event":"poll","outcome":"dated-by-arrival","expect":{"answerLost":false,"measuredAfterArrival":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list","feature:usage.claude_quota.v1"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeQuotaOfAWorkerWithAFastClock","via":["test"],"logs":[],"paths":["internal/ops/usage_windows_merge.go","internal/hub/server/usage_collection.go"],"noLog":"The named test observes the stored and returned windows.","stay":"A later measurement replaces it."} -->
 
 #### Scenario: Prefer measured Claude quota over later discovery alone
 
@@ -518,7 +527,7 @@ The authorized Hub account read SHALL expose elapsed time, time until reset, a r
 #### Scenario: Reset the trend at an evidence boundary
 
 - **WHEN** the account, plan, source, measurement sequence or reset changes incompatibly
-- **THEN** the next valid forecast uses the new cycle average without carrying a trend from other observations
+- **THEN** the next valid forecast uses the new cycle average without carrying a trend from other observations. An answer about another window changes neither an unchanged reading nor its trend
 
 [Source](../../../internal/hub/quota/insights.go) · [TestTrendIsolation](../../../internal/hub/quota/insights_test.go)
 
@@ -730,8 +739,8 @@ For each authorized subscription the Hub SHALL supply a signed point difference 
 
 #### Scenario: Treat clock skew as unknown
 
-- **WHEN** a reported measurement lies ahead of the Hub clock
-- **THEN** the measurement receives no pace and does not contribute to a fresh mean
+- **WHEN** a stored measurement lies ahead of the Hub clock
+- **THEN** the measurement receives no pace, does not contribute to a fresh mean and does not displace a reading of known age
 
 [Source](../../../internal/hub/quota/history.go) · [TestFutureReadingHasNoBudgetOrMean](../../../internal/hub/quota/insights_test.go)
 
@@ -860,7 +869,7 @@ The Hub SHALL give the last successful automatic Worker the first fifteen second
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestUsageAutomaticReaderKeepsHistory](../../../internal/hub/store/usage_poll_order_test.go)
 
-<!-- transition {"id":"hub-usage.poll-priority","actor":"hub","event":"select-native-collector","outcome":"steady","requires":["steady","failover","selection","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"preferredSeconds":15,"sharedHistory":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderKeepsHistory","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
+<!-- transition {"id":"hub-usage.poll-priority","actor":"hub","event":"select-native-collector","outcome":"steady","requires":["steady","failover","selection","source-ended","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"preferredSeconds":15,"sharedHistory":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderKeepsHistory","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
 
 #### Scenario: Limit the cost of a disconnected reader
 
@@ -869,7 +878,7 @@ The Hub SHALL give the last successful automatic Worker the first fifteen second
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestUsageAutomaticReaderCanFailOver](../../../internal/hub/store/usage_poll_order_test.go)
 
-<!-- transition {"id":"hub-usage.poll-handoff","actor":"hub","event":"select-native-collector","outcome":"failover","requires":["steady","failover","selection","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"retrySeconds":15,"blocksOthers":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderCanFailOver","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
+<!-- transition {"id":"hub-usage.poll-handoff","actor":"hub","event":"select-native-collector","outcome":"failover","requires":["steady","failover","selection","source-ended","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"retrySeconds":15,"blocksOthers":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderCanFailOver","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
 
 #### Scenario: Preserve explicit source choices and cooldowns
 
@@ -878,7 +887,16 @@ The Hub SHALL give the last successful automatic Worker the first fifteen second
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestUsageAutomaticReaderRespectsSelection](../../../internal/hub/store/usage_poll_order_test.go)
 
-<!-- transition {"id":"hub-usage.poll-choice","actor":"hub","event":"select-native-collector","outcome":"selection","requires":["steady","failover","selection","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"overridesSelection":false,"ignoresRetry":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderRespectsSelection","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
+<!-- transition {"id":"hub-usage.poll-choice","actor":"hub","event":"select-native-collector","outcome":"selection","requires":["steady","failover","selection","source-ended","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"overridesSelection":false,"ignoresRetry":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderRespectsSelection","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
+
+#### Scenario: Return to the native readers when the chosen session has ended
+
+- **WHEN** the session chosen as the only source of an account ended more than 15 minutes ago
+- **THEN** the choice of that session and its Worker ends and any eligible Worker with the account can claim the next check. A Worker chosen without a session stays chosen
+
+[Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeEndedSourceSessionFreesTheOtherWorkers](../../../internal/hub/store/usage_claude_test.go)
+
+<!-- transition {"id":"hub-usage.poll-source-ended","actor":"hub","event":"select-native-collector","outcome":"source-ended","requires":["steady","failover","selection","source-ended","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"accountLeftUnpolled":false,"workerChoiceKept":true},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeEndedSourceSessionFreesTheOtherWorkers","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
 
 #### Scenario: Keep independent provider evidence through inventory refresh
 
@@ -887,7 +905,7 @@ The Hub SHALL give the last successful automatic Worker the first fifteen second
 
 [Source](../../../internal/hub/store/usage.go) · [TestUsageCodexInventoryPreservesClaudeChecks](../../../internal/hub/store/usage_native_checks_test.go)
 
-<!-- transition {"id":"hub-usage.poll-inventory","actor":"hub","event":"select-native-collector","outcome":"inventory","requires":["steady","failover","selection","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"crossProviderInvalidation":false},"source":["code:internal/hub/store/usage.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage_collector.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_native_checks_test.go::TestUsageCodexInventoryPreservesClaudeChecks","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
+<!-- transition {"id":"hub-usage.poll-inventory","actor":"hub","event":"select-native-collector","outcome":"inventory","requires":["steady","failover","selection","source-ended","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"crossProviderInvalidation":false},"source":["code:internal/hub/store/usage.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage_collector.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_native_checks_test.go::TestUsageCodexInventoryPreservesClaudeChecks","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
 
 ### Requirement: Preserve a valid conditional balance while refreshing
 
@@ -993,7 +1011,7 @@ The Hub SHALL export only a bounded deduplicated projection of authorized approv
 #### Scenario: Skip reset candidates
 
 - **WHEN** recently reset account records outnumber the evaluation budget
-- **THEN** the Hub excludes exhausted historical cycles from that candidate budget while retaining genuine zero readings and authorized current peer allowances
+- **THEN** the Hub excludes exhausted historical cycles from that candidate budget while retaining genuine zero readings and authorized current peer allowances. An exported account shows the same reading as Accounts, a running cycle before one that has ended
 
 [Source](../../../internal/hub/store/usage_insights.go) · [TestUsageTelemetryExpiredAccountsDoNotUseExportBudget](../../../internal/hub/store/usage_insights_test.go)
 

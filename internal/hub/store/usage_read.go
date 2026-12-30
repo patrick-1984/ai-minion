@@ -172,7 +172,7 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 			return out, err
 		}
 		_ = rows.Close()
-		if err := mergeWorkerLimits(ctx, db, usageVisible, bind, all, now); err != nil {
+		if err := mergeWorkerLimits(ctx, db, usageVisible, bind, all, now, ops.MergeUsageWindows); err != nil {
 			return out, err
 		}
 		checks, err := readUsageNativeChecks(ctx, db, usageVisible, bind, all, out.AsOf)
@@ -444,7 +444,7 @@ page:
 	if args.Section == "accounts" {
 		_ = rows.Close()
 		bind := []any{visible, args.WorkerID, args.WorkerID}
-		if err = mergeWorkerLimits(ctx, db, usageVisible, bind, out.Accounts, now); err != nil {
+		if err = mergeWorkerLimits(ctx, db, usageVisible, bind, out.Accounts, now, ops.MergeUsageWindows); err != nil {
 			return out, err
 		}
 		if err := addAccountTotals(ctx, db, visible, bucketOwner, args, out.Accounts); err != nil {
@@ -461,11 +461,13 @@ page:
 
 // mergeWorkerLimits merges the status-line limits of each subscription
 // account across the visible Workers that report it, per window
-// (ops.MergeUsageWindows), and dates them by the newest of those readings. An
-// account the owner bound to one collector Worker or session takes its limits
-// from that source only. workerScope is a static visible Workers CTE and bind
-// holds its parameters.
-func mergeWorkerLimits(ctx context.Context, q usageQuerier, workerScope string, bind []any, accounts []ops.UsageAccountRow, now time.Time) error {
+// (ops.MergeUsageWindows, or ops.LatestUsageWindows for a reader that judges
+// expiry itself), and dates them by the newest of those readings. An account
+// the owner bound to one collector Worker or session takes its limits from
+// that source only. workerScope is a static visible Workers CTE and bind holds
+// its parameters.
+func mergeWorkerLimits(ctx context.Context, q usageQuerier, workerScope string, bind []any, accounts []ops.UsageAccountRow, now time.Time,
+	merge func(time.Time, ...[]ops.UsageWindow) []ops.UsageWindow) error {
 	for i := range accounts {
 		a := &accounts[i]
 		if a.AuthMode != "subscription" || !a.ClaudeQuotaSource() {
@@ -496,7 +498,7 @@ func mergeWorkerLimits(ctx context.Context, q usageQuerier, workerScope string, 
 			return err
 		}
 		if len(readings) > 1 {
-			a.Windows = ops.MergeUsageWindows(now, readings...)
+			a.Windows = merge(now, readings...)
 			a.ObservedAt = latest
 		}
 	}

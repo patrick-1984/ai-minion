@@ -183,7 +183,7 @@ func TestUsageNativeChecksRejectInvalidReceipts(t *testing.T) {
 			case "before lease":
 				a.ObservedAt = probe.Add(-time.Millisecond).UnixMilli()
 			case "future account":
-				a.ObservedAt = at.Add(time.Millisecond).UnixMilli()
+				a.ObservedAt = at.Add(2*time.Minute + time.Millisecond).UnixMilli()
 			case "expired lease":
 				at = probe.Add(time.Minute)
 			case "window of an ended cycle":
@@ -204,7 +204,7 @@ func TestUsageNativeChecksRejectInvalidReceipts(t *testing.T) {
 				}
 			case "future account":
 				if err == nil {
-					t.Fatal("a future-dated account was accepted")
+					t.Fatal("an account dated beyond any accepted clock difference was accepted")
 				}
 			default:
 				if err != nil {

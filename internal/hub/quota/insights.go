@@ -64,6 +64,9 @@ func PlanDisplay(a ops.UsageAccount) (label, detail string) {
 // measures how much recent evidence we have, saturating at one. Both start
 // at zero, so a first reading uses just the pace since the last reset.
 type Trend struct {
+	// Reporter is who measured the points (reporter). Absent in trends of
+	// older Hubs: there it is the source of the account.
+	Reporter     string  `json:"reporter,omitempty"`
 	Points       []Point `json:"points,omitempty"`
 	WeightedRate float64 `json:"rate"`
 	Weight       float64 `json:"weight"`
@@ -82,16 +85,24 @@ func sameCycle(a, b ops.UsageWindow) bool {
 		a.ResetsAt != nil && b.ResetsAt != nil && *a.ResetsAt == *b.ResetsAt
 }
 
+// reporter names the source of a window. The provider's own answers are one
+// source, whichever session reported to the same row in between.
+func reporter(a ops.UsageAccount, w ops.UsageWindow) string {
+	if w.Basis == ops.UsageBasisAccount {
+		return w.Basis
+	}
+	return a.Source + "/" + a.SourceSessionID
+}
+
 // Record binds each trend to actual measurements from one source. A partial
-// report may carry another session’s windows after merging. Keep that value
-// available to readers, but never let it seed this session’s history.
+// report may carry another source’s windows after merging. Such a window keeps
+// its value and its history, but never seeds the history of this source.
 func Record(prior ops.UsageAccount, trends []Trend, incoming, merged ops.UsageAccount, now int64) []Trend {
 	if merged.AuthMode != "subscription" || len(merged.Windows) == 0 {
 		return nil
 	}
 	sameAccount := prior.ID != "" && prior.ID == merged.ID && prior.Plan == merged.Plan && prior.Provider == merged.Provider &&
 		prior.AuthMode == merged.AuthMode
-	sameReporter := prior.Source == merged.Source && prior.SourceSessionID == merged.SourceSessionID
 	var out []Trend
 	for i, w := range merged.Windows {
 		at := w.MeasurementTime(merged.ObservedAt)
@@ -111,12 +122,13 @@ func Record(prior ops.UsageAccount, trends []Trend, incoming, merged ops.UsageAc
 				if j >= len(trends) || len(trends[j].Points) == 0 || !sameCycle(w, old) {
 					continue
 				}
-				// The provider's own answers are one source, whichever
-				// session reported to this row in between.
-				if w.Basis != old.Basis || w.Basis != ops.UsageBasisAccount && !sameReporter {
+				if w.Basis != old.Basis {
 					continue
 				}
 				prev := trends[j]
+				if prev.Reporter == "" {
+					prev.Reporter = reporter(prior, old)
+				}
 				last := prev.Points[len(prev.Points)-1]
 				if old.UsedPercent == nil || *old.UsedPercent != last.Used || old.MeasurementTime(prior.ObservedAt) != last.At {
 					continue
@@ -124,7 +136,7 @@ func Record(prior ops.UsageAccount, trends []Trend, incoming, merged ops.UsageAc
 				switch {
 				case last.At == at && last.Used == *w.UsedPercent:
 					tr = prev
-				case measured && last.At < at && last.Used <= *w.UsedPercent:
+				case measured && last.At < at && last.Used <= *w.UsedPercent && prev.Reporter == reporter(merged, w):
 					tr = prev.advance(at, *w.UsedPercent)
 				}
 				break
@@ -134,7 +146,7 @@ func Record(prior ops.UsageAccount, trends []Trend, incoming, merged ops.UsageAc
 			if !measured {
 				continue
 			}
-			tr.Points = []Point{{At: at, Used: *w.UsedPercent}}
+			tr = Trend{Reporter: reporter(merged, w), Points: []Point{{At: at, Used: *w.UsedPercent}}}
 		}
 		if out == nil {
 			out = make([]Trend, len(merged.Windows))

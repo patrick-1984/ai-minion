@@ -655,3 +655,141 @@ func TestClaudeEndedSourceSessionReturnsToTheNativeReader(t *testing.T) {
 		t.Fatal("the account still waits for a session that has ended")
 	}
 }
+
+// The choice of a session as the only source names its Worker as well. When
+// the session has ended, that Worker may have no session or login left to read
+// the account with: any other Worker that has the account takes over.
+func TestClaudeEndedSourceSessionFreesTheOtherWorkers(t *testing.T) {
+	for _, signedOut := range []bool{false, true} {
+		s := openTest(t)
+		now, a, session := nativeCheckAccountFixture()
+		w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-ended-pin", 1), OwnerID: "usage-ended-pin", Online: true}
+		peer := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-ended-peer", 2), OwnerID: "usage-ended-peer", Online: true}
+		seedNativeCheckAccount(t, s, w, now, a, session)
+		seedNativeCheckAccount(t, s, peer, now, a, session)
+		if _, err := s.SetUsageCollector(t.Context(), []ops.WorkerInfo{w, peer}, ops.UsageCollectorSetArgs{AccountID: a.ID, WorkerID: w.ID, SessionID: ops.UsageID("hub-session", w.ID, session.ID)}); err != nil {
+			t.Fatal(err)
+		}
+		ended := now.Add(time.Minute)
+		report := ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: ended.UnixMilli()}
+		if signedOut {
+			report.Inventory = []ops.UsageHarness{{Name: "claude", Status: "installed", AccountStatus: "signed_out"}}
+		}
+		if err := s.SaveUsage(t.Context(), w.ID, w.OwnerID, report, ended); err != nil {
+			t.Fatal(err)
+		}
+		at := ended.Add(16 * time.Minute)
+		if lease, err := s.ClaimUsagePollFor(t.Context(), w.ID, w.OwnerID, at, true); err != nil || lease.ID != "" {
+			t.Fatalf("a Worker without a session of the account reads it: %+v, %v", lease, err)
+		}
+		if lease := claimNativeCheck(t, s, peer, a.ID, at); lease.WorkerID != peer.ID {
+			t.Fatalf("lease %+v", lease)
+		}
+	}
+}
+
+// The answer of a provider that gives no time is known to be a repetition by
+// the answer before it, not by what is shown: a session may have reported in
+// between, before or after it on this very check.
+func TestClaudeRepeatedAnswerIsRecognisedAfterASessionReading(t *testing.T) {
+	const week = 7 * 24 * time.Hour
+	read := func(answerFirst bool, used float64) (float64, int64) {
+		s := openTest(t)
+		now, a, session := nativeCheckAccountFixture()
+		w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-repeated", 1), OwnerID: "usage-repeated", Online: true}
+		session.MonitorBinding = ops.UsageID("repeated answer")
+		reset := now.Add(23 * time.Hour)
+		a.Windows = []ops.UsageWindow{limitWindow(week, 21, reset)}
+		seedNativeCheckAccount(t, s, w, now, a, session)
+		answer := func(lease UsageLease, used float64, at time.Time) {
+			a.ObservedAt, a.Windows = at.UnixMilli(), []ops.UsageWindow{limitWindow(week, used, reset)}
+			if err := s.CompleteUsagePoll(t.Context(), lease, &a, "ready", 0, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+		answer(claimNativeCheck(t, s, w, a.ID, now), 21, now)
+		at := now.Add(time.Hour)
+		lease := claimNativeCheck(t, s, w, a.ID, at)
+		line := a
+		line.Source, line.SourceSessionID, line.TimeSource = "claude-statusline", session.ID, ""
+		line.Windows = []ops.UsageWindow{limitWindow(week, 31, reset)}
+		line.Windows[0].Basis, line.Windows[0].MeasuredAt = ops.UsageBasisSession, at.UnixMilli()
+		if answerFirst {
+			answer(lease, used, at)
+		}
+		saveInsightReport(t, s, w, at, []ops.UsageSession{session}, line)
+		if !answerFirst {
+			answer(lease, used, at)
+		}
+		_, shown, in := readInsightWindow(t, s, w, at.Add(time.Second), a.ID, week)
+		return *shown.UsedPercent, in.MeasuredAt - at.UnixMilli()
+	}
+	for _, c := range []struct{ answer, want float64 }{{21, 31}, {22, 22}} {
+		for _, first := range []bool{true, false} {
+			if used, age := read(first, c.answer); used != c.want || age != 0 {
+				t.Errorf("answer %v%% (before the session: %v): shown %v%% measured %d ms later, want %v%%", c.answer, first, used, age, c.want)
+			}
+		}
+	}
+}
+
+// A Worker clock ahead of the Hub, within what every report may differ, dates
+// readings after their arrival. They count from their arrival: they are saved,
+// and an older reading of another Worker does not hide them.
+func TestClaudeQuotaOfAWorkerWithAFastClock(t *testing.T) {
+	const week = 7 * 24 * time.Hour
+	s := openTest(t)
+	now, a, session := nativeCheckAccountFixture()
+	w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-fast", 1), OwnerID: "usage-fast", Online: true}
+	peer := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-fast-peer", 2), OwnerID: "usage-fast-peer", Online: true}
+	session.MonitorBinding = ops.UsageID("fast clock")
+	reset := now.Add(3 * 24 * time.Hour)
+	line := func(w ops.WorkerInfo, arrived, measured time.Time, used float64) {
+		t.Helper()
+		b, p := a, session
+		b.Source, b.SourceSessionID, b.TimeSource, b.ObservedAt = "claude-statusline", session.ID, "", measured.UnixMilli()
+		b.Windows = []ops.UsageWindow{limitWindow(week, used, reset)}
+		b.Windows[0].Basis, b.Windows[0].MeasuredAt = ops.UsageBasisSession, measured.UnixMilli()
+		p.ObservedAt = measured.UnixMilli()
+		if err := s.SaveUsage(t.Context(), w.ID, w.OwnerID, ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: measured.UnixMilli(),
+			Sessions: []ops.UsageSession{p}, Accounts: []ops.UsageAccount{b}}, arrived); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(at time.Time, used float64, measured time.Time) {
+		t.Helper()
+		page, err := s.ReadUsage(t.Context(), []ops.WorkerInfo{w, peer}, w.OwnerID, ops.UsageListArgs{Section: "accounts"}, at)
+		if err != nil || len(page.Accounts) != 1 || len(page.Accounts[0].Windows) != 1 {
+			t.Fatalf("%+v, %v", page.Accounts, err)
+		}
+		row := page.Accounts[0]
+		if v, in := *row.Windows[0].UsedPercent, row.WindowInsights[0]; v != used || in.Reading != "current" || in.MeasuredAt != measured.UnixMilli() {
+			t.Fatalf("shown %v%% (%s) of %d, want %v%% of %d", v, in.Reading, in.MeasuredAt, used, measured.UnixMilli())
+		}
+	}
+	a.Windows = []ops.UsageWindow{limitWindow(week, 21, reset)}
+	seedNativeCheckAccount(t, s, w, now, a, session)
+	line(peer, now, now, 21)
+	// A busy session: each reading is still ahead of the Hub when the next one arrives.
+	for i := range 4 {
+		at := now.Add(time.Hour + time.Duration(i)*5*time.Second)
+		line(w, at, at.Add(time.Minute), 40+float64(i))
+		check(at, 40+float64(i), at)
+	}
+	// The provider's own answer, dated or not, on the same clock.
+	for i, dated := range []bool{true, false} {
+		at := now.Add(time.Duration(2+i) * time.Hour)
+		lease := claimNativeCheck(t, s, w, a.ID, at)
+		answer, measured := a, at
+		answer.ObservedAt = at.Add(10 * time.Second).UnixMilli()
+		answer.Windows = []ops.UsageWindow{limitWindow(week, 25+float64(i), reset)}
+		if dated {
+			measured = at.Add(-time.Minute)
+			answer.Windows[0].MeasuredAt = measured.UnixMilli()
+		}
+		if err := s.CompleteUsagePoll(t.Context(), lease, &answer, "ready", 0, at); err != nil {
+			t.Fatal(err)
+		}
+		check(at, 25+float64(i), measured)
+	}
+}

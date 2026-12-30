@@ -46,7 +46,7 @@ func nativeCheckRead(t *testing.T, d *dashHub, headers map[string]string, query 
 	if code != http.StatusOK {
 		t.Fatalf("usage_list returned %d for %s: %s", code, query, body)
 	}
-	for _, key := range []string{`"quota_trends"`, `"points"`, `"native_windows"`, `"probe_at"`} {
+	for _, key := range []string{`"quota_trends"`, `"points"`, `"native_windows"`, `"native_answer"`, `"probe_at"`} {
 		if strings.Contains(body, key) {
 			t.Errorf("usage_list returned private source history key %s", key)
 		}
@@ -487,5 +487,36 @@ func TestUsageHTTPRefreshRetainsPreviousCheck(t *testing.T) {
 	failed := nativeCheckAccountRow(t, nativeCheckRead(t, d, bob, query), id).limit(t, "general")
 	if failed.Native != nil || failed.MeasuredAt != measured.UnixMilli() {
 		t.Errorf("an unavailable replacement restored the old check or erased the reading: %+v", failed)
+	}
+}
+
+// An answer the store refuses ends its check with a visible status and is
+// reported. It does not stay an open query without a trace.
+func TestUsageRefusedNativeAnswerSettlesTheCheck(t *testing.T) {
+	d, _ := startUsageHTTPHub(t)
+	owner := d.user("bob")
+	bob, _ := d.login("bob")
+	worker := d.enrol("Fixture refused answer", owner, store.WorkerKindPrivate)
+	id, at := ops.UsageID("native check", "refused"), time.Now().UTC()
+	nativeCheckSave(t, d, worker, owner, at, nativeCheckFixtureAccount(id, at, "claude-account"), true)
+	lease, err := d.st.ClaimUsagePollFor(t.Context(), worker, owner, at, true)
+	if err != nil || lease.AccountID != id {
+		t.Fatalf("lease %+v, %v", lease, err)
+	}
+	u := &usageCollector{db: d.st}
+	answer := nativeCheckFixtureAccount(id, at.Add(time.Hour), "claude-usage", nativeCheckQuota("general", at.Add(24*time.Hour), 21))
+	if err := u.settle(t.Context(), lease, &answer, "ready", 0); err == nil {
+		t.Fatal("the refused answer was not reported")
+	}
+	row := nativeCheckAccountRow(t, nativeCheckRead(t, d, bob, "section=accounts"), id)
+	if row.Collector == nil || row.Collector.Status != "unavailable" || len(row.Windows) != 0 {
+		t.Fatalf("after a refused answer: %+v", row)
+	}
+	// Nothing is left to settle once another check has taken over.
+	if err := u.settle(t.Context(), lease, &answer, "ready", 0); err == nil {
+		t.Fatal("a refused answer of an ended check was not reported")
+	}
+	if err := u.settle(t.Context(), lease, nil, "unavailable", 0); err != nil {
+		t.Fatalf("an ended check: %v", err)
 	}
 }

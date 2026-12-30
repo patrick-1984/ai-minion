@@ -19,9 +19,19 @@ var ErrUsageNoNativeReader = errors.New("this account has no supported native ba
 type storedUsageAccount struct {
 	ops.UsageAccount
 	Trends           []quota.Trend `json:"quota_trends,omitempty"`
+	Native           *nativeAnswer `json:"native_answer,omitempty"`
 	LoginLabel       string        `json:"login_label,omitempty"`
 	UltraRetryAt     int64         `json:"ultra_retry_at,omitempty"`
 	UltraInventoryAt int64         `json:"ultra_inventory_at,omitempty"`
+}
+
+// nativeAnswer is what the provider itself said last about each window. The
+// windows of the account can come from a session instead, and an answer
+// without a date must be recognised as a repetition of the one before it,
+// whatever sessions reported in between.
+type nativeAnswer struct {
+	Plan    string            `json:"plan,omitempty"`
+	Windows []ops.UsageWindow `json:"windows"`
 }
 
 // A positive UltraRetryAt dates an explicit native profile. UltraInventoryAt
@@ -51,6 +61,7 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	}
 	discovery := a.Source == "native-account"
 	measurement := a
+	a = a.ArrivedBy(now)
 	var preferredWorker, preferredSession string
 	err := tx.QueryRowContext(ctx, `SELECT coalesce(preferred_worker,''),preferred_session FROM usage_collectors WHERE account_id=?`, a.ID).Scan(&preferredWorker, &preferredSession)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -106,10 +117,18 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	}
 	// Date each returned window before combining it with older ones.
 	// An unrelated or repeated reading cannot restore a carried limit.
-	incoming := a
-	ops.DateClaudeWindows(&a, &old.UsageAccount, boundSource)
+	incoming, prior, native := a, old.UsageAccount, old.Native
+	if a.Source == "claude-usage" && native != nil {
+		prior.Source, prior.Plan, prior.Windows = a.Source, native.Plan, native.Windows
+	}
+	ops.DateClaudeWindows(&a, &prior, boundSource)
 	if a.Source == "claude-usage" {
 		measurement = a
+		answer := nativeAnswer{Plan: a.Plan, Windows: a.Windows}
+		if native != nil && native.Plan == a.Plan {
+			answer.Windows = ops.LatestUsageWindows(now, native.Windows, a.Windows)
+		}
+		native = &answer
 	}
 	// The limits merge per window with the stored reading of this Worker,
 	// by the time each was measured, instead of the latest write replacing
@@ -123,7 +142,7 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	// Keep bounded checkpoints and a smoothed rate for each cycle under the
 	// same ownership, source selection and retention as the account itself.
 	trends := quota.Record(old.UsageAccount, old.Trends, incoming, a, now.UnixMilli())
-	b, err := json.Marshal(storedUsageAccount{UsageAccount: a, LoginLabel: login, Trends: trends, UltraRetryAt: ultraRetryAt, UltraInventoryAt: ultraInventoryAt})
+	b, err := json.Marshal(storedUsageAccount{UsageAccount: a, LoginLabel: login, Trends: trends, Native: native, UltraRetryAt: ultraRetryAt, UltraInventoryAt: ultraInventoryAt})
 	if err != nil {
 		return err
 	}
@@ -196,8 +215,10 @@ const automaticReaderGrace = 15 * time.Second
 func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, now time.Time, claude bool) (lease UsageLease, err error) {
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
 		// A session chosen as the only source that has ended reports
-		// nothing any more. The account returns to its native reader.
-		if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors AS c SET preferred_session='',status='waiting'
+		// nothing any more. The account returns to its native readers. The
+		// Worker was part of that choice and may have no login or session
+		// left to read it with, so it does not stay chosen on its own.
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors AS c SET preferred_session='',preferred_worker=NULL,status='waiting'
 			WHERE preferred_session<>'' AND lease_id=''
 			AND EXISTS(SELECT 1 FROM usage_accounts a WHERE a.worker_id=? AND a.account_id=c.account_id AND a.can_poll=1)
 			AND NOT EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=c.preferred_session AND (s.ended_at IS NULL OR s.ended_at>?))`,
@@ -247,13 +268,15 @@ func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, n
 }
 
 // CompleteUsagePoll never revives a replaced lease or writes a report from
-// an enrollment that changed owner. Retry-After is a lower bound.
+// an enrollment that changed owner. Retry-After is a lower bound. The Worker's
+// clock may be ahead of the Hub as far as in any other report.
 func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.UsageAccount, status string, retryAfter time.Duration, now time.Time) error {
 	if a != nil {
-		r := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: now.UnixMilli(), Accounts: []ops.UsageAccount{*a}}
+		r := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: max(now.UnixMilli(), a.ObservedAt), Accounts: []ops.UsageAccount{*a}}
 		if err := r.Check(now); err != nil {
 			return err
 		}
+		a = new(a.ArrivedBy(now))
 		if a.ID != lease.AccountID || a.Provider != lease.Provider {
 			return ErrNotFound
 		}
