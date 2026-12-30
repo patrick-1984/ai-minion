@@ -138,6 +138,8 @@ type usageContextClearRun struct {
 	key      string
 	check    func(context.Context) string
 	receipt  store.UsageMaintenanceReceipt
+	// cleared is the conversation a confirmed clear began.
+	cleared string
 	// credentials is the profile's credential generation around the last
 	// exact-account proof.
 	credentials profileIdentityFiles
@@ -163,7 +165,7 @@ func (r *usageContextClearRun) record(ctx context.Context, next store.UsageMaint
 
 func (r *usageContextClearRun) finish(ctx context.Context, status string) string {
 	next := r.receipt
-	next.Phase = status
+	next.Phase, next.Cleared = status, r.cleared
 	if !r.record(ctx, next) && status == "cleared" {
 		return "uncertain"
 	}
@@ -218,23 +220,118 @@ func (r *usageContextClearRun) verify(ctx context.Context, original *monitorSess
 		return monitorSession{}, store.HarnessState{}, reason
 	}
 	now := time.Now()
-	evidence, ok, err := r.state.MonitorHarnessState(ctx, found.session.Name, found.pane.ID, "claude", found.session.Created.Unix(), now)
-	if err != nil {
-		return monitorSession{}, store.HarnessState{}, "unavailable"
+	evidence, reason := r.conversation(ctx, found, now)
+	if reason != "" && reason != "fresh" {
+		return monitorSession{}, store.HarnessState{}, reason
 	}
-	if !ok || evidence.NativeID == "" || evidence.ProcessPID != found.process.pid || evidence.ProcessBirth != found.process.birth {
-		return monitorSession{}, store.HarnessState{}, "needs_turn"
+	if reason == "fresh" {
+		return found, evidence, reason
 	}
-	if !evidence.SessionStarted.IsZero() && !evidence.TurnSeen && evidence.State == ops.PaneStateStable {
-		return found, evidence, "fresh"
+	if evidence.Source == clearLeftAlone {
+		if reason := e.monitorIdleHost(ctx, found); reason != "" {
+			return monitorSession{}, store.HarnessState{}, reason
+		}
+		return found, evidence, ""
 	}
-	if reason := e.monitorIdleState(ctx, found, evidence, ok, now); reason != "" {
+	if reason := e.monitorIdleState(ctx, found, evidence, true, now); reason != "" {
 		return monitorSession{}, store.HarnessState{}, reason
 	}
 	if now.Sub(evidence.LastEvent) < usageContextClearIdle {
 		return monitorSession{}, store.HarnessState{}, "recent"
 	}
 	return found, evidence, ""
+}
+
+// clearLeftAlone is the source of the evidence for a session that recorded
+// nothing for a long time (leftAlone).
+const clearLeftAlone = "claude-registry"
+
+// conversation is the evidence of the conversation the process holds, by the
+// rules of the guarded restart (claudeRestartConversation): the lifecycle
+// events of this process, which Claude Code's own registry must not
+// contradict; or, for a session left alone (an old enough process, silent
+// for restartAloneAfter, with no work an older event left open), the
+// registry alone. "fresh": nothing was said in it since it began, and it can
+// be resumed. A conversation without a transcript is not fresh in that
+// sense: Claude Code writes none before the first input, and cannot resume
+// it after an update. Its clear command counts as input and loses nothing.
+func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSession, now time.Time) (store.HarnessState, string) {
+	none := store.HarnessState{}
+	evidence, ok, err := r.state.MonitorHarnessState(ctx, found.session.Name, found.pane.ID, "claude", found.session.Created.Unix(), now)
+	if err != nil {
+		return none, "unavailable"
+	}
+	registered, known := claudeRegistered(found.process)
+	held := ""
+	if known {
+		held = ops.UsageID("claude-state-session", r.grant, registered.SessionID)
+	}
+	written := known && r.transcribed(found, registered.SessionID, time.Time{})
+	if ok && evidence.NativeID != "" && evidence.ProcessPID == found.process.pid && evidence.ProcessBirth == found.process.birth {
+		if known && (registered.Status != "" && registered.Status != "idle" || held != evidence.NativeID) {
+			// Claude Code itself does not call the session idle, or the
+			// events are behind the conversation it holds.
+			return none, "busy"
+		}
+		if !evidence.SessionStarted.IsZero() && !evidence.TurnSeen && evidence.State == ops.PaneStateStable &&
+			(!known || written || held == r.receipt.Cleared) {
+			return evidence, "fresh"
+		}
+		return evidence, ""
+	}
+	run := usageMaintenanceRun{executor: r.executor, state: r.state}
+	switch {
+	case run.leftAlone(ctx, found, "claude", now) != "":
+		return none, "recent"
+	case !known:
+		return none, "needs_turn"
+	case registered.Status != "idle":
+		return none, "busy"
+	}
+	evidence = store.HarnessState{ProcessPID: found.process.pid, ProcessBirth: found.process.birth, NativeID: held,
+		State: ops.PaneStateStable, Source: clearLeftAlone}
+	if r.receipt.Cleared == held && !r.transcribed(found, registered.SessionID, time.Unix(0, r.receipt.StartedAt).Add(time.Minute)) {
+		// What this Worker's last clear began, untouched since.
+		return evidence, "fresh"
+	}
+	if !written {
+		return evidence, ""
+	}
+	old, seen, err := run.retained(ctx, found, now)
+	if err != nil {
+		return none, "unavailable"
+	}
+	if seen && old.NativeID == held && old.ProcessBirth == found.process.birth && !old.SessionStarted.IsZero() && !old.TurnSeen {
+		return evidence, "fresh"
+	}
+	return evidence, ""
+}
+
+// transcribed reports whether Claude Code keeps a transcript of the
+// conversation, written to at or after since.
+func (r *usageContextClearRun) transcribed(found monitorSession, id string, since time.Time) bool {
+	dir := openOwnedProc(found.process.pid)
+	if dir == nil {
+		return false
+	}
+	src, ok := procClaudeSrc(dir)
+	_ = dir.Close()
+	if !ok || src.Cwd == "" {
+		return false
+	}
+	written, ok := claudeTranscriptWritten(found.process.profile, src.Cwd, id)
+	return ok && !written.Before(since)
+}
+
+// retained is the state the pane's still kept lifecycle events show.
+func (m *usageMaintenanceRun) retained(ctx context.Context, current monitorSession, now time.Time) (store.HarnessState, bool, error) {
+	state, ok := m.state.(interface {
+		MonitorHarnessStateRetained(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
+	})
+	if !ok {
+		return store.HarnessState{}, false, nil
+	}
+	return state.MonitorHarnessStateRetained(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), now)
 }
 
 // monitorIdleState applies the idle checks to one lifecycle snapshot, so a
@@ -249,7 +346,7 @@ func (e *Executor) monitorIdleState(ctx context.Context, current monitorSession,
 // sameEvidence reports whether nothing happened in the conversation between
 // two snapshots.
 func sameEvidence(a, b store.HarnessState) bool {
-	return a.NativeID == b.NativeID && a.LastEvent.Equal(b.LastEvent) && a.State == b.State &&
+	return a.Source == b.Source && a.NativeID == b.NativeID && a.LastEvent.Equal(b.LastEvent) && a.State == b.State &&
 		a.Reason == b.Reason && a.PendingSchedules == b.PendingSchedules && a.SessionStarted.Equal(b.SessionStarted)
 }
 
@@ -313,7 +410,9 @@ func (r *usageContextClearRun) clear(ctx context.Context) string {
 	if status != "" {
 		return r.finish(ctx, status)
 	}
-	return r.finish(ctx, r.confirm(ctx, checked, evidence.NativeID, sent))
+	status, began := r.confirm(ctx, checked, evidence, sent)
+	r.cleared = began
+	return r.finish(ctx, status)
 }
 
 // submit makes the last re-reads, in this order: the credential generation
@@ -326,8 +425,8 @@ func (r *usageContextClearRun) submit(ctx context.Context, checked monitorSessio
 	if !r.credentials.matches(credentialGeneration(checked.process)) {
 		return time.Time{}, "changed"
 	}
-	final, ok, err := r.state.MonitorHarnessState(ctx, checked.session.Name, checked.pane.ID, "claude", checked.session.Created.Unix(), time.Now())
-	if err != nil || !ok || final.ProcessPID != checked.process.pid || final.ProcessBirth != checked.process.birth || !sameEvidence(evidence, final) {
+	final, reason := r.conversation(ctx, checked, time.Now())
+	if reason != "" || !sameEvidence(evidence, final) {
 		return time.Time{}, "busy"
 	}
 	if status := r.check(ctx); status != "" {
@@ -345,28 +444,60 @@ func (r *usageContextClearRun) submit(ctx context.Context, checked monitorSessio
 
 // confirm accepts only the start of a different conversation that the
 // harness reported as the result of its clear command, in the same attested
-// process, after the keys were sent. A launch or resume, another process
-// generation or a missing start leaves the outcome uncertain. It is never
-// retried automatically.
-func (r *usageContextClearRun) confirm(ctx context.Context, original monitorSession, before string, sent time.Time) string {
+// process, after the keys were sent; it returns that conversation. A launch
+// or resume, another process generation or a missing start leaves the
+// outcome uncertain. A session left alone may have an exporter that reports
+// nothing at all: with complete silence since the keys, Claude Code's own
+// registry names the conversation the same process holds now.
+func (r *usageContextClearRun) confirm(ctx context.Context, original monitorSession, before store.HarnessState, sent time.Time) (string, string) {
 	observe, stop := context.WithTimeout(context.WithoutCancel(ctx), usageContextClearConfirm)
 	defer stop()
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
+	began := ""
 	for {
 		current, reason := locateMonitorProcess(observe, r.host, r.args.Target.WorkerID, r.args.Monitor, true)
 		if reason == "" && current.pane.Same(original.pane) && current.process == original.process {
 			state, found, err := r.state.MonitorHarnessState(observe, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), time.Now())
-			if err == nil && found && state.NativeID != "" && state.NativeID != before && state.StartedByClear &&
+			if err == nil && found && state.NativeID != "" && state.NativeID != before.NativeID && state.StartedByClear &&
 				state.ProcessPID == original.process.pid && state.ProcessBirth == original.process.birth &&
 				!state.SessionStarted.Before(sent) {
-				return "cleared"
+				return "cleared", state.NativeID
+			}
+			if before.Source == clearLeftAlone {
+				began = r.registryCleared(observe, current, before, sent)
 			}
 		}
 		select {
 		case <-observe.Done():
-			return "uncertain"
+			if began != "" {
+				return "cleared", began
+			}
+			return "uncertain", ""
 		case <-tick.C:
 		}
 	}
+}
+
+// registryCleared is the conversation Claude Code's registry names for the
+// process after the keys, when it is another one than before and no
+// lifecycle event was recorded since.
+func (r *usageContextClearRun) registryCleared(ctx context.Context, current monitorSession, before store.HarnessState, sent time.Time) string {
+	quiet, ok := r.state.(interface {
+		MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
+	})
+	if !ok {
+		return ""
+	}
+	if silent, err := quiet.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), sent); err != nil || !silent {
+		return ""
+	}
+	registered, known := claudeRegistered(current.process)
+	if !known || registered.Status != "idle" {
+		return ""
+	}
+	if now := ops.UsageID("claude-state-session", r.grant, registered.SessionID); now != before.NativeID {
+		return now
+	}
+	return ""
 }

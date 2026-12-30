@@ -39,6 +39,10 @@ type UsageMaintenanceReceipt struct {
 	// It is carried on while the receipt names that process. Omitted when
 	// empty, so earlier receipts compare equal.
 	Reopened string `json:",omitempty"`
+	// Cleared is the digest of the conversation a confirmed context clear
+	// began (Conversation is the one it ended). Omitted when empty, so
+	// earlier receipts compare equal.
+	Cleared string `json:",omitempty"`
 }
 
 func (s *Store) UsageMaintenanceReceipt(ctx context.Context, grant, session string) (UsageMaintenanceReceipt, error) {

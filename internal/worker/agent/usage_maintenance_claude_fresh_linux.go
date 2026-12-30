@@ -361,8 +361,16 @@ func claudeProjectDir(cwd string) string {
 // the terminal at its shell. The file must be a regular, non-empty file of
 // the Worker's user.
 func claudeTranscript(profile, cwd, id string) bool {
+	_, ok := claudeTranscriptWritten(profile, cwd, id)
+	return ok
+}
+
+// claudeTranscriptWritten is claudeTranscript with the time the file was
+// last written.
+func claudeTranscriptWritten(profile, cwd, id string) (time.Time, bool) {
+	never := time.Time{}
 	if !filepath.IsAbs(profile) || filepath.Clean(profile) != profile || !filepath.IsAbs(cwd) || len(id) != 36 || !nativeConversationID(id) {
-		return false
+		return never, false
 	}
 	// From the profile directory down, each component is opened by its
 	// name relative to the one before and is never a link: neither the
@@ -371,13 +379,13 @@ func claudeTranscript(profile, cwd, id string) bool {
 	const directory = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
 	at, err := unix.Open(profile, directory, 0)
 	if err != nil {
-		return false
+		return never, false
 	}
 	defer func() { _ = unix.Close(at) }()
 	for _, name := range []string{"projects", claudeProjectDir(filepath.Clean(cwd))} {
 		next, err := unix.Openat(at, name, directory, 0)
 		if err != nil {
-			return false
+			return never, false
 		}
 		_ = unix.Close(at)
 		at = next
@@ -385,14 +393,17 @@ func claudeTranscript(profile, cwd, id string) bool {
 	fd, err := unix.Openat(at, id+".jsonl", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		// Also a file its owner cannot read.
-		return false
+		return never, false
 	}
 	defer func() { _ = unix.Close(fd) }()
 	var info unix.Stat_t
 	if unix.Fstat(fd, &info) != nil {
-		return false
+		return never, false
 	}
-	return info.Mode&unix.S_IFMT == unix.S_IFREG && int(info.Uid) == os.Geteuid() && info.Mode&0o400 != 0 && info.Size > 0
+	if info.Mode&unix.S_IFMT != unix.S_IFREG || int(info.Uid) != os.Geteuid() || info.Mode&0o400 == 0 || info.Size <= 0 {
+		return never, false
+	}
+	return time.Unix(info.Mtim.Unix()), true
 }
 
 // finishFreshClaude follows Claude Code's exit command in a pane that was

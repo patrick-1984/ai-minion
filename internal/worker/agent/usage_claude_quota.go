@@ -57,73 +57,101 @@ func (c *usageInventoryCache) claudeLimits(ctx context.Context, grant, accountID
 	}
 	profiles := c.profileAccounts(grant)
 	active, _ := c.activeProfiles(ctx)
+	// Several profiles can hold the same account. One whose login expired or
+	// that cannot be read now does not hide the others.
+	var failed error
 	for _, p := range active {
-		key := usageAccountProfile{"claude", p.Dir}
-		b, ok := profiles[key]
-		if !ok || b.account.ID != accountID || b.account.Provider != "Anthropic" || b.account.AuthMode != "subscription" ||
-			b.home != p.Home || b.processHome != p.processHome || p.Ambiguous {
+		a, tried, err := c.claudeProfileLimits(ctx, grant, accountID, p, profiles)
+		if !tried {
 			continue
 		}
-		home := p.processHome
-		if p.Home != "" {
-			home = p.Home
+		if err == nil {
+			return a, nil
 		}
-		if !filepath.IsAbs(home) {
-			return empty, nativeFailure{"unsupported", 0}
+		var failure nativeFailure
+		if ctx.Err() != nil {
+			return empty, err
 		}
-		evidence := profileFiles(key, b.home)
-		// A later lease can prove the new generation of a known exact
-		// profile. Keep the new proof local to this query until a normal
-		// inventory scan can independently attribute it to the session.
-		if b.files.first != nil && evidence.first != nil {
-			b.files.first = evidence.first
+		if failed == nil || errors.As(err, &failure) && failure.status == "unavailable" {
+			failed = err
 		}
-		if ctx.Err() != nil || !b.claudeQuotaEvidence(evidence, time.Now()) {
-			continue
-		}
-		stillCurrent := func() bool {
-			return ctx.Err() == nil && b.claudeQuotaEvidence(profileFiles(key, b.home), time.Now())
-		}
-		login, err := claudeQuotaLogin(ctx, p, b.account)
-		if !stillCurrent() {
-			return empty, nativeFailure{"unavailable", 0}
-		}
-		if err != nil {
-			return empty, claudeQuotaFailure(err)
-		}
-		a, err := probeClaudeLimits(ctx, p, home, b.account, login, stillCurrent)
-		if !stillCurrent() {
-			return empty, nativeFailure{"unavailable", 0}
-		}
-		if err != nil {
-			return empty, claudeQuotaFailure(err)
-		}
-		_, err = claudeQuotaLogin(ctx, p, b.account)
-		if !stillCurrent() {
-			return empty, nativeFailure{"unavailable", 0}
-		}
-		if err != nil {
-			return empty, claudeQuotaFailure(err)
-		}
-		// The profile can be switched, the pane closed or the inventory
-		// replaced while the CLI was waiting for its account data.
-		current, _ := c.activeProfiles(ctx)
-		after, ok := c.profileAccounts(grant)[key]
-		if ctx.Err() != nil || !ok || !slices.Contains(current, p) {
-			return empty, nativeFailure{"unavailable", 0}
-		}
-		if after.account.ID != accountID || after.home != b.home || after.processHome != b.processHome ||
-			!strings.EqualFold(b.account.NativeLabel, after.account.NativeLabel) || claudePlanKey(after.account.Plan) != claudePlanKey(b.account.Plan) {
-			return empty, nativeFailure{"account_changed", 0}
-		}
-		if !stillCurrent() {
-			return empty, nativeFailure{"unavailable", 0}
-		}
-		return a, nil
+	}
+	if failed != nil {
+		return empty, failed
 	}
 	// A scan can temporarily miss a pane or return an expired binding.
 	// Neither identifies a replacement account.
 	return empty, nativeFailure{"unavailable", 0}
+}
+
+// claudeProfileLimits reads the limits through one profile. tried is false
+// when the profile is not verified as one of this account.
+func (c *usageInventoryCache) claudeProfileLimits(ctx context.Context, grant, accountID string, p ClaudeUsageProfile,
+	profiles usageAccountProfiles) (account ops.UsageAccount, tried bool, err error) {
+	empty := ops.UsageAccount{}
+	fail := func(status string) (ops.UsageAccount, bool, error) { return empty, true, nativeFailure{status, 0} }
+	key := usageAccountProfile{"claude", p.Dir}
+	b, ok := profiles[key]
+	if !ok || b.account.ID != accountID || b.account.Provider != "Anthropic" || b.account.AuthMode != "subscription" ||
+		b.home != p.Home || b.processHome != p.processHome || p.Ambiguous {
+		return empty, false, nil
+	}
+	home := p.processHome
+	if p.Home != "" {
+		home = p.Home
+	}
+	if !filepath.IsAbs(home) {
+		return fail("unsupported")
+	}
+	evidence := profileFiles(key, b.home)
+	// A later lease can prove the new generation of a known exact
+	// profile. Keep the new proof local to this query until a normal
+	// inventory scan can independently attribute it to the session.
+	if b.files.first != nil && evidence.first != nil {
+		b.files.first = evidence.first
+	}
+	if ctx.Err() != nil || !b.claudeQuotaEvidence(evidence, time.Now()) {
+		return empty, false, nil
+	}
+	stillCurrent := func() bool {
+		return ctx.Err() == nil && b.claudeQuotaEvidence(profileFiles(key, b.home), time.Now())
+	}
+	login, err := claudeQuotaLogin(ctx, p, b.account)
+	if !stillCurrent() {
+		return fail("unavailable")
+	}
+	if err != nil {
+		return empty, true, claudeQuotaFailure(err)
+	}
+	a, err := probeClaudeLimits(ctx, p, home, b.account, login, stillCurrent)
+	if !stillCurrent() {
+		return fail("unavailable")
+	}
+	if err != nil {
+		return empty, true, claudeQuotaFailure(err)
+	}
+	_, err = claudeQuotaLogin(ctx, p, b.account)
+	if !stillCurrent() {
+		return fail("unavailable")
+	}
+	if err != nil {
+		return empty, true, claudeQuotaFailure(err)
+	}
+	// The profile can be switched, the pane closed or the inventory
+	// replaced while the CLI was waiting for its account data.
+	current, _ := c.activeProfiles(ctx)
+	after, ok := c.profileAccounts(grant)[key]
+	if ctx.Err() != nil || !ok || !slices.Contains(current, p) {
+		return fail("unavailable")
+	}
+	if after.account.ID != accountID || after.home != b.home || after.processHome != b.processHome ||
+		!strings.EqualFold(b.account.NativeLabel, after.account.NativeLabel) || claudePlanKey(after.account.Plan) != claudePlanKey(b.account.Plan) {
+		return fail("account_changed")
+	}
+	if !stillCurrent() {
+		return fail("unavailable")
+	}
+	return a, true, nil
 }
 
 func claudeQuotaFailure(err error) nativeFailure {

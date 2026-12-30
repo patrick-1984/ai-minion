@@ -44,6 +44,8 @@ func runClaudeMonitor(ctx context.Context, p monitorProcess, target ops.UsageMon
 		dataHome = filepath.Join(layout.home, ".local", "share")
 	}
 	layout.versions = filepath.Join(dataHome, "claude", "versions")
+	// A workbench profile runs the installation of its common home.
+	layout.useSharedInstall()
 	if p.home != "" && p.home != p.processHome || !ownedMaintenanceDir(layout.home) ||
 		!ownedMaintenanceDir(layout.profile) || !ownedMaintenanceDir(filepath.Dir(layout.bin)) {
 		return refuse, "model_unavailable"
