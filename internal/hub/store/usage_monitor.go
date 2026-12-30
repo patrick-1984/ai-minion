@@ -469,7 +469,8 @@ func (s *Store) ClaimUsageMonitor(ctx context.Context, now time.Time) (job Monit
 		if e != nil {
 			return e
 		}
-		if status == "unavailable" {
+		switch status {
+		case "unavailable":
 			var followed bool
 			if job, followed, e = followMonitor(ctx, tx, job, now); e != nil {
 				return e
@@ -477,7 +478,7 @@ func (s *Store) ClaimUsageMonitor(ctx context.Context, now time.Time) (job Monit
 			if followed {
 				status = ""
 			}
-		} else if status == "" {
+		case "":
 			if e = rememberMonitor(ctx, tx, &job, row); e != nil {
 				return e
 			}

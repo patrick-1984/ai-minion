@@ -691,6 +691,9 @@ func waitReasonText(reason, harness string) string {
 	case "wait_start_model":
 		return "its start command names another model or effort than the session uses now. It restarts once the session uses the ones of its start command"
 	case "wait_start_shape":
+		if harness == "Codex" {
+			return "its terminal's shell is neither bash nor zsh, so Minion cannot see when it is ready for the command that starts Codex again"
+		}
 		return harness + " has not offered its own restart, and its terminal was not started by a command that runs it once and then leaves a login shell, so Minion cannot start it again there. It restarts once " + harness + " offers its restart"
 	case "wait_unused":
 		return "the session has no conversation to resume yet; it updates once it has been used"
