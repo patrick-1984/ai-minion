@@ -203,6 +203,71 @@ func TestNativeUsageWithoutCountersDatesOnlyWhatChanged(t *testing.T) {
 	}
 }
 
+// Two resets of one cycle a second apart can lie on both sides of any
+// rounding, and Claude Code leaves out the last response at times. Neither
+// makes a repeated reading a new one: an idle session's old 31% must not come
+// back over the provider's 21%.
+func TestNativeUsageRedrawIsNoMeasurement(t *testing.T) {
+	now := time.Now().UTC().Truncate(10 * time.Minute)
+	week := (7 * 24 * time.Hour).Milliseconds()
+	boundary := now.Add(24*time.Hour + 5*time.Minute).UnixMilli()
+	api, tokens := new(int64(9938)), &ops.UsageResponseTokens{InputTokens: new(int64(12)), OutputTokens: new(int64(23))}
+	for name, tc := range map[string]struct {
+		first, again ops.UsageCounters
+		last         *ops.UsageResponseTokens
+		lastAgain    *ops.UsageResponseTokens
+		reset        int64
+		used         float64
+		measured     bool
+	}{
+		"reset across a boundary":                    {reset: boundary + 1000, used: 31},
+		"lower value across a boundary":              {reset: boundary + 1000, used: 30},
+		"higher value across a boundary":             {reset: boundary + 1000, used: 32, measured: true},
+		"next cycle":                                 {reset: boundary + week, used: 1, measured: true},
+		"last response left out":                     {first: ops.UsageCounters{APIDurationMS: api}, again: ops.UsageCounters{APIDurationMS: api}, last: tokens, reset: boundary, used: 31},
+		"last response back":                         {first: ops.UsageCounters{APIDurationMS: api}, again: ops.UsageCounters{APIDurationMS: api}, lastAgain: tokens, reset: boundary, used: 31},
+		"cost left out":                              {first: ops.UsageCounters{APIDurationMS: api, CostUSD: new(1.5)}, again: ops.UsageCounters{APIDurationMS: api}, reset: boundary, used: 31},
+		"no counter in common":                       {first: ops.UsageCounters{CostUSD: new(1.5)}, again: ops.UsageCounters{APIDurationMS: api}, reset: boundary, used: 31},
+		"API time moved, last response left out":     {first: ops.UsageCounters{APIDurationMS: api}, again: ops.UsageCounters{APIDurationMS: new(int64(9939))}, last: tokens, reset: boundary, used: 31, measured: true},
+		"another response, the only counter of both": {first: ops.UsageCounters{CostUSD: new(1.5)}, last: tokens, lastAgain: &ops.UsageResponseTokens{InputTokens: new(int64(13))}, reset: boundary, used: 31, measured: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, en := limitsStore(t)
+			id, native := ops.UsageID("acct"), ops.UsageID("native", "convo")
+			save := func(at time.Time, counters ops.UsageCounters, last *ops.UsageResponseTokens, used float64, reset int64) ops.UsageAccount {
+				t.Helper()
+				row := ops.UsageSession{ID: native, NativeID: native, Name: "test", Provider: "Anthropic", AccountID: id, AuthMode: "subscription",
+					Source: "claude-statusline", ObservedAt: at.UnixMilli(), LastResponseUsage: last, UsageCounters: counters}
+				a := ops.UsageAccount{ID: id, Provider: "Anthropic", AuthMode: "subscription", Source: "claude-statusline", ObservedAt: at.UnixMilli(),
+					Windows: []ops.UsageWindow{{Scope: "general", Period: "rolling", DurationMS: &week, UsedPercent: &used, ResetsAt: &reset}}}
+				r := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: at.UnixMilli(), Sessions: []ops.UsageSession{row}, Accounts: []ops.UsageAccount{a}}
+				if err := s.SaveNativeUsageWithClaudeScope(t.Context(), en, r, at, "same"); err != nil {
+					t.Fatal(err)
+				}
+				var raw string
+				var stored ops.UsageAccount
+				if err := s.db.QueryRowContext(t.Context(), "SELECT account FROM usage_native WHERE session_name='test'").Scan(&raw); err != nil {
+					t.Fatal(err)
+				}
+				if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+					t.Fatal(err)
+				}
+				return stored
+			}
+			first := now.Add(-time.Hour)
+			save(first, tc.first, tc.last, 31, boundary-1000)
+			again := save(now, tc.again, tc.lastAgain, tc.used, tc.reset)
+			want, basis := first.UnixMilli(), ""
+			if tc.measured {
+				want, basis = now.UnixMilli(), ops.UsageBasisSession
+			}
+			if w := again.DatedWindows(); len(w) != 1 || w[0].MeasuredAt != want || w[0].Basis != basis {
+				t.Fatalf("the second line dated its reading %d ms after the first, basis %q; want %d ms", w[0].MeasuredAt-first.UnixMilli(), w[0].Basis, want-first.UnixMilli())
+			}
+		})
+	}
+}
+
 // A Claude run that ends inside a live pane (SessionEnd) is reported as
 // stopped; a resume of the same run (a later SessionStart) is running again.
 func TestNativeUsageMarksAClaudeRunStoppedBySessionEnd(t *testing.T) {
@@ -253,8 +318,12 @@ func TestNativeUsageMarksAClaudeRunStoppedBySessionEnd(t *testing.T) {
 		row.MonitorBinding, row.MonitorSeat = ops.UsageID("new process"), ops.UsageID("same seat")
 		row.MonitorConversation = ops.UsageID("usage-monitor-conversation", "claude", "next")
 	}
-	if got := read(end.Add(2 * time.Second)); got.StoppedAt != nil || got.MonitorBinding != ops.UsageID("new process") {
-		t.Fatalf("the end of the previous run stopped the live replacement: %+v", got)
+	// The replacement is not that run: with its identity and time the Hub
+	// would take the row for one from before what it already knows.
+	replaced := end.Add(2 * time.Second)
+	if got := read(replaced); got.StoppedAt != nil || got.MonitorBinding != ops.UsageID("new process") || got.MonitorSeat != ops.UsageID("same seat") ||
+		got.NativeID != "" || got.APIDurationMS != nil || got.ObservedAt != replaced.UnixMilli() {
+		t.Fatalf("the previous run was taken for the live replacement: %+v", got)
 	}
 	live = func(*ops.UsageSession) {}
 	event("session_started", end.Add(10*time.Second))

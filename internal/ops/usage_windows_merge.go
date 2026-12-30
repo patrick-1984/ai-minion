@@ -71,13 +71,16 @@ func rankWindow(w UsageWindow, now int64) windowRank {
 	return r
 }
 
+const resetSlotMS = int64(10 * time.Minute / time.Millisecond)
+
 // resetSlot rounds a reset time: replies of one cycle can differ by a second.
+// It orders readings. Whether two are of one cycle is SameUsageCycle: a second
+// can also lie on both sides of a rounding boundary.
 func resetSlot(w UsageWindow) int64 {
 	if w.ResetsAt == nil {
 		return 0
 	}
-	const slot = int64(10 * time.Minute / time.Millisecond)
-	return (*w.ResetsAt + slot/2) / slot
+	return (*w.ResetsAt + resetSlotMS/2) / resetSlotMS
 }
 
 func (a windowRank) compare(b windowRank) int {
@@ -243,8 +246,19 @@ func UndatedUsageWindows(windows []UsageWindow) []UsageWindow {
 
 // SameUsageValue reports whether two readings say the same about one window.
 func SameUsageValue(a, b UsageWindow) bool {
-	return windowKey(a) == windowKey(b) && a.UsedPercent != nil && b.UsedPercent != nil && *a.UsedPercent == *b.UsedPercent &&
-		(a.ResetsAt == nil) == (b.ResetsAt == nil) && resetSlot(a) == resetSlot(b)
+	return SameUsageCycle(a, b) && a.UsedPercent != nil && b.UsedPercent != nil && *a.UsedPercent == *b.UsedPercent
+}
+
+// SameUsageCycle reports whether two readings are of the same cycle of one
+// window.
+func SameUsageCycle(a, b UsageWindow) bool {
+	if windowKey(a) != windowKey(b) {
+		return false
+	}
+	if a.ResetsAt == nil || b.ResetsAt == nil {
+		return a.ResetsAt == nil && b.ResetsAt == nil
+	}
+	return max(*a.ResetsAt, *b.ResetsAt)-min(*a.ResetsAt, *b.ResetsAt) < resetSlotMS
 }
 
 // DateClaudeWindows dates every window of a new reading and records what the
@@ -301,8 +315,12 @@ func repeatsWindow(old, w UsageWindow, account bool) bool {
 	if old.UsedPercent == nil || w.UsedPercent == nil {
 		return w.UsedPercent == nil
 	}
+	same := SameUsageCycle(old, w)
 	if account {
-		return *old.UsedPercent == *w.UsedPercent && resetSlot(old) == resetSlot(w)
+		return same && *old.UsedPercent == *w.UsedPercent
 	}
-	return cmp.Or(cmp.Compare(resetSlot(w), resetSlot(old)), cmp.Compare(*w.UsedPercent, *old.UsedPercent)) <= 0
+	if same {
+		return *w.UsedPercent <= *old.UsedPercent
+	}
+	return resetSlot(w) < resetSlot(old)
 }
