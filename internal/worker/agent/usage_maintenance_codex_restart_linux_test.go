@@ -571,6 +571,15 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 	direct := srv.NewSession("codex-direct", append(append([]string(nil), env...), launcher)...)
 	srv.WaitFor(direct, "Codex fixture ", 5*time.Second)
 
+	// A shell without a line editor never shows that it is at its prompt:
+	// Codex is not asked to leave.
+	plain := srv.NewSession("codex-sh", append(append([]string(nil), env...), "/bin/sh", "-i")...)
+	srv.WaitFor(plain, "$", 5*time.Second)
+	srv.SendKeys(plain, launcher, "Enter")
+	srv.WaitFor(plain, "Codex fixture ", 5*time.Second)
+	// A shell that goes on with a builtin once Codex has left.
+	readPane, _ := start("codex-read", launcher+`; read -r answer; echo "read:<$answer>"`)
+
 	// Unverified: the signature check of the installed release fails.
 	verifier := verifyCodexStandaloneAsset
 	verifyCodexStandaloneAsset = func(ctx context.Context, version, name string, hash [sha256.Size]byte, file *os.File) bool {
@@ -595,6 +604,10 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 		t.Fatalf("pane program = %+v (quits %d)", got, quits())
 	}
 
+	if got := call("codex-sh"); got.Status != "installed" || got.Detail != "" || got.Reason != "wait_start_shape" || quits() != 0 {
+		t.Fatalf("shell without a line editor = %+v (quits %d)", got, quits())
+	}
+
 	// Replaced between the checks and the keys: the old Codex ends and a
 	// new one starts in the same shell before the final check.
 	replaced := false
@@ -613,6 +626,14 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 	if !replaced || got.Status != "installed" || quits() != 0 {
 		t.Fatalf("replaced Codex = %+v (replaced %v, quits %d)", got, replaced, quits())
 	}
+
+	// Codex leaves, and the same idle shell without a child reads an answer:
+	// that is no prompt, and nothing is typed into it.
+	if got := call("codex-read"); got.Status != "uncertain" || quits() != 1 {
+		t.Fatalf("shell that reads an answer = %+v (quits %d)", got, quits())
+	}
+	srv.SendKeys(readPane, "mine", "Enter")
+	srv.WaitFor(readPane, "read:<mine>", 5*time.Second)
 }
 
 // A preview-only Worker still receives the Hub's switch: harness_updates

@@ -1027,7 +1027,7 @@ The maintenance of a managed Codex monitor SHALL ask for the vendor's updater (`
 
 ### Requirement: Restart an idle managed Codex on the installed version
 
-A managed Codex on an older release SHALL be restarted only when provably idle in an unattended, shared, single-pane session with an empty editor and lifecycle evidence of the same conversation, under the store write lock. It leaves with /quit; a shell resumes the conversation (an interactive shell with the verified launcher, or the login shell a fresh start script execs with that script's own invocation), or tmux reruns a start command that resumes it.
+A managed Codex on an older release SHALL be restarted only when provably idle in an unattended, shared, single-pane session with an empty editor and lifecycle evidence of the same conversation, under the store write lock. It leaves with /quit; a shell resumes the conversation (an interactive bash or zsh, only at its prompt, with the verified launcher, or the login shell a fresh start script execs with that script's own invocation), or tmux reruns a start command that resumes it.
 
 #### Scenario: Resume the same conversation on the new version
 
@@ -1058,8 +1058,8 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 #### Scenario: Type nothing into an unverified, replaced or differently scoped Codex
 
-- **WHEN** the installed release fails its signature check, the Codex process is replaced between the checks and the keys, or the original launch set a profile the shell would not set again
-- **THEN** nothing is typed and the result is installed, with the manual-restart reason for the scoped launch
+- **WHEN** the installed release fails its signature check, the Codex process is replaced between the checks and the keys, the original launch set a profile the shell would not set again, or the interactive shell has no line editor
+- **THEN** nothing is typed and the result is installed, with the manual-restart reason for the scoped launch; a bash or zsh that after /quit is not at its prompt (canonical mode and echo off, for example a read builtin) gets no further keys and the result is uncertain
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
 

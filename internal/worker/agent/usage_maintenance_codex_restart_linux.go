@@ -264,6 +264,11 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 			func() bool { return shellGivesProfile(paneProc.PID, current.process) }, plan.conversation); reason != "" {
 			return refuse(reason)
 		}
+		if plan.shell.Command != "bash" && plan.shell.Command != "zsh" {
+			// Such a shell never shows that it is at its prompt
+			// (codexShellReady): Codex would leave and not come back.
+			return refuse("wait_start_shape")
+		}
 		plan.args = append([]string{launcher, "resume", plan.conversation}, typed...)
 		// Every word was checked above; the terminal host checks the line
 		// with the same function, so it cannot refuse it after /quit.
@@ -1026,7 +1031,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	if err != nil {
 		return result
 	}
-	if !shared(ctx, checked.session.Name) || !plan.respawn && !shellWaiting(ctx, plan) || plan.respawn && !paneStartFinished(ctx, plan.paneStart()) {
+	if !shared(ctx, checked.session.Name) || !m.codexShellReady(ctx, plan) {
 		release()
 		return result
 	}
@@ -1058,7 +1063,7 @@ func (m *usageMaintenanceRun) awaitCodexExit(ctx context.Context, original monit
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if agentdetect.ProcessBirth(original.process.pid) != original.process.birth && (plan.respawn && paneStartFinished(wait, plan.paneStart()) || !plan.respawn && shellWaiting(wait, plan)) {
+		if agentdetect.ProcessBirth(original.process.pid) != original.process.birth && m.codexShellReady(wait, plan) {
 			return true
 		}
 		select {
@@ -1067,6 +1072,20 @@ func (m *usageMaintenanceRun) awaitCodexExit(ctx context.Context, original monit
 		case <-tick.C:
 		}
 	}
+}
+
+// codexShellReady: what Codex left in the pane can start it again. The
+// start script of a respawn plan has finished; otherwise the shell waits
+// (shellWaiting), and an interactive shell that a person typed Codex into
+// also shows that it is at its prompt, by the evidence of a plain shell with
+// Claude Code (claudeFreshStart.shellPrompt): "codex; read answer" leaves
+// the same idle shell without a child, and its read would take the line. A
+// fresh start's script ends in exec of the login shell instead.
+func (m *usageMaintenanceRun) codexShellReady(ctx context.Context, plan codexRestartPlan) bool {
+	if plan.respawn {
+		return paneStartFinished(ctx, plan.paneStart())
+	}
+	return shellWaiting(ctx, plan) && claudeFreshStart{shell: plan.shell, plain: !plan.fresh}.shellPrompt(ctx, m.host)
 }
 
 // shellWaiting: the same interactive shell is the pane's foreground, in the
