@@ -439,16 +439,21 @@ type claudePlanLimits struct {
 	} `json:"seven_day_breakdown"`
 }
 
+// claudeAnswerKept is longer than Claude Code returns its copy of an answer
+// (about a minute).
+const claudeAnswerKept = 2 * time.Minute
+
 // measuredAt is when the provider answered, zero when the reply does not say
-// so or the clocks disagree. A date still to come is not moved to now: the
-// same cached answer would then look newer each time it is read.
+// so. A date that cannot be right (still to come: the clocks disagree) is
+// replaced by the earliest time the answer can be from, never by now: that
+// would make an old copy look newer than a reading with a good date.
 func (l claudePlanLimits) measuredAt(now time.Time) int64 {
-	if l.Breakdown == nil {
+	if l.Breakdown == nil || l.Breakdown.AsOf == "" {
 		return 0
 	}
 	at, err := time.Parse(time.RFC3339Nano, l.Breakdown.AsOf)
 	if err != nil || at.UnixMilli() <= 0 || at.After(now) {
-		return 0
+		return now.Add(-claudeAnswerKept).UnixMilli()
 	}
 	return at.UnixMilli()
 }
@@ -479,9 +484,9 @@ func claudePlanWindows(data claudePlanUsage, now time.Time) []ops.UsageWindow {
 		}
 		if hours > 0 {
 			row.DurationMS = new((time.Duration(hours) * time.Hour).Milliseconds())
-			if row.ResetsAt != nil && measured < *row.ResetsAt-*row.DurationMS {
-				// This cycle began after that answer.
-				row.MeasuredAt = 0
+			if row.ResetsAt != nil && measured > 0 {
+				// A cycle that began after that date was measured since it began.
+				row.MeasuredAt = max(measured, min(*row.ResetsAt-*row.DurationMS, now.Add(-claudeAnswerKept).UnixMilli()))
 			}
 		}
 		result = append(result, row)

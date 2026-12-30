@@ -321,7 +321,7 @@ A compatible Worker SHALL obtain structured Claude Code quota only for a current
 #### Scenario: Project only usable subscription windows
 
 - **WHEN** the detached response provides recognized subscription windows with zero, exhausted or unknown-reset readings
-- **THEN** the Worker keeps measured percentages and usable future resets, leaves missing resets and pace unknown, and drops other provider content. A provider date that is still to come, or older than the cycle of a window, leaves that window undated
+- **THEN** the Worker keeps measured percentages and usable future resets, leaves missing resets and pace unknown, and drops other provider content. A provider date that is still to come counts as two minutes old, and one from before the cycle of a window as the start of that cycle
 
 [Source](../../../internal/worker/agent/usage_claude_quota.go) · [TestClaudeQuotaControlExchange](../../../internal/worker/agent/usage_claude_quota_test.go)
 

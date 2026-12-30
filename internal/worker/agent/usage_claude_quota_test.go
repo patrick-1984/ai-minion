@@ -198,10 +198,10 @@ func TestClaudeQuotaCarriesTheProviderDate(t *testing.T) {
 		"fresh":                  {now.Add(-60 * time.Millisecond).UTC().Format(time.RFC3339Nano), now.UnixMilli() - 60},
 		"from the reader's copy": {now.Add(-55 * time.Second).UTC().Format(time.RFC3339Nano), now.UnixMilli() - 55000},
 		"hours old":              {now.Add(-3 * time.Hour).UTC().Format(time.RFC3339Nano), now.UnixMilli() - 3*time.Hour.Milliseconds()},
-		"Worker clock behind":    {now.Add(4 * time.Second).UTC().Format(time.RFC3339Nano), 0},
-		"clocks disagree":        {now.Add(5 * time.Minute).UTC().Format(time.RFC3339Nano), 0},
+		"Worker clock behind":    {now.Add(4 * time.Second).UTC().Format(time.RFC3339Nano), now.Add(-claudeAnswerKept).UnixMilli()},
+		"clocks disagree":        {now.Add(5 * time.Minute).UTC().Format(time.RFC3339Nano), now.Add(-claudeAnswerKept).UnixMilli()},
 		"no date":                {"", 0},
-		"unreadable":             {"yesterday", 0},
+		"unreadable":             {"yesterday", now.Add(-claudeAnswerKept).UnixMilli()},
 	} {
 		t.Run(name, func(t *testing.T) {
 			var data claudePlanUsage
@@ -239,10 +239,35 @@ func TestClaudeQuotaDatesOnlyWindowsOfARunningCycle(t *testing.T) {
 	for _, w := range windows {
 		want := asOf.UnixMilli()
 		if *w.DurationMS == (5 * time.Hour).Milliseconds() {
-			want = 0 // began an hour ago
+			want = now.Add(-time.Hour).UnixMilli() // began then
 		}
 		if w.MeasuredAt != want {
 			t.Errorf("%s %d ms dated %d, want %d", w.Scope, *w.DurationMS, w.MeasuredAt, want)
+		}
+	}
+}
+
+// An answer whose date cannot be right is not newer than what another reading
+// with a good date said a minute ago, however often its copy is read.
+func TestClaudeQuotaWrongDateReplacesNoNewerReading(t *testing.T) {
+	now := time.UnixMilli(1798650000000)
+	at := func(d time.Duration) string { return now.Add(d).UTC().Format(time.RFC3339Nano) }
+	for name, asOf := range map[string]string{"still to come": at(45 * time.Second), "before the cycle": at(-3 * time.Hour), "unreadable": "soon"} {
+		data := claudePlanUsage{Available: true, Limits: claudePlanLimits{Five: &claudePlanWindow{Utilization: new(31.0), Reset: new(at(4 * time.Hour))}}}
+		data.Limits.Breakdown = &struct {
+			AsOf string `json:"as_of"`
+		}{asOf}
+		prior := ops.UsageAccount{ID: ops.UsageID("acct"), Provider: "Anthropic", AuthMode: "subscription", Source: "claude-usage",
+			ObservedAt: now.Add(-time.Minute).UnixMilli(), Windows: claudePlanWindows(data, now)}
+		prior.Windows[0].MeasuredAt, prior.Windows[0].Basis, prior.Windows[0].UsedPercent = prior.ObservedAt, ops.UsageBasisAccount, new(21.0)
+		for _, later := range []time.Duration{0, 20 * time.Second} {
+			when := now.Add(later)
+			a := prior
+			a.ObservedAt, a.Windows = when.UnixMilli(), claudePlanWindows(data, when)
+			ops.DateClaudeWindows(&a, &prior, true)
+			if got := ops.MergeUsageWindows(when, prior.DatedWindows(), a.DatedWindows()); len(got) != 1 || *got[0].UsedPercent != 21 {
+				t.Fatalf("%s, read after %v: %+v; want the 21%% measured a minute before", name, later, got)
+			}
 		}
 	}
 }

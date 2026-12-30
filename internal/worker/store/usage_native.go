@@ -288,7 +288,8 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 		return err
 	}
 	known := map[string]string{}
-	runs := map[string]int{}              // native run of each requested session without a live harness process
+	runs := map[string]int{}              // native run of each requested session
+	live := map[int]ops.UsageSession{}    // sessions whose harness process this report attests, as reported
 	sessionAccount := map[string]string{} // the account each native session finally has
 	accountRows := map[string]ops.UsageAccount{}
 	for _, a := range report.Accounts {
@@ -380,12 +381,9 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 		n.MonitorBinding = base.MonitorBinding
 		n.MonitorSeat, n.MonitorConversation = base.MonitorSeat, base.MonitorConversation
 		report.Sessions[idx] = n
-		if base.MonitorBinding == "" {
-			// A harness process attested in this very report is live. The
-			// end of a run says nothing about it: it was started after that
-			// run, or began another conversation, and has not drawn a
-			// status line of its own yet.
-			runs[n.NativeID] = idx
+		runs[n.NativeID] = idx
+		if base.MonitorBinding != "" {
+			live[idx] = base
 		}
 		known[n.NativeID] = base.ID
 		sessionAccount[n.NativeID] = n.AccountID
@@ -424,7 +422,7 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 	if err != nil {
 		return err
 	}
-	if err := s.markStoppedRuns(ctx, report, runs); err != nil {
+	if err := s.markStoppedRuns(ctx, report, runs, live); err != nil {
 		return err
 	}
 	mergeSessionLimits(accountRows, time.UnixMilli(report.ObservedAt))
@@ -501,7 +499,12 @@ func contradicted(runs []ops.UsageSession, n, base ops.UsageSession, now int64) 
 // markStoppedRuns ends the Claude run of a session whose SessionEnd hook was
 // observed after its last status line, and that no later SessionStart (a
 // resume) reopened. The pane can outlive the run; the run is still over.
-func (s *Store) markStoppedRuns(ctx context.Context, report *ops.UsageReport, runs map[string]int) error {
+//
+// A harness process attested in this very report (live) is not that run: it
+// was started after it, or began another conversation, and has not drawn a
+// status line of its own yet. Its row is the one of the process, without the
+// metrics, the identity and the time of the run before it.
+func (s *Store) markStoppedRuns(ctx context.Context, report *ops.UsageReport, runs map[string]int, live map[int]ops.UsageSession) error {
 	if len(runs) == 0 {
 		return nil
 	}
@@ -535,6 +538,10 @@ func (s *Store) markStoppedRuns(ctx context.Context, report *ops.UsageReport, ru
 		row := &report.Sessions[idx]
 		// A status line drawn well after the stop belongs to a resumed run.
 		if row.StartedAt == nil || stopped.Int64 < *row.StartedAt || row.ObservedAt > stopped.Int64+5000 {
+			continue
+		}
+		if process, ok := live[idx]; ok {
+			*row = process
 			continue
 		}
 		at := stopped.Int64
@@ -635,10 +642,8 @@ func keepLimitsTime(ctx context.Context, tx *sql.Tx, row ops.UsageSession, a *op
 	}
 	// A new API response of a session the Worker already follows dates its
 	// limits. The first sight of a session does not: it may have been idle.
-	activity, ok := apiActivity(row)
-	before, known := apiActivity(old)
-	counted := ok && known
-	if counted && activity != before {
+	active, counted := apiActivity(old, row)
+	if active {
 		for i := range a.Windows {
 			a.Windows[i].MeasuredAt, a.Windows[i].Basis = a.ObservedAt, ops.UsageBasisSession
 		}
@@ -653,6 +658,11 @@ func keepLimitsTime(ctx context.Context, tx *sql.Tx, row ops.UsageSession, a *op
 	prior := ops.UndatedUsageWindows(previous.Windows)
 	shown := ops.MergeUsageWindows(at, prior)
 	saysMore := func(w ops.UsageWindow) bool {
+		for _, p := range prior {
+			if ops.SameUsageCycle(p, w) {
+				w.ResetsAt = p.ResetsAt
+			}
+		}
 		return slices.ContainsFunc(ops.MergeUsageWindows(at, prior, ops.UndatedUsageWindows([]ops.UsageWindow{w})), func(merged ops.UsageWindow) bool {
 			return merged.UsedPercent != nil &&
 				!slices.ContainsFunc(shown, func(s ops.UsageWindow) bool { return ops.SameUsageValue(s, merged) })
@@ -680,19 +690,28 @@ func keepLimitsTime(ctx context.Context, tx *sql.Tx, row ops.UsageSession, a *op
 	return nil
 }
 
-// apiActivity is what changes only when a session receives an API response.
+// apiActivity compares what changes only when a session receives an API
+// response, in two of its status lines: active when one of these counters
+// moved, counted when both lines have one of them. A counter that only one
+// line has says nothing: Claude Code leaves out the last response at times.
 // The wall-clock duration grows while idle and is not part of it.
-func apiActivity(s ops.UsageSession) (string, bool) {
-	if s.APIDurationMS == nil && s.EstimatedCostUSD == nil && s.CostUSD == nil && s.LastResponseUsage == nil {
-		return "", false
+func apiActivity(old, now ops.UsageSession) (active, counted bool) {
+	compare := func(known, same bool) {
+		counted = counted || known
+		active = active || known && !same
 	}
-	b, err := json.Marshal(struct {
-		API      *int64                   `json:"a"`
-		Cost     *float64                 `json:"c"`
-		Reported *float64                 `json:"r"`
-		Last     *ops.UsageResponseTokens `json:"l"`
-	}{s.APIDurationMS, s.EstimatedCostUSD, s.CostUSD, s.LastResponseUsage})
-	return string(b), err == nil
+	tokens := func(a, b *int64) { compare(a != nil && b != nil, a != nil && b != nil && *a == *b) }
+	cost := func(a, b *float64) { compare(a != nil && b != nil, a != nil && b != nil && *a == *b) }
+	tokens(old.APIDurationMS, now.APIDurationMS)
+	cost(old.EstimatedCostUSD, now.EstimatedCostUSD)
+	cost(old.CostUSD, now.CostUSD)
+	if a, b := old.LastResponseUsage, now.LastResponseUsage; a != nil && b != nil {
+		tokens(a.InputTokens, b.InputTokens)
+		tokens(a.OutputTokens, b.OutputTokens)
+		tokens(a.CacheReadTokens, b.CacheReadTokens)
+		tokens(a.CacheWriteTokens, b.CacheWriteTokens)
+	}
+	return active, counted
 }
 
 // keepClaudeWindows merges the account windows that the newest status lines
