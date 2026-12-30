@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -142,6 +143,66 @@ func TestNativeUsageClaudeRedrawWithoutWindowsKeepsObservationTime(t *testing.T)
 	read(changed, changed.UnixMilli())
 }
 
+// Without API counters only a window that says something new dates itself.
+// Claude Code reports the reset of one cycle a second apart from reply to
+// reply, and one window can move while another stays.
+func TestNativeUsageWithoutCountersDatesOnlyWhatChanged(t *testing.T) {
+	s, en := limitsStore(t)
+	now := time.Now().UTC().Truncate(10 * time.Minute)
+	first := now.Add(-time.Hour)
+	five, week := (5 * time.Hour).Milliseconds(), (7 * 24 * time.Hour).Milliseconds()
+	weekReset, fiveReset := now.Add(24*time.Hour).UnixMilli(), now.Add(time.Hour).UnixMilli()
+	id, native := ops.UsageID("acct"), ops.UsageID("native", "convo")
+	window := func(duration int64, used float64, reset int64) ops.UsageWindow {
+		return ops.UsageWindow{Scope: "general", Period: "rolling", DurationMS: &duration, UsedPercent: &used, ResetsAt: &reset}
+	}
+	save := func(at time.Time, windows ...ops.UsageWindow) ops.UsageAccount {
+		t.Helper()
+		row := ops.UsageSession{ID: native, NativeID: native, Name: "test", Provider: "Anthropic", AccountID: id, AuthMode: "subscription",
+			Source: "claude-statusline", ObservedAt: at.UnixMilli()}
+		a := ops.UsageAccount{ID: id, Provider: "Anthropic", AuthMode: "subscription", Source: "claude-statusline", ObservedAt: at.UnixMilli(), Windows: windows}
+		r := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: at.UnixMilli(), Sessions: []ops.UsageSession{row}, Accounts: []ops.UsageAccount{a}}
+		if err := s.SaveNativeUsageWithClaudeScope(t.Context(), en, r, at, "same"); err != nil {
+			t.Fatal(err)
+		}
+		var raw string
+		var stored ops.UsageAccount
+		if err := s.db.QueryRowContext(t.Context(), "SELECT account FROM usage_native WHERE session_name='test'").Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := json.Unmarshal([]byte(raw), &stored); err != nil {
+			t.Fatal(err)
+		}
+		return stored
+	}
+	save(first, window(week, 31, weekReset), window(five, 3, fiveReset))
+	repeat := save(now.Add(-2*time.Minute), window(week, 31, weekReset+1000), window(five, 3, fiveReset-1000))
+	if repeat.ObservedAt != first.UnixMilli() || repeat.Windows[0].Basis != "" || repeat.Windows[1].Basis != "" {
+		t.Fatalf("a reset one second later dated a repeated reading %d ms later: %+v", repeat.ObservedAt-first.UnixMilli(), repeat.Windows)
+	}
+	changed := save(now, window(week, 31, weekReset), window(five, 4, fiveReset))
+	short, weekly := changed.Windows[0], changed.Windows[1]
+	if *short.UsedPercent != 4 || short.MeasuredAt != now.UnixMilli() || short.Basis != ops.UsageBasisSession {
+		t.Fatalf("the window that moved was not measured now: %+v", short)
+	}
+	if weekly.MeasuredAt != first.UnixMilli() || weekly.Basis != "" {
+		t.Fatalf("the window that did not move lost its age: %+v, want %d", weekly, first.UnixMilli())
+	}
+	// The provider said 21% in between. The old 31% must not come back.
+	corrected := window(week, 21, weekReset)
+	corrected.Basis, corrected.MeasuredAt = ops.UsageBasisAccount, now.Add(-40*time.Minute).UnixMilli()
+	for _, w := range ops.MergeUsageWindows(now, []ops.UsageWindow{corrected}, changed.DatedWindows()) {
+		if *w.DurationMS == week && *w.UsedPercent != 21 {
+			t.Fatalf("a repeated session reading replaced the provider's correction: %v%% used", *w.UsedPercent)
+		}
+	}
+	// Once dated, an unchanged window keeps that date and its basis.
+	again := save(now.Add(time.Minute), window(week, 31, weekReset+1000), window(five, 4, fiveReset+1000))
+	if w := again.Windows[0]; w.MeasuredAt != now.UnixMilli() || w.Basis != ops.UsageBasisSession {
+		t.Fatalf("a repeat changed the date of a measured window: %+v", w)
+	}
+}
+
 // A Claude run that ends inside a live pane (SessionEnd) is reported as
 // stopped; a resume of the same run (a later SessionStart) is running again.
 func TestNativeUsageMarksAClaudeRunStoppedBySessionEnd(t *testing.T) {
@@ -162,10 +223,12 @@ func TestNativeUsageMarksAClaudeRunStoppedBySessionEnd(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	live := func(*ops.UsageSession) {}
 	read := func(now time.Time) ops.UsageSession {
 		t.Helper()
 		started := at.Add(-time.Hour).UnixMilli()
 		report := ops.UsageReport{Version: 1, ObservedAt: now.UnixMilli(), Complete: true, Sessions: []ops.UsageSession{{ID: ops.UsageID("host", "wb-2"), Name: "wb-2", AuthMode: "unknown", Source: "session-host", StartedAt: &started, ObservedAt: now.UnixMilli()}}}
+		live(&report.Sessions[0])
 		if err := s.NativeUsage(ctx, &report, 0); err != nil {
 			t.Fatal(err)
 		}
@@ -183,6 +246,17 @@ func TestNativeUsageMarksAClaudeRunStoppedBySessionEnd(t *testing.T) {
 	if got.StoppedAt == nil || *got.StoppedAt != end.UnixMilli() || got.ObservedAt < end.UnixMilli() {
 		t.Fatalf("SessionEnd must stop the run: %+v", got)
 	}
+	// Claude Code was started again in the same pane. Until its first status
+	// line the ended run is still the newest document of this session.
+	live = func(row *ops.UsageSession) {
+		row.Harness, row.Provider, row.AuthMode, row.AccountID = "claude", "Anthropic", "subscription", ops.UsageID("acct")
+		row.MonitorBinding, row.MonitorSeat = ops.UsageID("new process"), ops.UsageID("same seat")
+		row.MonitorConversation = ops.UsageID("usage-monitor-conversation", "claude", "next")
+	}
+	if got := read(end.Add(2 * time.Second)); got.StoppedAt != nil || got.MonitorBinding != ops.UsageID("new process") {
+		t.Fatalf("the end of the previous run stopped the live replacement: %+v", got)
+	}
+	live = func(*ops.UsageSession) {}
 	event("session_started", end.Add(10*time.Second))
 	if got := read(end.Add(11 * time.Second)); got.StoppedAt != nil {
 		t.Fatal("a resumed run is running again")

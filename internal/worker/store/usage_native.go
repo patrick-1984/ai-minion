@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -289,7 +288,7 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 		return err
 	}
 	known := map[string]string{}
-	runs := map[string]int{}              // native run shown for each requested session
+	runs := map[string]int{}              // native run of each requested session without a live harness process
 	sessionAccount := map[string]string{} // the account each native session finally has
 	accountRows := map[string]ops.UsageAccount{}
 	for _, a := range report.Accounts {
@@ -381,7 +380,13 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 		n.MonitorBinding = base.MonitorBinding
 		n.MonitorSeat, n.MonitorConversation = base.MonitorSeat, base.MonitorConversation
 		report.Sessions[idx] = n
-		runs[n.NativeID] = idx
+		if base.MonitorBinding == "" {
+			// A harness process attested in this very report is live. The
+			// end of a run says nothing about it: it was started after that
+			// run, or began another conversation, and has not drawn a
+			// status line of its own yet.
+			runs[n.NativeID] = idx
+		}
 		known[n.NativeID] = base.ID
 		sessionAccount[n.NativeID] = n.AccountID
 		if account.Valid && !conflict {
@@ -630,36 +635,46 @@ func keepLimitsTime(ctx context.Context, tx *sql.Tx, row ops.UsageSession, a *op
 	}
 	// A new API response of a session the Worker already follows dates its
 	// limits. The first sight of a session does not: it may have been idle.
-	measured := func() error {
+	activity, ok := apiActivity(row)
+	before, known := apiActivity(old)
+	counted := ok && known
+	if counted && activity != before {
 		for i := range a.Windows {
 			a.Windows[i].MeasuredAt, a.Windows[i].Basis = a.ObservedAt, ops.UsageBasisSession
 		}
 		return nil
 	}
-	activity, ok := apiActivity(row)
-	before, known := apiActivity(old)
-	if ok && known {
-		if activity != before {
-			return measured()
-		}
-	} else {
-		// A missing counter cannot attest a new response. A newly measured
-		// window still can. Compare the same set of windows at the same time
-		// to avoid treating expiry or a subset of old data as a measurement.
-		at := time.UnixMilli(a.ObservedAt)
-		before := ops.UndatedUsageWindows(previous.Windows)
-		if !reflect.DeepEqual(ops.MergeUsageWindows(at, before), ops.MergeUsageWindows(at, before, a.Windows)) {
-			return measured()
-		}
+	// A missing counter cannot attest a new response. A window that says
+	// more than the stored ones still can, for itself alone: every other
+	// window keeps the age it had. Compare what the merged windows say, at
+	// one time: expiry, a subset of old data or a reset reported a second
+	// apart is no measurement.
+	at := time.UnixMilli(a.ObservedAt)
+	prior := ops.UndatedUsageWindows(previous.Windows)
+	shown := ops.MergeUsageWindows(at, prior)
+	saysMore := func(w ops.UsageWindow) bool {
+		return slices.ContainsFunc(ops.MergeUsageWindows(at, prior, ops.UndatedUsageWindows([]ops.UsageWindow{w})), func(merged ops.UsageWindow) bool {
+			return merged.UsedPercent != nil &&
+				!slices.ContainsFunc(shown, func(s ops.UsageWindow) bool { return ops.SameUsageValue(s, merged) })
+		})
 	}
+	measured := false
 	for i := range a.Windows {
-		for _, w := range previous.Windows {
-			if w.MeasuredAt <= a.ObservedAt && ops.SameUsageValue(w, a.Windows[i]) {
-				a.Windows[i].MeasuredAt, a.Windows[i].Basis = w.MeasuredAt, w.Basis
+		w := &a.Windows[i]
+		if !counted && saysMore(*w) {
+			w.MeasuredAt, w.Basis, measured = a.ObservedAt, ops.UsageBasisSession, true
+			continue
+		}
+		if previous.ObservedAt <= a.ObservedAt {
+			w.MeasuredAt = previous.ObservedAt
+		}
+		for _, p := range previous.Windows {
+			if p.MeasuredAt > 0 && p.MeasuredAt <= a.ObservedAt && ops.SameUsageValue(p, *w) {
+				w.MeasuredAt, w.Basis = p.MeasuredAt, p.Basis
 			}
 		}
 	}
-	if previous.ObservedAt > 0 && previous.ObservedAt < a.ObservedAt {
+	if !measured && previous.ObservedAt > 0 && previous.ObservedAt < a.ObservedAt {
 		a.ObservedAt = previous.ObservedAt
 	}
 	return nil

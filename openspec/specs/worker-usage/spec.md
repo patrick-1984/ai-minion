@@ -222,8 +222,8 @@ The Worker SHALL preserve the source, age and presence of supported measurements
 
 #### Scenario: Keep observed quota freshness across repeated idle snapshots
 
-- **WHEN** a status line repeats a previously seen limit while the session is idle
-- **THEN** the store keeps the prior effective quota observation without making it appear newly sampled
+- **WHEN** a status line repeats a previously seen limit while the session is idle, also with a reset time that differs by a second
+- **THEN** the store keeps the prior effective quota observation without making it appear newly sampled. Without API counters only a window that says something new is dated anew, every other window keeps its age
 
 [Source](../../../internal/worker/store/usage_native.go) · [TestNativeUsageIdleResendDoesNotFlipAccountLimits](../../../internal/worker/store/usage_native_limits_test.go)
 
@@ -250,7 +250,7 @@ The Worker SHALL preserve the source, age and presence of supported measurements
 #### Scenario: Treat an explicit Claude SessionEnd as stopped
 
 - **WHEN** a Claude session emits SessionEnd while the containing terminal remains present
-- **THEN** its harness run becomes stopped while terminal existence remains separate
+- **THEN** its harness run becomes stopped while terminal existence remains separate. A harness process attested in the same report stays live, whatever run the last status line named
 
 [Source](../../../internal/worker/store/usage_native.go) · [TestNativeUsageMarksAClaudeRunStoppedBySessionEnd](../../../internal/worker/store/usage_native_limits_test.go)
 
