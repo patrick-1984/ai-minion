@@ -198,7 +198,7 @@ func TestClaudeQuotaCarriesTheProviderDate(t *testing.T) {
 		"fresh":                  {now.Add(-60 * time.Millisecond).UTC().Format(time.RFC3339Nano), now.UnixMilli() - 60},
 		"from the reader's copy": {now.Add(-55 * time.Second).UTC().Format(time.RFC3339Nano), now.UnixMilli() - 55000},
 		"hours old":              {now.Add(-3 * time.Hour).UTC().Format(time.RFC3339Nano), now.UnixMilli() - 3*time.Hour.Milliseconds()},
-		"Worker clock behind":    {now.Add(4 * time.Second).UTC().Format(time.RFC3339Nano), now.UnixMilli()},
+		"Worker clock behind":    {now.Add(4 * time.Second).UTC().Format(time.RFC3339Nano), 0},
 		"clocks disagree":        {now.Add(5 * time.Minute).UTC().Format(time.RFC3339Nano), 0},
 		"no date":                {"", 0},
 		"unreadable":             {"yesterday", 0},
@@ -215,6 +215,35 @@ func TestClaudeQuotaCarriesTheProviderDate(t *testing.T) {
 				t.Fatalf("want %d: %+v", c.want, windows)
 			}
 		})
+	}
+}
+
+// The date is that of one answer. A window whose cycle began after it cannot
+// have been measured by that answer.
+func TestClaudeQuotaDatesOnlyWindowsOfARunningCycle(t *testing.T) {
+	now := time.UnixMilli(1798650000000)
+	asOf := now.Add(-3 * time.Hour)
+	at := func(d time.Duration) *string { return new(now.Add(d).UTC().Format(time.RFC3339Nano)) }
+	data := claudePlanUsage{Available: true, Limits: claudePlanLimits{
+		Five: &claudePlanWindow{Utilization: new(3.0), Reset: at(4 * time.Hour)},
+		Week: &claudePlanWindow{Utilization: new(21.0), Reset: at(100 * time.Hour)},
+		Opus: &claudePlanWindow{Utilization: new(0.0)},
+	}}
+	data.Limits.Breakdown = &struct {
+		AsOf string `json:"as_of"`
+	}{asOf.UTC().Format(time.RFC3339Nano)}
+	windows := claudePlanWindows(data, now)
+	if len(windows) != 3 {
+		t.Fatalf("windows = %+v", windows)
+	}
+	for _, w := range windows {
+		want := asOf.UnixMilli()
+		if *w.DurationMS == (5 * time.Hour).Milliseconds() {
+			want = 0 // began an hour ago
+		}
+		if w.MeasuredAt != want {
+			t.Errorf("%s %d ms dated %d, want %d", w.Scope, *w.DurationMS, w.MeasuredAt, want)
+		}
 	}
 }
 
