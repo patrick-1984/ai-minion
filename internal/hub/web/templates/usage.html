@@ -646,7 +646,7 @@
   <p>Codex reads limits without a model call. Claude Code tries the native reader first. An eligible Claude monitor can use one isolated Haiku turn with the fixed message <q>{{$p.MonitorPrompt}}</q>. It uses a small amount of quota and leaves the conversation and its selected model alone. The Worker rechecks Haiku and the current login before every attempt, including after updates.</p>
   <p>Manage enables native checks for private sessions. An eligible private session can separately allow the Haiku fallback in Details. A separate process sends the message and nothing is typed into the console, so a draft, running work or an attached terminal does not delay it. Console sharing stays as you set it.</p>
   <p>Manage also keeps a Claude Code conversation small: about every 12 hours the Worker types /clear into an idle session that allows input, with an empty editor and nobody typing in it for 10 minutes. Switch it off in Details.</p>
-  <p>Keep harness updated lets the Worker update a supported installation. It can restart an idle native Claude Code session or a dedicated Codex monitor. A standard Codex conversation continues running its current version until you restart it.</p>
+  <p>Keep harness updated lets the Worker update a supported installation. It then restarts an idle Claude Code or Codex session on the new version with the same conversation. Details say when a session cannot be restarted and why.</p>
 {{end}}
 
 {{define "usage_monitors"}}
