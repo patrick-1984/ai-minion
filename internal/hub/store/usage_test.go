@@ -759,8 +759,10 @@ func TestUsageShowsNativeLabelsOnlyForMatchingWorkerAccount(t *testing.T) {
 		if session.WorkerID == workers[0].ID && (session.NativeLabel != nativeEmail || session.AccountAlias != userAlias) {
 			t.Fatal("session did not use the exact Worker account's native identity and its name")
 		}
-		if session.WorkerID == workers[1].ID && (session.NativeLabel != "" || session.AccountAlias != "") {
-			t.Fatal("session borrowed an identity from another Worker")
+		// The login is what this Worker verified; the name belongs to the
+		// account, which this reader sees on the other Worker.
+		if session.WorkerID == workers[1].ID && (session.NativeLabel != "" || session.AccountAlias != userAlias) {
+			t.Fatal("session borrowed an identity from another Worker or lost the name of its account")
 		}
 	}
 }

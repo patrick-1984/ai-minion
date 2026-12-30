@@ -16,12 +16,21 @@ import (
 
 // usageVisible narrows a previously authorized list again at read time.
 // Matching both ID and owner fences Worker reassignments between authorization
-// and query execution.
-const usageVisible = `WITH visible AS (
+// and query execution. A Worker filter narrows what is listed (visible), not
+// what the caller may know about a listed account (authorized).
+const usageVisible = `WITH authorized AS (
  SELECT w.id,w.name,coalesce(json_extract(a.value,'$.online'),0) online FROM json_each(?) a JOIN workers w
  ON w.id=json_extract(a.value,'$.id') AND w.owner_id=json_extract(a.value,'$.owner_id')
- WHERE w.approval='approved' AND (?='' OR w.id=?)
-) `
+ WHERE w.approval='approved'
+), visible AS (SELECT * FROM authorized WHERE ?='' OR id=?) `
+
+// usageAccountKnown is the SQL condition that any Worker the caller may see
+// reports the subscription or API account a session row s names. A Worker can
+// name the account of a session without reporting the account itself.
+const usageAccountKnown = `EXISTS(SELECT 1 FROM authorized known JOIN usage_accounts own ON own.worker_id=known.id
+ WHERE own.account_id=json_extract(s.body,'$.account_id')
+  AND json_extract(own.body,'$.auth_mode')=json_extract(s.body,'$.auth_mode')
+  AND json_extract(own.body,'$.provider')=json_extract(s.body,'$.provider'))`
 
 type usageVisibleWorker struct {
 	ID      string `json:"id"`
@@ -52,7 +61,7 @@ var usageWorkerProfiles = `CASE WHEN ? AND v.online AND u.status='ready' THEN (
 		SELECT json_extract(s.body,'$.harness') harness,
 		       coalesce(json_extract(s.body,'$.account_id'),'') account_id,
 		       coalesce(max(json_extract(a.body,'$.native_label')),'') native_label,
-		       count(a.account_id)>0 known,
+		       max(` + usageAccountKnown + `) known,
 		       count(*) sessions, count(*) OVER () total
 		FROM usage_sessions s LEFT JOIN usage_accounts a
 		  ON a.worker_id=s.worker_id AND a.account_id=json_extract(s.body,'$.account_id')
@@ -172,7 +181,7 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 			return out, err
 		}
 		_ = rows.Close()
-		if err := mergeWorkerLimits(ctx, db, usageVisible, bind, all, now); err != nil {
+		if err := mergeWorkerLimits(ctx, db, usageVisible, bind, all, now, ops.MergeUsageWindows); err != nil {
 			return out, err
 		}
 		checks, err := readUsageNativeChecks(ctx, db, usageVisible, bind, all, out.AsOf)
@@ -196,9 +205,7 @@ func (s *Store) readUsage(ctx context.Context, db usageQuerier, workers []ops.Wo
 		}
 		q = usageVisible + `SELECT s.id,s.worker_id,s.body,s.observed_at,s.ended_at,max(s.observed_at,uw.complete_at),coalesce(m.bucket_id,''),
 		  coalesce(json_extract(native.body,'$.native_label'),''),
-		  CASE WHEN EXISTS(SELECT 1 FROM usage_accounts own WHERE own.worker_id=s.worker_id AND own.account_id=json_extract(s.body,'$.account_id')
-		   AND json_extract(own.body,'$.auth_mode')=json_extract(s.body,'$.auth_mode') AND json_extract(own.body,'$.provider')=json_extract(s.body,'$.provider'))
-		   THEN ` + usageAccountName(`json_extract(s.body,'$.account_id')`, "?") + ` ELSE '' END
+		  CASE WHEN ` + usageAccountKnown + ` THEN ` + usageAccountName(`json_extract(s.body,'$.account_id')`, "?") + ` ELSE '' END
 		 FROM json_each(?) k JOIN usage_sessions s ON s.id=k.value JOIN visible v ON s.worker_id=v.id JOIN usage_workers uw ON uw.worker_id=s.worker_id
 		 LEFT JOIN usage_accounts native ON native.worker_id=s.worker_id AND native.account_id=json_extract(s.body,'$.account_id')
 		  AND json_extract(s.body,'$.auth_mode')='subscription' AND json_extract(native.body,'$.auth_mode')='subscription'
@@ -444,7 +451,7 @@ page:
 	if args.Section == "accounts" {
 		_ = rows.Close()
 		bind := []any{visible, args.WorkerID, args.WorkerID}
-		if err = mergeWorkerLimits(ctx, db, usageVisible, bind, out.Accounts, now); err != nil {
+		if err = mergeWorkerLimits(ctx, db, usageVisible, bind, out.Accounts, now, ops.MergeUsageWindows); err != nil {
 			return out, err
 		}
 		if err := addAccountTotals(ctx, db, visible, bucketOwner, args, out.Accounts); err != nil {
@@ -461,11 +468,13 @@ page:
 
 // mergeWorkerLimits merges the status-line limits of each subscription
 // account across the visible Workers that report it, per window
-// (ops.MergeUsageWindows), and dates them by the newest of those readings. An
-// account the owner bound to one collector Worker or session takes its limits
-// from that source only. workerScope is a static visible Workers CTE and bind
-// holds its parameters.
-func mergeWorkerLimits(ctx context.Context, q usageQuerier, workerScope string, bind []any, accounts []ops.UsageAccountRow, now time.Time) error {
+// (ops.MergeUsageWindows, or ops.LatestUsageWindows for a reader that judges
+// expiry itself), and dates them by the newest of those readings. An account
+// the owner bound to one collector Worker or session takes its limits from
+// that source only. workerScope is a static visible Workers CTE and bind holds
+// its parameters.
+func mergeWorkerLimits(ctx context.Context, q usageQuerier, workerScope string, bind []any, accounts []ops.UsageAccountRow, now time.Time,
+	merge func(time.Time, ...[]ops.UsageWindow) []ops.UsageWindow) error {
 	for i := range accounts {
 		a := &accounts[i]
 		if a.AuthMode != "subscription" || !a.ClaudeQuotaSource() {
@@ -496,7 +505,7 @@ func mergeWorkerLimits(ctx context.Context, q usageQuerier, workerScope string, 
 			return err
 		}
 		if len(readings) > 1 {
-			a.Windows = ops.MergeUsageWindows(now, readings...)
+			a.Windows = merge(now, readings...)
 			a.ObservedAt = latest
 		}
 	}

@@ -139,6 +139,10 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 		if current.NativeLabel != "" && current.AccountID == monitor.AccountID && current.Binding == monitor.Binding {
 			view.NativeLabel = current.NativeLabel
 		}
+		if view.AccountAlias == "" && current.AccountID == monitor.AccountID {
+			// The session can know the name from a Worker of somebody else.
+			view.AccountAlias = current.AccountAlias
+		}
 		if canResumeUsageMonitor(monitor, current, worker) {
 			view.ResumeBinding = current.Binding
 			view.FirstAccount = monitor.AccountID == ""

@@ -485,3 +485,87 @@ func TestUsageResetForecastWithholdsMergedBalanceAverage(t *testing.T) {
 		})
 	}
 }
+
+// The metrics choose the same reading as Accounts: a cycle that still runs
+// before one that has ended.
+func TestUsageTelemetryChoosesTheRunningCycle(t *testing.T) {
+	s := openTest(t)
+	at, account, session := nativeCheckAccountFixture()
+	w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-metric-native", 1), OwnerID: "usage-metric-native"}
+	peer := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-metric-session", 2), OwnerID: "usage-metric-session"}
+	const week = 7 * 24 * time.Hour
+	answered := at.Add(-2 * time.Minute)
+	account.Windows = []ops.UsageWindow{limitWindow(week, 31, at.Add(-time.Minute))}
+	seedNativeCheckAccount(t, s, w, answered, account, session)
+	lease := claimNativeCheck(t, s, w, account.ID, answered)
+	account.ObservedAt = answered.UnixMilli()
+	if err := s.CompleteUsagePoll(t.Context(), lease, &account, "ready", 0, answered); err != nil {
+		t.Fatal(err)
+	}
+	read := func(used float64) {
+		t.Helper()
+		got, err := s.ReadUsageTelemetry(t.Context(), at.Add(time.Minute))
+		if err != nil || len(got) > 1 || used < 0 && len(got) != 0 {
+			t.Fatalf("telemetry %+v, %v", got, err)
+		}
+		if used >= 0 && (len(got) != 1 || len(got[0].Windows) != 1 || *got[0].Windows[0].UsedPercent != used || got[0].WindowInsights[0].Reading != "current") {
+			t.Fatalf("telemetry %+v, want %v%%", got, used)
+		}
+	}
+	read(-1)
+	line := account
+	line.Source, line.SourceSessionID, line.TimeSource = "claude-statusline", session.ID, ""
+	session.MonitorBinding = ops.UsageID("metric binding")
+	line.Windows = []ops.UsageWindow{limitWindow(week, 21, at.Add(week-time.Minute))}
+	line.Windows[0].MeasuredAt, line.Windows[0].Basis = at.UnixMilli(), ops.UsageBasisSession
+	saveInsightReport(t, s, peer, at, []ops.UsageSession{session}, line)
+	read(21)
+}
+
+// A native answer about the week alone leaves the five-hour reading of a
+// session as it is, with the history that session measured. Only that session
+// continues it.
+func TestUsageInsightsPartialAnswerKeepsTheHistoryOfASession(t *testing.T) {
+	const five = 5 * time.Hour
+	for _, sameSession := range []bool{true, false} {
+		s := openTest(t)
+		at, account, session := nativeCheckAccountFixture()
+		w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-partial-answer", 1), OwnerID: "usage-partial-answer", Online: true}
+		session.MonitorBinding = ops.UsageID("partial answer")
+		other := session
+		other.ID, other.Name, other.MonitorBinding = ops.UsageID("another session"), "another", ops.UsageID("another binding")
+		reset := at.Add(4 * time.Hour)
+		identity := account
+		identity.Source, identity.TimeSource, identity.Windows = "claude-account", "", nil
+		report := func(from ops.UsageSession, at time.Time, used float64) ops.UsageWindowInsight {
+			t.Helper()
+			line := account
+			line.Source, line.SourceSessionID, line.TimeSource = "claude-statusline", from.ID, ""
+			line.Windows = []ops.UsageWindow{limitWindow(five, used, reset)}
+			line.Windows[0].Basis, line.Windows[0].MeasuredAt = ops.UsageBasisSession, at.UnixMilli()
+			saveInsightReport(t, s, w, at, []ops.UsageSession{session, other}, line, identity)
+			_, _, in := readInsightWindow(t, s, w, at, account.ID, five)
+			return in
+		}
+		report(session, at, 10)
+		before := report(session, at.Add(time.Hour), 20)
+		checked := at.Add(time.Hour + time.Minute)
+		lease := claimNativeCheck(t, s, w, account.ID, checked)
+		answer := account
+		answer.ObservedAt, answer.Windows = checked.UnixMilli(), account.Windows[1:]
+		if err := s.CompleteUsagePoll(t.Context(), lease, &answer, "ready", 0, checked); err != nil {
+			t.Fatal(err)
+		}
+		_, window, after := readInsightWindow(t, s, w, checked, account.ID, five)
+		if before.Basis != "recent_trend" || after.Basis != before.Basis || after.MeasuredAt != before.MeasuredAt || *window.UsedPercent != 20 {
+			t.Fatalf("an answer about another window changed the forecast from %+v to %+v", before, after)
+		}
+		from, basis := session, "recent_trend"
+		if !sameSession {
+			from, basis = other, "cycle_average"
+		}
+		if in := report(from, at.Add(2*time.Hour), 30); in.Basis != basis {
+			t.Fatalf("the next reading of the same session (%v) has the basis %q", sameSession, in.Basis)
+		}
+	}
+}

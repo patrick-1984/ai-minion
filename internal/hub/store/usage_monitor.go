@@ -47,7 +47,8 @@ var monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,m.
 	coalesce((SELECT json_extract(a.body,'$.native_label') FROM usage_accounts a
 		WHERE a.worker_id=m.worker_id AND a.account_id=m.account_id
 		AND json_extract(a.body,'$.provider')=m.provider AND json_extract(a.body,'$.auth_mode')='subscription'),''),
-	CASE WHEN EXISTS(SELECT 1 FROM usage_accounts a WHERE a.worker_id=m.worker_id AND a.account_id=m.account_id)
+	CASE WHEN EXISTS(SELECT 1 FROM usage_accounts a JOIN workers own ON own.id=a.worker_id
+		WHERE a.account_id=m.account_id AND own.owner_id=m.owner_id AND own.approval='approved')
 	 THEN ` + usageAccountName("m.account_id", "m.owner_id") + ` ELSE '' END,
 	m.seat,m.conversation`
 

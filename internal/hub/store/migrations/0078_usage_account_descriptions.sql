@@ -16,19 +16,22 @@ CREATE TABLE usage_account_descriptions (
 ) WITHOUT ROWID;
 CREATE INDEX usage_account_descriptions_owner ON usage_account_descriptions(owner_id);
 
--- Accounts known before this migration: the earliest usage evidence decides,
--- then the earliest registered Worker.
+-- Accounts known before this migration: the earliest retained observation of
+-- the account decides, then the earliest registered Worker. A session is an
+-- observation as well when it has no counters and so no hour.
 INSERT INTO usage_account_descriptions(account_id,owner_id)
 SELECT account_id,user_id FROM (
     SELECT a.account_id,u.id AS user_id,
            row_number() OVER (PARTITION BY a.account_id ORDER BY
-               w.approval='approved' DESC,u.id IS NULL,e.hour IS NULL,e.hour,w.created_at,w.id) AS rn
+               w.approval='approved' DESC,u.id IS NULL,e.at IS NULL,e.at,w.created_at,w.id) AS rn
       FROM usage_accounts a
       JOIN workers w ON w.id=a.worker_id
       LEFT JOIN users u ON u.id=w.owner_id
-      LEFT JOIN (SELECT h.account_id,s.worker_id,min(h.hour) AS hour
-                   FROM usage_hours h JOIN usage_sessions s ON s.id=h.session_id
-                  GROUP BY h.account_id,s.worker_id) e
+      LEFT JOIN (SELECT account_id,worker_id,min(at) AS at FROM (
+                     SELECT json_extract(body,'$.account_id') AS account_id,worker_id,observed_at AS at FROM usage_events
+                     UNION ALL
+                     SELECT h.account_id,s.worker_id,h.observed_at FROM usage_hours h JOIN usage_sessions s ON s.id=h.session_id)
+                  GROUP BY account_id,worker_id) e
         ON e.account_id=a.account_id AND e.worker_id=a.worker_id
      WHERE NOT (coalesce(json_extract(a.body,'$.auth_mode'),'')='api'
             AND coalesce(json_extract(a.body,'$.source'),'')='session-host')

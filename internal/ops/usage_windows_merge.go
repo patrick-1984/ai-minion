@@ -64,6 +64,10 @@ func rankWindow(w UsageWindow, now int64) windowRank {
 		span := windowDisplaySpan.Milliseconds()
 		r.at = (w.MeasuredAt - UsageMeterMaxAge.Milliseconds()) / span * span
 	}
+	if r.current && w.MeasuredAt > now {
+		// A date still to come says nothing about the age until then.
+		r.at = 0
+	}
 	return r
 }
 
@@ -192,6 +196,26 @@ func (w UsageWindow) MeasurementTime(accountTime int64) int64 {
 		return w.MeasuredAt
 	}
 	return accountTime
+}
+
+// ArrivedBy returns the account as it is known at the time it arrived: a
+// Worker whose clock is ahead dates a reading later than that, although it was
+// measured by then. Without this limit every reading of a busy session on such
+// a Worker would count as one of the future. A window dated after its own
+// report stays as it is: that date is wrong on any clock.
+func (a UsageAccount) ArrivedBy(now time.Time) UsageAccount {
+	at := now.UnixMilli()
+	if a.ObservedAt <= at {
+		return a
+	}
+	a.Windows = slices.Clone(a.Windows)
+	for i := range a.Windows {
+		if w := &a.Windows[i]; w.MeasuredAt <= a.ObservedAt {
+			w.MeasuredAt = min(w.MeasuredAt, at)
+		}
+	}
+	a.ObservedAt = at
+	return a
 }
 
 // DatedWindows returns the account's windows, each with its own measurement

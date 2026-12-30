@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"math/rand/v2"
 	"sync"
 	"time"
@@ -20,6 +21,7 @@ import (
 type usageCollector struct {
 	db     *store.Store
 	router *workers.Router
+	log    *slog.Logger
 	slots  chan struct{}
 }
 
@@ -122,7 +124,11 @@ func registerUsageCollection(ctx context.Context, env *Env, st *store.Store, r *
 	if err != nil {
 		return err
 	}
-	collector := &usageCollector{db: st, router: rt, slots: make(chan struct{}, 8)}
+	cfg, err := Require[*Config](env)
+	if err != nil {
+		return err
+	}
+	collector := &usageCollector{db: st, router: rt, log: cfg.logger(), slots: make(chan struct{}, 8)}
 	if err := api.HandleTyped(r, ops.OpWorkerUsage, func(ctx context.Context, c *api.Call, a ops.WorkerUsageArgs) (ops.UsageReport, error) {
 		// Even when a session key can read a single session's resource, the
 		// caller must independently have read on the whole requested Worker.
@@ -213,5 +219,21 @@ func (u *usageCollector) pollAccount(ctx context.Context, w workers.Online) {
 			status = "unavailable"
 		}
 	}
-	_ = u.db.CompleteUsagePoll(ctx, lease, account, status, retry, time.Now())
+	if err := u.settle(ctx, lease, account, status, retry); err != nil && ctx.Err() == nil {
+		u.log.Warn("usage: could not save the answer of a quota check", "worker_id", w.WorkerID, "error", err.Error())
+	}
+}
+
+// settle ends a quota check. An answer the store refuses leaves the check
+// unavailable, not open until its lease runs out. It returns why the answer
+// was not saved; a check that another one replaced has nothing left to save.
+func (u *usageCollector) settle(ctx context.Context, lease store.UsageLease, a *ops.UsageAccount, status string, retry time.Duration) error {
+	err := u.db.CompleteUsagePoll(ctx, lease, a, status, retry, time.Now())
+	if err == nil || errors.Is(err, store.ErrNotFound) {
+		return nil
+	}
+	if a != nil {
+		err = errors.Join(err, u.settle(ctx, lease, nil, "unavailable", retry))
+	}
+	return err
 }

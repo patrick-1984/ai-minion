@@ -187,6 +187,22 @@ func TestUsageMonitorPostSendsOnlyDesignation(t *testing.T) {
 	}
 }
 
+// A monitor names its account like the session it watches, which can know the
+// name from a Worker of somebody else.
+func TestUsageMonitorTakesTheAccountNameOfItsSession(t *testing.T) {
+	account := ops.UsageID("named account")
+	row := ops.UsageSessionRow{WorkerID: onbWorkerID, AccountAlias: "Team plan",
+		UsageSession: ops.UsageSession{ID: ops.UsageID("named"), Name: "editor", Harness: "claude", AccountID: account}}
+	for id, want := range map[string]string{account: "Team plan", ops.UsageID("other account"): ""} {
+		m := ops.UsageMonitor{SessionID: row.ID, Name: row.Name, WorkerID: onbWorkerID, AccountID: id, Status: "fresh"}
+		v := newUsageMonitors(true, onbUserID, []ops.WorkerInfo{{ID: onbWorkerID, OwnerID: onbUserID}},
+			ops.UsageListResult{Monitors: []ops.UsageMonitor{m}, Sessions: []ops.UsageSessionRow{row}}, nil)
+		if len(v.SavedMonitors) != 1 || v.SavedMonitors[0].AccountAlias != want {
+			t.Fatalf("monitors %+v, want the name %q", v.SavedMonitors, want)
+		}
+	}
+}
+
 func TestUsageMonitorRetiredSelectionDoesNotAskForSignIn(t *testing.T) {
 	for _, status := range []string{"changed", "reselect", "forbidden", "ended", "paused"} {
 		m := ops.UsageMonitor{SessionID: ops.UsageID("old"), Name: "Old selection", Revision: onbInviteID,

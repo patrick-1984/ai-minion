@@ -307,9 +307,9 @@ func TestUsageAccountDisplaySettingsOnBothPages(t *testing.T) {
 	}
 }
 
-// An account form that was opened earlier saves the name only when the person
-// edited it there, and an old private label only as long as nobody else has
-// seen a name of the account.
+// An account form saves the name only when the person edited it there. An old
+// private label is shown to everyone by its own button, and only as long as
+// nobody else has seen a name of the account.
 func TestUsageAccountFormOfAnOlderTab(t *testing.T) {
 	f := newUsageDisplayFixture(t)
 	connect(t, f)
@@ -355,7 +355,13 @@ func TestUsageAccountFormOfAnOlderTab(t *testing.T) {
 	}
 
 	before, help := open(userHeader)
-	mustHave(t, help, "Only you see this name now. Saving shows it to everyone who can see this account.")
+	mustHave(t, help, "Only you see this name now. Saving a changed name shows it to everyone who can see this account.", "Show this name to everyone")
+	first := find(parse(t, get(t, srv, "/usage?view=accounts", "X-Test-Session", userHeader).Body.String()), func(n *html.Node) bool {
+		return n.Data == "button" && attr(n, "type") == "submit" && strings.HasPrefix(attr(n.Parent, "action"), "/usage/account")
+	})
+	if len(first) == 0 || attr(first[0], "name") != "" {
+		t.Fatal("Enter in a field presses the first button, which must not show the name to everyone")
+	}
 	if before.Get("description") != "Old private label" {
 		t.Fatalf("the editor does not offer the old label: %v", before)
 	}
@@ -366,16 +372,25 @@ func TestUsageAccountFormOfAnOlderTab(t *testing.T) {
 	mustNotHave(t, get(t, srv, "/usage?view=accounts", "X-Test-Session", adminHeader).Body.String(), "Old private label")
 	mustHave(t, submit(userHeader, legacy, "label", "Renamed there"), "The Hub could not complete the request.")
 
-	submit(userHeader, before)
+	// Saving another order shows the label to nobody.
+	submit(userHeader, before, "position", "4")
+	mustNotHave(t, get(t, srv, "/usage?view=accounts", "X-Test-Session", adminHeader).Body.String(), "Old private label")
+	if private, _ := open(userHeader); private.Get("description") != "Old private label" || private.Get("position") != "4" {
+		t.Fatalf("the saved order changed the private label: %v", private)
+	}
+	submit(userHeader, before, "description_share", "yes")
 	check("Old private label", "1")
 	saved, help := open(userHeader)
 	mustHave(t, help, "Everyone who can see this account sees this name.", "Only you see this order.")
+	mustNotHave(t, help, "Show this name to everyone")
 	submit(userHeader, saved, "description", "Team plan")
 	check("Team plan", "1")
 	for _, older := range []url.Values{before, saved} {
 		submit(userHeader, older, "position", "6")
 		check("Team plan", "6")
 	}
+	submit(userHeader, before, "description_share", "yes", "position", "6")
+	check("Team plan", "6")
 	other, help := open(adminHeader)
 	mustHave(t, help, "Team plan", "Only the person who set up this account can change its name.")
 	submit(adminHeader, other, "position", "9")

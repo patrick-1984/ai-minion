@@ -229,13 +229,13 @@ The Worker SHALL reserve the request ID before effects, bind it to the admitted 
 
 <!-- transition {"id":"worker-session-operations.inspect-access-map","from":"worker.ready","to":"worker.ready","actor":"operator","event":"read-local-worker-access","outcome":"reported","stay":"Use the currently reported revision to inspect access.","expect":{"localMapReported":true},"source":["code:internal/worker/agent/access_view.go","op:worker_access_get","cli:worker_access_get"],"test":"internal/worker/agent/access_view_test.go::TestAccessViewLocal","via":["test"],"logs":[],"noLog":"The local Worker status path reads the applied access map."} -->
 
-### Requirement: Restrict automatic quota prompts to the designated idle agent
+### Requirement: Restrict automatic quota messages to the designated session
 
-The Worker SHALL prefer native reads. An optional Claude turn MUST use the verified subscription, isolated Haiku and one fixed message without tools or interactive input. The Worker SHALL recheck the selected account, idle session, live request, executable and policy before sending. Private checks require explicit permission. Withdrawal blocks unsent turns. Uncertain delivery stays held. A reply is not a quota reading.
+The Worker SHALL prefer native reads. An optional Claude turn MUST use the verified subscription, isolated Haiku and one fixed message without tools, in a process of its own outside the console. The Worker SHALL recheck the selected process, account, live request, executable and policy before sending. The console state is no condition. Private checks require explicit permission. Withdrawal blocks unsent turns. Uncertain delivery stays held. A reply is not a quota reading.
 
 #### Scenario: Refresh a stale monitored subscription
 
-- **WHEN** the Hub has an authorized stale account and the Worker confirms the selected shared Claude session is eligible, signed in and idle
+- **WHEN** the Hub has an authorized account without a current reading and the Worker confirms that the selected shared Claude session is running, eligible and signed in
 - **THEN** the Hub can dispatch the fixed guarded request only when the Worker advertises isolated model checks. The request names the same selected session
 
 [Source](../../../internal/hub/workers/usage_monitor.go) · [TestLinuxUsageMonitorStaleClaude](../../../test/e2e/usage_monitor_linux_test.go)
@@ -244,8 +244,8 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 
 #### Scenario: Preserve the user’s work
 
-- **WHEN** a draft, a dialog, an attached interactive client, active work, a replaced process, a missing integration or an unverified session is observed
-- **THEN** the Worker withholds the detached turn, preserves the pane and returns a bounded reason
+- **WHEN** the console holds a draft, a dialog, active work or an attached client, or the process, login, permission or model of the selected session cannot be verified
+- **THEN** the detached turn neither waits for the console nor changes it. Without that verification the Worker withholds the turn and returns a bounded reason
 
 [Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
 

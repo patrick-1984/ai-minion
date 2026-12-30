@@ -219,9 +219,10 @@ var ErrUsageAccountNotOwner = errors.New("only the person who set up this accoun
 // usageAccountOwner is the SQL expression of the user who may name the account
 // of the usage_account_descriptions row d: the recorded owner while an
 // approved Worker of theirs has the account, then the owner of the earliest
-// registered approved Worker that has it.
+// registered approved Worker that has it. Signing out of the account changes
+// nothing: that person still set it up. A deactivated person is passed over.
 const usageAccountOwner = `(SELECT u.id FROM usage_accounts o JOIN workers w ON w.id=o.worker_id JOIN users u ON u.id=w.owner_id
-	WHERE o.account_id=d.account_id AND w.approval='approved' ORDER BY u.id IS d.owner_id DESC,w.created_at,w.id LIMIT 1)`
+	WHERE o.account_id=d.account_id AND w.approval='approved' AND u.active=1 ORDER BY u.id IS d.owner_id DESC,w.created_at,w.id LIMIT 1)`
 
 // usageAccountName is the SQL expression of the name of an individual account,
 // the same for everyone. Until its owner saves one, only the owner still sees
