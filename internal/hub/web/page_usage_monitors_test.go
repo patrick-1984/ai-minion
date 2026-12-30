@@ -303,11 +303,31 @@ func TestUsageMonitorResumeCurrentSelection(t *testing.T) {
 		} {
 			monitor := saved
 			monitor.Status, monitor.NextCheck = status, onbNow.UnixMilli()
+			monitor.Binding = current.MonitorBinding
 			srv, _ := fixture(t, worker, current, monitor)
 			body := onbGet(t, srv, path).Body.String()
 			mustHave(t, body, explanation)
-			mustNotHave(t, body, resume, "Login changed")
+			mustNotHave(t, body, resume, "Login changed", "waiting for it")
 		}
+	})
+
+	// The selection is kept while its session is gone or was started again:
+	// the row says so and offers nothing to press.
+	t.Run("waits_for_its_session", func(t *testing.T) {
+		monitor := saved
+		monitor.Status, monitor.NextCheck = "unavailable", onbNow.UnixMilli()
+		monitor.LastEvidence = 0
+		srv, _ := fixture(t, worker, current, monitor)
+		body := onbGet(t, srv, path).Body.String()
+		mustHave(t, body, "data-monitor-issue>Session restarted; checking it<", "continue by themselves", "Limits not read yet")
+		mustNotHave(t, body, resume)
+		gone := current
+		gone.ID, gone.Name = ops.UsageID("some other session"), "Some other session"
+		monitor.LastEvidence = onbNow.UnixMilli()
+		srv, _ = fixture(t, worker, gone, monitor)
+		body = onbGet(t, srv, path).Body.String()
+		mustHave(t, body, "data-monitor-issue>Session closed; waiting for it<", "Limits read <time")
+		mustNotHave(t, body, resume, "Limits not read yet")
 	})
 
 	for _, tc := range []struct {

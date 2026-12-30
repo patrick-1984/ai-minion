@@ -234,6 +234,15 @@ The Hub SHALL preserve missing observations as unknown, merge comparable windows
 
 <!-- transition {"id":"hub-usage.claude-window","from":"hub-usage.collector-ready","to":"hub-usage.quota-visible","actor":"hub","event":"poll","outcome":"claude-measured","expect":{"positiveWindows":true,"consoleCaptureDenied":true,"turnsSent":0,"matchingAccount":true},"source":["code:internal/hub/server/usage_collection.go","op:worker_usage","op:usage_list","feature:usage.claude_quota.v1"],"test":"test/e2e/usage_claude_quota_linux_test.go::TestLinuxClaudeDetachedQuotaWithoutConsoleOrTurn","via":["test","worker","api"],"logs":[],"paths":["internal/hub/store/usage_collector.go","internal/hub/store/usage_claude.go","internal/worker/agent/usage_claude_quota.go","internal/hub/store/usage_monitor_prompt.go"],"noLog":"The named test observes the request, result or durable state independently."} -->
 
+#### Scenario: Show the latest measurement, also when it is lower
+
+- **WHEN** the provider's own answer reports less usage than an earlier reading of the same window, or readings of several Workers and sources disagree
+- **THEN** the reading measured last is shown for each window, by the provider's measurement time where it gives one, and a cached or passive repetition cannot replace it
+
+[Source](../../../internal/ops/usage_windows_merge.go) · [TestClaudeCorrectedBalanceReplacesTheOldOne](../../../internal/hub/store/usage_claude_test.go)
+
+<!-- transition {"id":"hub-usage.latest-measurement","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"hub","event":"poll","outcome":"lower-accepted","expect":{"lowerBalanceShown":true,"olderHigherReadingWins":false},"source":["code:internal/ops/usage_windows_merge.go","op:worker_usage","op:usage_list"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeCorrectedBalanceReplacesTheOldOne","via":["test"],"logs":[],"paths":["internal/hub/store/usage_collector.go","internal/hub/store/usage_claude.go","internal/worker/store/usage_native.go"],"noLog":"The named test observes the stored and returned windows.","stay":"A later measurement replaces it."} -->
+
 #### Scenario: Keep observation age after failed or identical reads
 
 - **WHEN** a failed, empty or identical cached Claude result follows a usable quota measurement
@@ -753,7 +762,7 @@ The Hub SHALL keep recent matching native replies separate from measured quota. 
 #### Scenario: Remember only the returned allowances
 
 - **WHEN** a successful native check repeats a weekly limit but omits another allowance
-- **THEN** the Hub keeps a separate check for the matching weekly amount only. A matching passive redraw can retain that evidence but cannot create it. A missing, failed or rejected lower balance cannot confirm usage
+- **THEN** the Hub keeps a separate check for the matching weekly amount only. A matching passive redraw can retain that evidence but cannot create it. A missing, failed or different balance cannot confirm usage
 
 [Source](../../../internal/hub/store/usage_native_checks.go) · [TestUsageNativeChecksTrackOnlyReturnedWindows](../../../internal/hub/store/usage_native_checks_test.go)
 

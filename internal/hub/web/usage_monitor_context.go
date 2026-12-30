@@ -73,7 +73,7 @@ func (m usageMonitorView) ContextLabel() string {
 	case "offline":
 		return "Worker is offline"
 	case "uncertain":
-		return "Paused: the last clear could not be confirmed"
+		return "The last clear could not be confirmed; tried again at the next one"
 	default:
 		return "Context check unavailable"
 	}
@@ -85,11 +85,11 @@ func (m usageMonitorView) ContextHelp() string {
 	}
 	switch m.ClearStatus {
 	case "uncertain":
-		return "Check the session. Switch Keep context small off and on again to resume."
+		return "The command was sent and the session did not report a new conversation in time."
 	case "not_shared":
 		return "Minion types only into a session that allows ordinary input. A private or preview-only session stays untouched."
 	case "needs_turn", "no_exporter":
-		return "The Worker needs the Claude Code status line and hooks to prove the session is idle. A session silent for over an hour waits for its next turn."
+		return "The Worker needs the Claude Code status line and hooks to prove the session is idle. A session silent for over an hour is cleared when Claude Code's own record says it is idle."
 	}
 	return ""
 }

@@ -306,9 +306,24 @@ func (m usageMonitorView) Retired() bool {
 	return false
 }
 
+// Waiting: the selection is kept, and its session is gone or was started
+// again. The Hub follows it by itself (store.followMonitor).
+func (m usageMonitorView) Waiting() bool {
+	return m.Selected() && m.Status == "unavailable" && (m.ProcessHint == "Session not detected" || m.ProcessHint == "Session changed")
+}
+
+// Reading says when the subscription behind a managed session was last
+// read, so a monitor that achieves nothing shows it in its row.
+func (m usageMonitorView) Reading() bool {
+	return m.Selected() && m.AuthMode == "subscription" && !m.customEndpoint
+}
+
 func (m usageMonitorView) Issue() string {
 	if m.LoginRequired && !m.Retired() {
 		return "Sign in again"
+	}
+	if m.Waiting() {
+		return m.StatusLabel()
 	}
 	if m.UpdateBlocked() {
 		return m.MaintenanceLabel()
@@ -327,7 +342,7 @@ func (m usageMonitorView) Issue() string {
 	case "failed", "forbidden", "no_exporter", "signed_out", "terminal_upgrade", "worker_update":
 		return m.StatusLabel()
 	case "uncertain":
-		return "Automatic checks paused"
+		return "Refresh message not confirmed"
 	case "unsupported":
 		return "Automatic checks unavailable"
 	case "not_shared":
@@ -408,6 +423,12 @@ func (m usageMonitorView) StatusLabel() string {
 		}
 		return "Reading provider limits"
 	case "unavailable":
+		if m.Waiting() && m.ProcessHint == "Session not detected" {
+			return "Session closed; waiting for it"
+		}
+		if m.Waiting() {
+			return "Session restarted; checking it"
+		}
 		return "Refresh check unavailable"
 	case "no_exporter":
 		return "Claude Code usage exporter is unavailable"
@@ -495,7 +516,12 @@ func (m usageMonitorView) StatusHelp() string {
 		}
 		return "Native quota checks run separately when available. This monitor has no permission to use a private Haiku turn. Updates are independent."
 	case "unavailable":
+		if m.Waiting() {
+			return "When the session runs again in the same terminal with the same account, its checks and updates continue by themselves. Without it, this selection stops after a day."
+		}
 		return "The Hub will retry when it can verify the current session."
+	case "uncertain":
+		return "Quota checks continue. No second message is sent until a new reading arrives."
 	}
 	return ""
 }
@@ -550,7 +576,10 @@ func (m usageMonitorView) MaintenanceLabel() string {
 	case "signed_out":
 		return "Sign in to this subscription to resume maintenance"
 	case "changed":
-		return "Maintenance paused after a session or account change"
+		if m.Selected() {
+			return "The session changed during the update; checking again"
+		}
+		return "Maintenance stopped after a session or account change"
 	case "uncertain":
 		return "Restart not confirmed yet; checking again"
 	case "failed":
