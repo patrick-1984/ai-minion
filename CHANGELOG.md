@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.35.42
+
+- Usage shows the latest measurement of an allowance, also when it is lower. Until now the highest used percentage counted until the next reset, so a provider's correction or an early reset stayed hidden: a page could show 69% available while the account itself said 21% used. A reading taken from the provider's own answer now carries the time it was measured, wins over what a session still displays, and is replaced as soon as something clearly newer arrives.
+- A managed subscription session keeps being checked after it is restarted. The Hub now remembers the terminal, account and conversation of the selected session: when its program is replaced there, monitoring moves to the new one; when the session is closed, it waits for it for up to a day; after a restart of the host it follows only the same conversation. Until now such a selection ended with "Session changed" and nothing was read, cleared or updated any more. A selection that had already ended needs one press of **Resume managing**.
+- The short message that refreshes an allowance no longer depends on what the console shows. A separate process sends it and nothing is typed into the session, so an idle session with a dimmed suggestion in its editor, an attached person or a reply with new fields no longer blocks it. It is still sent only when the limits cannot be read otherwise.
+- One refusal or one unclear result no longer stops the schedule of a managed session: an update that found the session changed is checked again every hour, and an unconfirmed `/clear` is due again after 12 hours. `/clear` now also reaches a session that has reported nothing for more than an hour.
+- Managed Claude Code sessions are updated when their editor shows only Claude Code's own suggestion, and they keep the model and effort chosen in the session. When another profile of the same account has an expired login, the limits are read from the one that works.
+- Managed Codex sessions are updated when the empty editor shows any of Codex's hints, also after `/new`, `/clear` or `/resume`; the conversation Codex holds now is the one that is resumed. A dedicated Codex reader that stopped answering is started again, a finished process no longer blocks its update, and a start by the shell whose confirmation was lost is confirmed later. Codex typed into a shell other than bash or zsh is not restarted, and Monitor Details say so.
+- The Subscription monitors list shows for every session when its limits were last read and what it waits for.
+- The display name of an account is the same for everyone who can see the account, on every Usage page, in the monitors and in the API. Only the person who set up the account, the owner of the Worker that first reported it, can change it. A name you gave an account before stays visible to you alone until you, as that person, save it once. The display order stays your own.
+- For API clients: `usage_account_set` takes the shared name as `description`; `label` no longer changes the name of an individual account.
+- This release updates the Hub image, the Worker archives for Linux, macOS and Windows, and the Linux packages.
+
 ## v0.35.41
 
 - A managed Codex session whose editor still holds the `/quit` of Worker v0.35.34 or v0.35.35 is now updated when that command is followed by a line break, which is what Codex kept of the Enter sent in the same burst. v0.35.40 removed only a `/quit` without one, so such a session kept waiting with "the editor holds text or the screen is not at rest". As before, the Worker removes only a command its own record shows it typed into this very Codex process; a `/quit` a person typed is left alone.
