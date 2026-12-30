@@ -278,7 +278,7 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	savedAlone := restartAloneAfter
 	restartAloneAfter = 2 * time.Second
 	t.Cleanup(func() { restartAloneAfter = savedAlone })
-	idle, _ := call("codex-quiet")
+	idle, left := call("codex-quiet")
 	if idle.Status != "resumed" || idle.RunningVersion != available || idle.Binding == "" {
 		t.Fatalf("idle session = %+v, screen:\n%s", idle, srv.Capture(quiet))
 	}
@@ -365,6 +365,11 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 		}
 		restartLateAfter = 0
 		a.AttemptID = ops.NewUUIDv7()
+		if name == "codex-quiet" {
+			// The Codex that quit reported its end, after the receipt was
+			// written; the new one has nothing to report until it is used.
+			evidence(name, left, native, "session_end", time.Unix(0, receipt.StartedAt).Add(time.Millisecond))
+		}
 		late := maintenanceAfterInstall(t, ex, owner, a)
 		if late.Status != "resumed" || late.Binding != confirmed || late.RunningVersion != available || quits() != 3 {
 			t.Fatalf("%s: late confirmation = %+v, /quit typed %d times", name, late, quits())

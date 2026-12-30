@@ -969,7 +969,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	}
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
 		Running: result.RunningVersion, Available: result.AvailableVersion, Install: c.installID(), Pane: maintenancePane(current),
-		Conversation: plan.native, Executable: ops.UsageID("codex-restart-launch", plan.args...), StartedAt: time.Now().UnixNano(), Rearmed: m.rearmed(),
+		Conversation: plan.native, Executable: plan.launch(), StartedAt: time.Now().UnixNano(), Rearmed: m.rearmed(),
 		Reopened: m.reopened()}
 	if !m.save(ctx, next) {
 		return result
@@ -1122,13 +1122,7 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 	}
 	args := procCommandArgs(dir)
 	_ = dir.Close()
-	if plan.fresh {
-		// The user's shell may add options (a shell function); the
-		// conversation must be the same.
-		if resumed, _, ok := parseCodexResume(args); !ok || resumed != plan.conversation || !ordinaryCodexArguments(args) {
-			return ""
-		}
-	} else if strings.Join(args, "\x00") != strings.Join(plan.args, "\x00") {
+	if resumed, ok := m.restartedCodexLaunch(args); !ok || resumed != plan.conversation {
 		return ""
 	}
 	if procCwd(current.process.pid) != plan.cwd {
@@ -1180,32 +1174,71 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 	if version != m.receipt.Available || c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor) != "" {
 		return ""
 	}
-	s, found, err := m.state.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "codex", current.session.Created.Unix(), time.Now())
-	if err != nil {
-		return ""
-	}
-	if !found {
-		// No lifecycle event from the new process (it reports one only when
-		// its hooks run): the conversation it holds open is the proof. Any
-		// event since the keys that does not project to a state (an end of
-		// the session, for example) is not silence.
-		quiet, ok := m.state.(interface {
-			MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
-		})
-		if !ok {
-			return ""
-		}
-		if silent, err := quiet.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, "codex", current.session.Created.Unix(), sent); err != nil || !silent {
-			return ""
-		}
-		if codexOpenConversation(current.process.pid, current.process.profile) != plan.conversation {
-			return ""
-		}
-	} else if s.NativeID != plan.native || s.ProcessPID != current.process.pid || s.ProcessBirth != current.process.birth ||
-		s.SessionStarted.Before(sent) {
+	if !m.restartedCodexHolds(ctx, current, plan.conversation, sent) {
 		return ""
 	}
 	return current.process.binding(current.session, current.pane, "codex")
+}
+
+// launch is what the receipt keeps of the command line this plan starts (its
+// Executable), for restartedCodexLaunch: the digest of the exact words, or,
+// for a line that goes through the user's own shell setup (fresh), of the
+// conversation it resumes.
+func (p codexRestartPlan) launch() string {
+	if p.fresh {
+		return codexShellLaunch(p.conversation)
+	}
+	return ops.UsageID("codex-restart-launch", p.args...)
+}
+
+func codexShellLaunch(conversation string) string {
+	return ops.UsageID("codex-restart-shell-launch", conversation)
+}
+
+// restartedCodexLaunch is the one rule by which a confirmation, at once or
+// by a later attempt, recognises the command line of the Codex that the
+// restart of the receipt started. It is an ordinary Codex that resumes the
+// conversation of the receipt, with exactly the words the restart typed or
+// ran. Only where the line went through the user's own shell setup (a
+// terminal started fresh by its start script) may a shell function have
+// added options. It returns the conversation.
+func (m *usageMaintenanceRun) restartedCodexLaunch(args []string) (string, bool) {
+	r := m.receipt
+	resumed, _, ok := parseCodexResume(args)
+	if !ok || !codexConversationID.MatchString(resumed) || !ordinaryCodexArguments(args) ||
+		ops.UsageID("codex-thread", m.grant, resumed) != r.Conversation ||
+		r.Executable != ops.UsageID("codex-restart-launch", args...) && r.Executable != codexShellLaunch(resumed) {
+		return "", false
+	}
+	return resumed, true
+}
+
+// restartedCodexHolds reports that the restarted Codex holds the
+// conversation of the receipt. Its lifecycle evidence started that
+// conversation in this process after since. A process that reported nothing
+// (it does so only when its hooks run) holds the conversation's rollout
+// open, and the pane recorded no event at all after since.
+func (m *usageMaintenanceRun) restartedCodexHolds(ctx context.Context, current monitorSession, conversation string, since time.Time) bool {
+	state, ok := m.state.(interface {
+		MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
+		MonitorHarnessStateRetained(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
+	})
+	if !ok {
+		return false
+	}
+	created := current.session.Created.Unix()
+	s, found, err := state.MonitorHarnessStateRetained(ctx, current.session.Name, current.pane.ID, "codex", created, time.Now())
+	if err != nil {
+		return false
+	}
+	if found {
+		return s.NativeID == m.receipt.Conversation && s.ProcessPID == current.process.pid && s.ProcessBirth == current.process.birth &&
+			!s.SessionStarted.Before(since)
+	}
+	// An event that does not project to a state (an end of the session, for
+	// example) is not silence.
+	silent, err := state.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, "codex", created, since)
+	return err == nil && silent && codexOpenConversation(current.process.pid, current.process.profile) == conversation
 }
 
 // paneStart is the pane process of a respawn plan.
