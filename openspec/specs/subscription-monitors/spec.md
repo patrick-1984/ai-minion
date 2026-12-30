@@ -1125,7 +1125,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 
 #### Scenario: Type nothing into an unverified, replaced or differently scoped Codex
 
-- **WHEN** the installed release fails its signature check, the Codex process is replaced between the checks and the keys, the original launch set a profile the shell would not set again, or the interactive shell has no line editor
+- **WHEN** the installed release fails its signature check, the Codex process is replaced between the checks and the keys, the original launch set a profile the shell would not set again, the shell runs a background job, or it has no line editor
 - **THEN** nothing is typed and the result is installed, with the manual-restart reason for the scoped launch; a bash or zsh that after /quit is not at its prompt (canonical mode and echo off, for example a read builtin) gets no further keys and the result is uncertain
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)

@@ -826,7 +826,7 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 
 #### Scenario: Leave a new or recently active conversation alone
 
-- **WHEN** the conversation has had no turn since it started, its last lifecycle event is younger than the idle minimum, or its transcript cannot be read or is missing although a turn was reported
+- **WHEN** the conversation has had no turn since it started, its last lifecycle event is younger than the idle minimum, or its transcript cannot be read, or is missing without evidence that the conversation was never used
 - **THEN** the Worker answers fresh, recent or that a turn is needed first, without typing
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)
