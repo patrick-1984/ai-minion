@@ -581,6 +581,8 @@ func TestClaudeMonitorQuotaUnmeasured(t *testing.T) {
 		{"empty members", `{"five_hour":null,"seven_day":null,"cinder_cove":null,"model_scoped":[],"limits":[]}`, true},
 		{"harmless metadata", `{"tier":"standard","meter":{"warning":75},"severity":2,"flags":[1,2,3],"spend":{"used":{"amount_minor":900},"limit":null}}`, true},
 		{"zero and null values", `{"limits":[{"kind":"weekly_all","percent":0,"resets_at":null}],"extra_usage":{"utilization":null},"other":{"used_percentage":0}}`, true},
+		{"paid extra usage", `{"five_hour":null,"seven_day":null,"extra_usage":{"is_enabled":true,"utilization":14},"spend":{"percent":14}}`, true},
+		{"extra usage with a running reset", `{"extra_usage":{"utilization":14,"resets_at":"` + ahead + `"}}`, false},
 		{"expired entry", `{"limits":[{"kind":"weekly_all","percent":81,"resets_at":"` + past + `","models":[{"percent":5}]}]}`, true},
 		{"breakdown of a week that is over", `{"seven_day_breakdown":{"as_of":"` + old + `","rows":[{"key":"chat","percent":2}]}}`, true},
 		{"breakdown of a window that is over", `{"seven_day":{"utilization":81,"resets_at":"` + past + `"},"seven_day_breakdown":{"as_of":"` + current + `","rows":[{"percent":2}]}}`, true},

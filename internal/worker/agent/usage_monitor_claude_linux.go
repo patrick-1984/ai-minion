@@ -432,7 +432,8 @@ func claudeMonitorQuotaUnmeasured(raw json.RawMessage, now time.Time) bool {
 // reset that is still to come or that cannot be read, or a used percentage
 // above zero that nothing says is over: a limit under any name that may be
 // running is a reason not to spend. over: the value belongs to a window whose
-// reset has passed.
+// reset has passed. What was paid for on top this month (extra_usage, spend)
+// is no window of the subscription.
 func claudeRunningWindow(value any, now time.Time, over bool, depth int) bool {
 	if depth > 8 {
 		return true
@@ -450,7 +451,7 @@ func claudeRunningWindow(value any, now time.Time, over bool, depth int) bool {
 			if used, ok := v.(float64); ok && used > 0 && !over && claudeUsedShare(name) {
 				return true
 			}
-			within := over
+			within := over || depth == 0 && (name == "extra_usage" || name == "spend")
 			if window, ok := value[strings.TrimSuffix(name, "_breakdown")].(map[string]any); ok {
 				// seven_day_breakdown splits the usage of seven_day.
 				_, passed := claudeResets(window, now)
