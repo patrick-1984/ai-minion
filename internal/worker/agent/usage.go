@@ -430,6 +430,9 @@ type usageInventoryCache struct {
 	generation     uint64
 	nextForced     time.Time
 	commits        uint64 // scans that finished and were kept
+	// claudeReader is the profile directory the next quota read of an
+	// account begins with, when several profiles hold it (claudeLimits).
+	claudeReader map[string]string
 }
 
 // identityChanged discovers credential file replacement without reading

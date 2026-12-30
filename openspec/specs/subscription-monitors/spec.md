@@ -344,7 +344,7 @@ A monitor SHALL identify a verified login requirement privately to the owner, ma
 
 #### Scenario: Clear an authentication warning
 
-- **WHEN** the Worker verifies the selected account again and any prior structured rejection has a subsequent successful turn
+- **WHEN** the Worker verifies the selected account again, and any prior structured rejection has a subsequent successful turn or is older than the stored login that was just verified
 - **THEN** the owner’s warning clears even if local activity still precludes input
 
 [Source](../../../internal/hub/store/usage_monitor.go) · [TestUsageMonitorSignOutSurvivesBlankAccountAndUnavailableCheck](../../../internal/hub/store/usage_monitor_test.go)
@@ -381,7 +381,7 @@ A monitor SHALL identify a verified login requirement privately to the owner, ma
 #### Scenario: Give the current profile precedence
 
 - **WHEN** a prior unresolved authentication failure is still on record and the selected profile explicitly reports a logout or a different account
-- **THEN** the Worker reports the current sign-out or replacement and does not clear a prior rejection merely because a saved login exists
+- **THEN** the Worker reports the current sign-out or replacement and does not clear a prior rejection merely because a saved login exists. Only a login stored after the rejection and verified as the selected account ends it
 
 [Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
 

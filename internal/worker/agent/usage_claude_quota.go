@@ -57,25 +57,48 @@ func (c *usageInventoryCache) claudeLimits(ctx context.Context, grant, accountID
 	}
 	profiles := c.profileAccounts(grant)
 	active, _ := c.activeProfiles(ctx)
+	readers := slices.DeleteFunc(slices.Clone(active), func(p ClaudeUsageProfile) bool {
+		return profiles[usageAccountProfile{"claude", p.Dir}].account.ID != accountID
+	})
 	// Several profiles can hold the same account. One whose login expired or
-	// that cannot be read now does not hide the others.
+	// that cannot be read now does not hide the others. One that hangs can
+	// still take most of a lease: the next lease begins with the reader that
+	// answered, or else with the one after this lease's first.
+	c.mu.Lock()
+	first := c.claudeReader[accountID]
+	c.mu.Unlock()
+	start := max(0, slices.IndexFunc(readers, func(p ClaudeUsageProfile) bool { return p.Dir == first }))
+	beginWith := func(i int) {
+		if len(readers) < 2 {
+			return
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.claudeReader == nil {
+			c.claudeReader = map[string]string{}
+		}
+		c.claudeReader[accountID] = readers[i%len(readers)].Dir
+	}
 	var failed error
-	for _, p := range active {
-		a, tried, err := c.claudeProfileLimits(ctx, grant, accountID, p, profiles)
+	for i := range readers {
+		p := readers[(start+i)%len(readers)]
+		a, tried, err := c.claudeProfileLimits(ctx, grant, accountID, p, profiles, i+1 < len(readers))
 		if !tried {
 			continue
 		}
 		if err == nil {
+			beginWith(start + i)
 			return a, nil
 		}
 		var failure nativeFailure
-		if ctx.Err() != nil {
-			return empty, err
-		}
-		if failed == nil || errors.As(err, &failure) && failure.status == "unavailable" {
+		if failed == nil || ctx.Err() != nil || errors.As(err, &failure) && failure.status == "unavailable" {
 			failed = err
 		}
+		if ctx.Err() != nil {
+			break
+		}
 	}
+	beginWith(start + 1)
 	if failed != nil {
 		return empty, failed
 	}
@@ -84,10 +107,16 @@ func (c *usageInventoryCache) claudeLimits(ctx context.Context, grant, accountID
 	return empty, nativeFailure{"unavailable", 0}
 }
 
+// claudeLoginShare bounds the first login check of a profile while another
+// one waits for its turn in the same lease (eight seconds). The check reads
+// local files; one that takes longer hangs.
+const claudeLoginShare = 3 * time.Second
+
 // claudeProfileLimits reads the limits through one profile. tried is false
-// when the profile is not verified as one of this account.
+// when the profile is not verified as one of this account. othersWait: more
+// profiles of the account can be tried after this one.
 func (c *usageInventoryCache) claudeProfileLimits(ctx context.Context, grant, accountID string, p ClaudeUsageProfile,
-	profiles usageAccountProfiles) (account ops.UsageAccount, tried bool, err error) {
+	profiles usageAccountProfiles, othersWait bool) (account ops.UsageAccount, tried bool, err error) {
 	empty := ops.UsageAccount{}
 	fail := func(status string) (ops.UsageAccount, bool, error) { return empty, true, nativeFailure{status, 0} }
 	key := usageAccountProfile{"claude", p.Dir}
@@ -116,7 +145,12 @@ func (c *usageInventoryCache) claudeProfileLimits(ctx context.Context, grant, ac
 	stillCurrent := func() bool {
 		return ctx.Err() == nil && b.claudeQuotaEvidence(profileFiles(key, b.home), time.Now())
 	}
-	login, err := claudeQuotaLogin(ctx, p, b.account)
+	share, done := ctx, func() {}
+	if othersWait {
+		share, done = context.WithTimeout(ctx, claudeLoginShare)
+	}
+	login, err := claudeQuotaLogin(share, p, b.account)
+	done()
 	if !stillCurrent() {
 		return fail("unavailable")
 	}
@@ -406,16 +440,17 @@ type claudePlanLimits struct {
 }
 
 // measuredAt is when the provider answered, zero when the reply does not say
-// so or the clocks disagree. An answer cannot be younger than its arrival.
+// so or the clocks disagree. A date still to come is not moved to now: the
+// same cached answer would then look newer each time it is read.
 func (l claudePlanLimits) measuredAt(now time.Time) int64 {
 	if l.Breakdown == nil {
 		return 0
 	}
 	at, err := time.Parse(time.RFC3339Nano, l.Breakdown.AsOf)
-	if err != nil || at.UnixMilli() <= 0 || at.After(now.Add(2*time.Minute)) {
+	if err != nil || at.UnixMilli() <= 0 || at.After(now) {
 		return 0
 	}
-	return min(at.UnixMilli(), now.UnixMilli())
+	return at.UnixMilli()
 }
 
 type claudePlanUsage struct {
@@ -444,6 +479,10 @@ func claudePlanWindows(data claudePlanUsage, now time.Time) []ops.UsageWindow {
 		}
 		if hours > 0 {
 			row.DurationMS = new((time.Duration(hours) * time.Hour).Milliseconds())
+			if row.ResetsAt != nil && measured < *row.ResetsAt-*row.DurationMS {
+				// This cycle began after that answer.
+				row.MeasuredAt = 0
+			}
 		}
 		result = append(result, row)
 	}

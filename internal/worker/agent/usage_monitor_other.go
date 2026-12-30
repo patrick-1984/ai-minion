@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
@@ -25,6 +26,8 @@ func nativeMonitorStatus(context.Context, ops.UsageMonitorTarget, monitorProcess
 	return "unsupported"
 }
 
-func runClaudeMonitor(context.Context, monitorProcess, ops.UsageMonitorTarget, func() string) (ops.Outcome, string) {
+func (monitorProcess) loginWritten() time.Time { return time.Time{} }
+
+func runClaudeMonitor(context.Context, monitorProcess, ops.UsageMonitorTarget, func() string, func() string) (ops.Outcome, string) {
 	return ops.OutcomeFailedNotSent, "unsupported"
 }
