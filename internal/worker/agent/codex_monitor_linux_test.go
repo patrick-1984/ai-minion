@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -244,6 +245,127 @@ exec /bin/sh`
 			}
 		})
 	}
+}
+
+// A dedicated reader whose exchange broke off is started again under its
+// lease, for the same account and without a manual step: one that stops
+// answering, one that does not even notice the end of its input, and one
+// that ended.
+func TestDedicatedCodexMonitorRestoresReader(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	clientBin := filepath.Join(t.TempDir(), "minion")
+	cmd := exec.CommandContext(t.Context(), "go", "build", "-o", clientBin, "./cmd/minion")
+	cmd.Dir = "../../.."
+	if output, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build the foreground Minion CLI: %v\n%s", err, output)
+	}
+	saved := codexMonitorBeat
+	codexMonitorBeat = 200 * time.Millisecond
+	t.Cleanup(func() { codexMonitorBeat = saved })
+	ex, srv := realExecutor(t)
+	workerID, _, _, _ := maintenanceTestEnrollment(t, ex)
+	ex.registerUsage(ex.state.(usageRegistration))
+	runtimeDir := startDedicatedMonitorLocalAPI(t, ex)
+	home := maintenanceFixtureHome(t, clientBin)
+	profile := filepath.Join(home, "isolated-codex")
+	maintenanceTestWrite(t, filepath.Join(profile, "fixture-profile"), nil, 0o600)
+	maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+	c := codexMaintenanceCandidates(home)[0]
+	writeDedicatedPackage(t, c, c.packageDir, dedicatedCodexOld, maintenanceFixtureVersion(binary, dedicatedCodexOld))
+	launcher := filepath.Join(c.prefix, "bin", "codex")
+	if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(c.packageDir, "bin", "codex.js"), launcher); err != nil {
+		t.Fatal(err)
+	}
+	target := srv.NewSession("dedicated", "/bin/sh", "-c", `trap ':' INT
+/usr/bin/env -i HOME="$1" CODEX_HOME="$2" XDG_RUNTIME_DIR="$3" PATH=/usr/bin:/bin TERM=xterm-256color TMUX="$TMUX" TMUX_PANE="$TMUX_PANE" "$4" worker codex-monitor
+printf 'foreground-shell-returned\n'
+exec /bin/sh`, "fixture", home, profile, runtimeDir, clientBin)
+	srv.WaitFor(target, "Dedicated Codex subscription monitor.", 8*time.Second)
+	a, lease := dedicatedUsageTarget(t, ex, workerID)
+	pid := func() int {
+		if observation := lease.summary.Load(); observation != nil {
+			return observation.child.process.Pid
+		}
+		return 0
+	}
+	for _, broken := range []string{"app-silent.fixture", "app-stuck.fixture", "ended"} {
+		before := pid()
+		if before == 0 {
+			t.Fatalf("%s: no reader to begin with", broken)
+		}
+		if broken == "ended" {
+			_ = syscall.Kill(before, syscall.SIGKILL)
+		} else {
+			maintenanceTestWrite(t, filepath.Join(home, broken), nil, 0o600)
+			for deadline := time.Now().Add(30 * time.Second); pid() != 0; time.Sleep(20 * time.Millisecond) {
+				if time.Now().After(deadline) {
+					t.Fatalf("%s: the reader still counts as answering", broken)
+				}
+			}
+			if err := os.Remove(filepath.Join(home, broken)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for deadline := time.Now().Add(60 * time.Second); pid() == 0 || pid() == before; time.Sleep(50 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the reader was not started again:\n%s", broken, srv.Capture(target))
+			}
+		}
+		if err := syscall.Kill(before, 0); err == nil {
+			t.Fatalf("%s: the old reader still runs", broken)
+		}
+		if status, verified := ex.inspectMonitor(t.Context(), workerID, a.Monitor); status != "native" || !verified {
+			t.Fatalf("%s: monitor observation after the new start = %s/%t", broken, status, verified)
+		}
+		if again, same := dedicatedUsageTarget(t, ex, workerID); same != lease || again.Monitor.Binding != a.Monitor.Binding || again.Monitor.AccountID != a.Monitor.AccountID {
+			t.Fatalf("%s: the lease or its selection changed", broken)
+		}
+	}
+	if _, err, done := ex.codexMonitorLimits(t.Context(), a.Monitor.AccountID); err != nil || !done {
+		t.Fatalf("quota read of the restored reader: %v", err)
+	}
+	assertDedicatedRPCOnly(t, home)
+
+	// While no reader can be verified the tries come at growing intervals.
+	lease.mu.Lock()
+	lease.restoreAt, lease.restoreAfter = time.Time{}, 0
+	lease.mu.Unlock()
+	maintenanceTestWrite(t, filepath.Join(home, "app-silent.fixture"), nil, 0o600)
+	starts := func() int {
+		raw, _ := os.ReadFile(filepath.Join(home, "app-start.fixture"))
+		return strings.Count(string(raw), "\n")
+	}
+	tries := func(n int) time.Duration {
+		t.Helper()
+		count := starts()
+		for deadline := time.Now().Add(60 * time.Second); starts() < count+n; time.Sleep(20 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("the silent reader was started %d times, want %d", starts()-count, n)
+			}
+		}
+		lease.mu.Lock() // the try has ended
+		defer lease.mu.Unlock()
+		return lease.restoreAfter
+	}
+	if wait := tries(3); wait < 4*codexMonitorBeat {
+		t.Fatalf("after three tries the next one follows after %v", wait)
+	}
+	lease.mu.Lock()
+	lease.restoreAt, lease.restoreAfter = time.Time{}, codexMonitorRestoreMax
+	lease.mu.Unlock()
+	if wait := tries(1); wait != codexMonitorRestoreMax {
+		t.Fatalf("the longest wait is %v", wait)
+	}
+	count := starts()
+	time.Sleep(5 * codexMonitorBeat)
+	if starts() != count {
+		t.Fatal("a reader was started before its time")
+	}
+	srv.SendKeys(target, "C-c")
+	srv.WaitFor(target, "foreground-shell-returned", 5*time.Second)
 }
 
 func startDedicatedMonitorLocalAPI(t *testing.T, ex *Executor) string {

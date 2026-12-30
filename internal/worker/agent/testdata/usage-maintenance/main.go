@@ -178,6 +178,13 @@ func accountServer(home, version string, dedicated, signedOut, stdio bool) {
 			if refresh, ok := req.Params["refreshToken"].(bool); !ok || refresh {
 				os.Exit(5)
 			}
+			if dedicated && fileExists(filepath.Join(home, "app-silent.fixture")) {
+				// No answer; the process still leaves when its input ends.
+				continue
+			}
+			if dedicated && fileExists(filepath.Join(home, "app-stuck.fixture")) {
+				time.Sleep(time.Hour)
+			}
 			if signedOut {
 				result = map[string]any{"requiresOpenaiAuth": true, "account": nil}
 				break
