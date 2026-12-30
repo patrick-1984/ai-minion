@@ -8,6 +8,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -16,11 +17,13 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 func TestUsageMaintenanceStandaloneCodexPreservesRunningProfile(t *testing.T) {
@@ -99,6 +102,51 @@ hooks = true
 	if _, err := os.Lstat(filepath.Join(home, "update.fixture")); !os.IsNotExist(err) {
 		t.Fatal("a withdrawn attempt ran the vendor updater")
 	}
+	// The version probe before the updater takes time, and the request has
+	// its answer by then: whatever would refuse the request now also keeps
+	// the updater from starting.
+	updater := ex.harnessUpdaterFor()
+	probe, update := updater.version, updater.update
+	var paused atomic.Bool
+	var updates atomic.Int32
+	connection, disconnect := context.WithCancel(t.Context())
+	updater.update = func(context.Context, harnessInstallation) harnessUpdaterRun {
+		updates.Add(1)
+		return harnessUpdaterRun{Started: true}
+	}
+	for _, tc := range []struct {
+		name          string
+		refuse, allow func()
+	}{
+		{"preview-only", func() { ex.policy.SetHubPreviewOnly(true) }, func() { ex.policy.SetHubPreviewOnly(false) }},
+		{"paused", func() { paused.Store(true) }, func() { paused.Store(false) }},
+		{"not shared", func() { _ = state.SaveShare(store.ShareSelection{Mode: store.ShareSelect}) },
+			func() { _ = state.SaveShare(store.ShareSelection{Mode: store.ShareAll}) }},
+		{"disconnected", disconnect, func() {}},
+	} {
+		probing, release := make(chan string, 1), make(chan struct{})
+		updater.version = func(_ context.Context, inst harnessInstallation) string {
+			probing <- inst.Key
+			<-release
+			return running
+		}
+		a.AttemptID, a.Monitor.ExpiresAt = ops.NewUUIDv7(), time.Now().Add(45*time.Second).UnixMilli()
+		ctx := context.WithValue(t.Context(), usageMaintenanceLinkKey{}, usageMaintenanceLink{ctx: connection, paused: paused.Load})
+		raw, err := ex.Execute(ctx, maintenanceTestRequest(t, owner, a))
+		var asked ops.UsageMaintenanceResult
+		if err != nil || json.Unmarshal(raw, &asked) != nil || asked.Status != "busy" {
+			t.Fatalf("%s: request = %+v, %v", tc.name, asked, err)
+		}
+		key := <-probing
+		tc.refuse()
+		close(release)
+		eventually(t, func() bool { return updater.idle(key) })
+		tc.allow()
+		if updates.Load() != 0 {
+			t.Fatalf("%s: the updater started after the request was no longer allowed", tc.name)
+		}
+	}
+	updater.version, updater.update = probe, update
 	locked, ok := lockStandaloneCodex(root)
 	if !ok {
 		t.Fatal("fixture vendor lock was not acquired")

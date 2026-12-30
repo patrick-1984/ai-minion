@@ -357,7 +357,7 @@ func (m *codexOwnedMonitor) launch(ctx context.Context, release, accountID strin
 		return false
 	}
 	defer func() { _ = f.Close() }()
-	return m.launchVerified(ctx, f, info, version, accountID)
+	return m.launchVerified(ctx, f, info, version, accountID) == ""
 }
 
 func (m *codexOwnedMonitor) dedicatedExecutable(ctx context.Context, release string) (*os.File, os.FileInfo, string, bool) {
@@ -375,22 +375,25 @@ func (m *codexOwnedMonitor) dedicatedExecutable(ctx context.Context, release str
 	return f, info, version, true
 }
 
-func (m *codexOwnedMonitor) launchVerified(ctx context.Context, f *os.File, info os.FileInfo, version, accountID string) bool {
+// launchVerified starts the reader and returns "" once it reported the
+// account; "changed" when that is another account than accountID, and
+// "unavailable" for everything that another try may not meet again.
+func (m *codexOwnedMonitor) launchVerified(ctx context.Context, f *os.File, info os.FileInfo, version, accountID string) string {
 	if m.child != nil || ctx.Err() != nil || m.ctx.Err() != nil || !dedicatedCodexProfileAllowed(m.pane.process.profile) {
-		return false
+		return "unavailable"
 	}
 	current, installed, ok := m.pkg.installedBinary(m.pkg.packageDir)
 	if !ok {
-		return false
+		return "unavailable"
 	}
 	currentInfo, err := current.Stat()
 	_ = current.Close()
 	if err != nil || installed != version || !os.SameFile(info, currentInfo) {
-		return false
+		return "unavailable"
 	}
 	child := startCodexMonitorChild(f, info, m.pkg.home, m.pane.process.profile, "", version)
 	if child == nil {
-		return false
+		return "unavailable"
 	}
 	m.child = child
 	account, err := child.account(ctx, "", true)
@@ -401,10 +404,13 @@ func (m *codexOwnedMonitor) launchVerified(ctx context.Context, f *os.File, info
 		if child.stop(stop) {
 			m.child = nil
 		}
-		return false
+		if err == nil && accountID != "" && account.ID != accountID {
+			return "changed"
+		}
+		return "unavailable"
 	}
 	m.publishAccount(account)
-	return true
+	return ""
 }
 
 func (m *codexOwnedMonitor) publishAccount(account ops.UsageAccount) {
@@ -566,8 +572,9 @@ func (m *codexOwnedMonitor) close() {
 	}
 }
 
-// End the local lease explicitly when a handoff left no verified reader. The
-// terminal must not keep displaying "ready" after losing the only child.
+// End the local lease explicitly when a handoff found another account: this
+// lease was opened for the old one, and the terminal must not keep displaying
+// "ready" for it.
 func (m *codexOwnedMonitor) readerStopped() {
 	m.summary.Store(nil)
 	select {
@@ -600,7 +607,7 @@ func (m *codexOwnedMonitor) refresh(ctx context.Context) string {
 // ended or its exchange broke off (codexMonitorChild.failed). Only the
 // heartbeat of the lease calls it, right after it verified the lease. The new
 // child passes the checks of the first start and must report the account of
-// the old one. The first try follows at once; after each try the next one
+// the old one. A handoff whose new reader failed leaves it to this too. The first try follows at once; after each try the next one
 // waits longer, up to codexMonitorRestoreMax, until a heartbeat finds a
 // reader that answers.
 func (m *codexOwnedMonitor) restore(lease context.Context) {

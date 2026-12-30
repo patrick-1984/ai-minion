@@ -92,18 +92,22 @@ func TestUsageMaintenanceCodexFreshStartPane(t *testing.T) {
 	// The user's login shell: codex is a function that adds an option.
 	maintenanceTestWrite(t, filepath.Join(home, ".bash_profile"), []byte(`if [ -f "$HOME/prompt-function.fixture" ]; then
   codex() { "`+launcher+`" -m gpt-6.2-sol "$@" "summarise the repository"; }
+elif [ -f "$HOME/other-model.fixture" ]; then
+  codex() { "`+launcher+`" -m gpt-6.2-astra "$@"; }
 else
   codex() { "`+launcher+`" -m gpt-6.2-sol "$@"; }
 fi
 if [ -f "$HOME/busy-login.fixture" ]; then sleep 30; fi
+if [ -f "$HOME/asking-login.fixture" ]; then read -r answer; echo "read:<$answer>"; fi
 `), 0o600)
 	saved := codexRestartQuiet
 	codexRestartQuiet = 200 * time.Millisecond
 	t.Cleanup(func() { codexRestartQuiet = saved })
 	native := ops.UsageID("codex-thread", grant, codexRestartConversation)
+	shell := "/bin/bash"
 	script := func(body string) string {
 		return `test -n "$CLEAN" || exec env -i CLEAN=1 HOME=` + home + ` PATH=` + binDir + `:/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; ` +
-			`cd ` + home + ` && : prepared codex && ` + body + `; exec /bin/bash -l`
+			`cd ` + home + ` && : prepared codex && ` + body + `; exec ` + shell + ` -l`
 	}
 	start := func(name, body string) monitorSession {
 		t.Helper()
@@ -147,12 +151,23 @@ if [ -f "$HOME/busy-login.fixture" ]; then sleep 30; fi
 	start("codex-two-commands", `bash -lic 'true; codex'`)
 	stubborn := start("codex-stubborn", `bash -lic 'codex'`)
 	busy := start("codex-busy", `bash -lic 'codex'`)
+	asking := start("codex-asking", `bash -lic 'codex'`)
+	changed := start("codex-changed", `bash -lic 'codex'`)
+	shell = "/bin/sh"
+	start("codex-sh-login", `bash -lic 'codex'`)
 
 	for name, reason := range map[string]string{"codex-prompt": "prompt", "codex-prompt-function": "prompt",
 		"codex-twice": "start_invocations", "codex-two-commands": "start_not_plain"} {
 		if got := call(name); got != withReason(manual, reason) || quits() != 0 {
 			t.Fatalf("%s = %+v (quits %d)", name, got, quits())
 		}
+	}
+
+	// A login shell without a line editor never shows that it is at its
+	// prompt: Codex is not asked to leave.
+	a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-sh-login")
+	if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "installed" || got.Reason != "wait_start_shape" || quits() != 0 {
+		t.Fatalf("login shell without a line editor = %+v (quits %d)", got, quits())
 	}
 
 	// The documented shape end to end.
@@ -204,7 +219,7 @@ if [ -f "$HOME/busy-login.fixture" ]; then sleep 30; fi
 	savedLate := restartLateAfter
 	restartLateAfter = 0
 	t.Cleanup(func() { restartLateAfter = savedLate })
-	a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-fresh")
+	a, _ = maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-fresh")
 	receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
 	if err != nil || receipt.Phase != "resumed" {
 		t.Fatalf("receipt after the restart = %+v, %v", receipt, err)
@@ -247,4 +262,37 @@ if [ -f "$HOME/busy-login.fixture" ]; then sleep 30; fi
 		t.Fatalf("busy shell = %+v (quits %d, starts %d -> %d)", got, quits(), count, len(starts()))
 	}
 	_ = busy
+	if err := os.Remove(filepath.Join(home, "busy-login.fixture")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The login shell reads an answer itself, a builtin without a child: that
+	// is no prompt, and nothing is typed into it.
+	maintenanceTestWrite(t, filepath.Join(home, "asking-login.fixture"), nil, 0o600)
+	if got := call("codex-asking"); got.Status != "uncertain" || quits() != 4 || len(starts()) != count {
+		t.Fatalf("shell that asks = %+v (quits %d, starts %d -> %d)", got, quits(), count, len(starts()))
+	}
+	srv.SendKeys(asking.pane.ID, "mine", "Enter")
+	srv.WaitFor(asking.pane.ID, "read:<mine>", 5*time.Second)
+	if err := os.Remove(filepath.Join(home, "asking-login.fixture")); err != nil {
+		t.Fatal(err)
+	}
+
+	// The user's shell function gives Codex another model now than the
+	// process that was stopped had: that is not the restart of the receipt,
+	// neither at once nor for a later attempt.
+	maintenanceTestWrite(t, filepath.Join(home, "other-model.fixture"), nil, 0o600)
+	a, _ = maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-changed")
+	for range 2 {
+		a.AttemptID, a.Monitor.ExpiresAt = ops.NewUUIDv7(), time.Now().Add(45*time.Second).UnixMilli()
+		if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "uncertain" || got.Binding != "" || quits() != 5 || len(starts()) != count+1 {
+			t.Fatalf("restart with another model = %+v (quits %d, starts %q)", got, quits(), starts())
+		}
+	}
+	if last := starts()[count]; last != "-m gpt-6.2-astra resume "+codexRestartConversation+" @"+available {
+		t.Fatalf("the changed function started %q", last)
+	}
+	if _, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-changed"); after.process == changed.process {
+		t.Fatal("the old Codex still runs")
+	}
 }

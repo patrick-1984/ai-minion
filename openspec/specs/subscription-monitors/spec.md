@@ -1076,7 +1076,7 @@ The maintenance of a managed Codex monitor SHALL ask for the vendor's updater (`
 
 #### Scenario: Install nothing after a withdrawal
 
-- **WHEN** the Worker becomes preview-only or the monitor is withdrawn before the updater runs
+- **WHEN** the Worker becomes preview-only or is paused, the session is no longer shared, the connection to the Hub ends, or the monitor is withdrawn before the updater starts, also after the request got its answer
 - **THEN** no updater runs and the visible executable is unchanged
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_linux.go) · [TestUsageMaintenanceStandaloneCodexPreservesRunningProfile](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
@@ -1090,7 +1090,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 #### Scenario: Resume the same conversation on the new version
 
 - **WHEN** a managed, idle Codex in an unattended shared pane runs the older release after the install
-- **THEN** Codex receives /quit once, the shell starts the same launcher with resume and the id of the conversation Codex holds (also after /new, /clear or /resume in it), and the Worker reports resumed with the new release and binding
+- **THEN** Codex receives /quit once, the shell starts the same launcher with resume and the id of the conversation Codex holds (also after /new, /clear or /resume in it), and the Worker reports resumed with the new release and binding, by the release proof it verified before the exit and without the network
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartsIdleManagedSession](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
 
@@ -1108,11 +1108,20 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 #### Scenario: Rerun a pane start command that resumes the same conversation
 
 - **WHEN** a managed, idle Codex was started by its pane's own shell -c start command that resumes exactly this conversation once, and leaves after /quit
-- **THEN** tmux reruns the start command in the same pane; the Worker confirms the new process on the new release with the same conversation and reports resumed. Two resumes in the start command or another conversation in the process report installed with a manual-restart reason; a quit that does not end Codex respawns nothing and is uncertain
+- **THEN** tmux reruns the start command in the same pane; the Worker confirms the new process on the new release with the same conversation and reports resumed. Two resumes in the start command or a process launched for another conversation than its start command names report installed with a manual-restart reason; a quit that does not end Codex respawns nothing and is uncertain
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRespawnsWrappedPane](../../../internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go)
 
 <!-- transition {"id":"subscription-monitors.codex-respawn","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"respawn-codex","outcome":"resumed","expect":{"samePane":true,"sameConversation":true,"respawnWithoutExit":false},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/term/tmux/monitor_linux.go","internal/ops/usage_maintenance.go","internal/hub/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go::TestUsageMaintenanceCodexRespawnsWrappedPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
+#### Scenario: Rerun a pane start command for the conversation Codex holds
+
+- **WHEN** a managed, idle Codex was started by its pane's own start command for one conversation and holds another one open since /new, /clear or /resume
+- **THEN** after /quit tmux runs the start command with the held conversation in place of the old one and the Worker confirms that conversation; lifecycle evidence of another conversation, a Codex that holds none open, or a start command that cannot be changed to resume only the held one types nothing and names what the restart waits for
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRespawnsHeldConversation](../../../internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-respawn-held","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"respawn-codex","outcome":"resumed-held","guard":"the start command names a conversation that was left","expect":{"samePane":true,"heldConversationResumed":true,"leftConversationResumed":false,"waitingReasonNamed":true},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/term/tmux/monitor_linux.go","internal/worker/agent/usage_maintenance_claude_registry_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go::TestUsageMaintenanceCodexRespawnsHeldConversation","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
 
 #### Scenario: Type nothing into an unverified, replaced or differently scoped Codex
 
@@ -1135,7 +1144,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 #### Scenario: Resume a Codex that its start script started fresh
 
 - **WHEN** the pane's start script ran Codex once without a conversation, directly or through a nested login shell, and ends in exec of a login shell, and the idle Codex holds exactly one conversation that the lifecycle evidence confirms
-- **THEN** after /quit the login shell runs the script's invocation with resume and that conversation, through the user's own shell setup, and the Worker confirms it; a prompt (also one the user's shell adds), an assignment or wrapper before the command, env -S, two invocations or a nested string with two commands type nothing, and a Codex that does not leave or a busy shell get no further keys
+- **THEN** after /quit the login shell runs the script's invocation with resume and that conversation, through the user's own shell setup, and the Worker confirms it; a prompt (also one the user's shell adds), an assignment or wrapper before the command, env -S, two invocations, a nested string with two commands or a login shell other than bash or zsh type nothing, a Codex that does not leave, a busy shell or one that is not at its prompt get no further keys, and a new Codex with other launch options than the old one stays uncertain
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexFreshStartPane](../../../internal/worker/agent/usage_maintenance_codex_fresh_linux_test.go)
 
