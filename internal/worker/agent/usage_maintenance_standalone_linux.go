@@ -771,6 +771,9 @@ func (c codexMaintenanceInstall) exclusiveStandalone(ctx context.Context, pid in
 				return false
 			}
 		} else if info, err := os.Stat(dir); err == nil && info.Sys().(*syscall.Stat_t).Uid == uint32(os.Geteuid()) {
+			if processEnded(other) {
+				continue
+			}
 			comm, err := os.ReadFile(filepath.Join(dir, "comm"))
 			name := strings.TrimSpace(string(comm))
 			if err == nil && (strings.HasPrefix(name, "codex") || name == "rg" || name == "bwrap") {
@@ -779,6 +782,14 @@ func (c codexMaintenanceInstall) exclusiveStandalone(ctx context.Context, pid in
 		}
 	}
 	return true
+}
+
+// processEnded: the process has ended and is only kept until its parent asks
+// for its exit status (a zombie). It has no executable any more and uses no
+// installation, and it can stay for as long as its parent runs.
+func processEnded(pid int) bool {
+	procs, err := (agentdetect.ProcSource{Root: procRoot}).Ancestors(context.Background(), pid, pid)
+	return err == nil && len(procs) == 1 && (procs[0].State == "Z" || procs[0].State == "X")
 }
 
 func (c codexMaintenanceInstall) sharedStandalonePeer(ctx context.Context, pid int, image string, running os.FileInfo) bool {

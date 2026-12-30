@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -673,5 +674,39 @@ func TestUsageMaintenanceStandaloneCodexObservesVendorUpdate(t *testing.T) {
 	receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
 	if err != nil || receipt.Phase != "" {
 		t.Fatalf("vendor update observation recorded a maintenance effect: %v", err)
+	}
+}
+
+// A Codex process that ended and whose parent never asked for its exit
+// status (a child of a Worker that replaced itself during an update, for
+// example) keeps its name but has no executable. It uses no installation: a
+// dedicated reader is not held back by it for as long as that parent runs.
+func TestCodexStandaloneExclusiveIgnoresEndedProcess(t *testing.T) {
+	packageDir := privateMonitorFixtureDir(t)
+	body, err := os.ReadFile("/bin/sleep")
+	if err != nil {
+		t.Skip("no sleep program")
+	}
+	program := filepath.Join(privateMonitorFixtureDir(t), "codex")
+	maintenanceTestWrite(t, program, body, 0o700)
+	ended := exec.Command(program, "0")
+	if err := ended.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ended.Wait() })
+	for deadline := time.Now().Add(5 * time.Second); !processEnded(ended.Process.Pid); time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the fixture process did not end")
+		}
+	}
+	if comm, _ := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(ended.Process.Pid), "comm")); strings.TrimSpace(string(comm)) != "codex" {
+		t.Fatalf("the ended process is named %q", comm)
+	}
+	c := codexMaintenanceInstall{packageDir: packageDir, standaloneLauncher: filepath.Join(packageDir, "codex")}
+	if !c.exclusiveStandalone(t.Context(), os.Getpid()) {
+		t.Fatal("an ended process held the installation")
+	}
+	if processEnded(os.Getpid()) {
+		t.Fatal("a running process was taken for an ended one")
 	}
 }
