@@ -19,6 +19,7 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/testutil/tmuxtest"
 	"github.com/patrick-1984/ai-minion/internal/worker/localapi"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 const dedicatedCodexOld = "0.178.1"
@@ -42,6 +43,7 @@ func TestDedicatedCodexMonitorLease(t *testing.T) {
 	}{
 		{"resumes_the_dedicated_reader", "resumed", dedicatedCodexNew},
 		{"standalone_resumes_the_dedicated_reader", "resumed", dedicatedCodexNew},
+		{"handoff_that_never_began", "resumed", dedicatedCodexNew},
 		{"different_provider_account", "uncertain", dedicatedCodexNew},
 		{"remote_control_not_disabled", "installed", "0.180.0"},
 		{"withdrawal_after_staging", "busy", dedicatedCodexNew},
@@ -49,7 +51,7 @@ func TestDedicatedCodexMonitorLease(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			newer := maintenanceFixtureVersion(binary, tc.release)
 			ex, srv := realExecutor(t)
-			workerID, owner, _, _ := maintenanceTestEnrollment(t, ex)
+			workerID, owner, grant, _ := maintenanceTestEnrollment(t, ex)
 			ex.registerUsage(ex.state.(usageRegistration))
 			runtimeDir := startDedicatedMonitorLocalAPI(t, ex)
 			home := maintenanceFixtureHome(t, clientBin)
@@ -130,6 +132,18 @@ exec /bin/sh`
 			}
 			waitDedicatedAttachment(t, srv, target, "0")
 			a.AttemptID = ops.NewUUIDv7()
+			state := ex.state.(*store.Store)
+			if tc.name == "handoff_that_never_began" {
+				// An earlier attempt recorded its handoff and lost its caller
+				// before the reader was asked to stop: the reader of the
+				// receipt still runs. A later attempt decides anew.
+				if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, store.UsageMaintenanceReceipt{},
+					store.UsageMaintenanceReceipt{Revision: a.Revision, Attempt: ops.NewUUIDv7(), Phase: "restarting", OldBinding: a.Monitor.Binding,
+						Running: dedicatedCodexOld, Available: tc.release, Install: ops.UsageID("maintenance-install", c.packageDir), Pane: maintenancePane(lease.pane),
+						Executable: ops.UsageID("dedicated-codex-child", lease.child.birth), StartedAt: time.Now().UnixNano()}); err != nil || !ok {
+					t.Fatalf("record the handoff that never began: %v", err)
+				}
+			}
 			result := maintenanceTestCall(t, ex, owner, a)
 			if result.Status != tc.result || *calls != 1 || result.AvailableVersion != tc.release {
 				t.Fatalf("dedicated maintenance result = %+v, staged %d", result, *calls)
@@ -166,6 +180,29 @@ exec /bin/sh`
 			default:
 				if got := maintenanceTestCall(t, ex, owner, a); got.Status != tc.result || *calls != 1 {
 					t.Fatalf("a duplicate maintenance request changed the outcome: %+v, staged %d", got, *calls)
+				}
+			}
+			if tc.result == "resumed" {
+				// The reader was replaced and its caller was gone before the
+				// answer: the receipt still says "restarting", and the Hub asks
+				// again as a new attempt. The live reader is the successor the
+				// receipt describes; nothing is replaced or installed again.
+				receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+				if err != nil || receipt.Phase != "resumed" {
+					t.Fatalf("receipt after the handoff = %+v, %v", receipt, err)
+				}
+				lost, successor := receipt, lease.child.process.Pid
+				lost.Phase, lost.NewBinding = "restarting", ""
+				if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, receipt, lost); err != nil || !ok {
+					t.Fatalf("rewind the receipt: %v", err)
+				}
+				later := a
+				later.AttemptID = ops.NewUUIDv7()
+				if got := maintenanceTestCall(t, ex, owner, later); got != result || *calls != 1 || lease.child.process.Pid != successor {
+					t.Fatalf("a later attempt after a lost handoff = %+v, staged %d", got, *calls)
+				}
+				if settled, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID); err != nil || settled.Phase != "resumed" || settled.Attempt != later.AttemptID {
+					t.Fatalf("receipt after the later attempt = %+v, %v", settled, err)
 				}
 			}
 			starts := dedicatedCodexOld + "\n"

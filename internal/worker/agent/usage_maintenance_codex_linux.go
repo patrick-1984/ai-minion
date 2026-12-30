@@ -702,7 +702,15 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 	}
 	defer monitor.mu.Unlock()
 	if m.sameSelection() && (m.receipt.Phase == "restarting" || m.receipt.Phase == "resumed" && m.receipt.Attempt == m.args.AttemptID) {
-		return m.confirmDedicatedCodex(ctx, monitor)
+		result := m.confirmDedicatedCodex(ctx, monitor)
+		if result.Status == "resumed" || m.receipt.Attempt == m.args.AttemptID {
+			return result
+		}
+		// The caller of an earlier attempt went away during its handoff,
+		// and the reader is not the successor that receipt describes: the
+		// handoff never began, or the reader was started again since.
+		// Nothing was typed and no handoff is in progress (monitor.mu), so
+		// the ordinary flow decides anew under all its checks.
 	}
 	if !monitor.child.live() {
 		return ops.UsageMaintenanceResult{Status: "unavailable"}
@@ -841,10 +849,14 @@ func (m *usageMaintenanceRun) dedicatedCodexReady(ctx context.Context, monitor *
 		host.UsageMonitorDetached(ctx, now.pane, now.session.HostID) && monitor.standaloneLeaseInstallCurrent(now)
 }
 
+// confirmDedicatedCodex confirms the reader that a handoff of this selection
+// started, from the receipt and the live reader alone: a later attempt does
+// it as well as the one that made the handoff, because its caller may have
+// gone away before the answer (finishReaderHandoff completes without it).
 func (m *usageMaintenanceRun) confirmDedicatedCodex(ctx context.Context, monitor *codexOwnedMonitor) ops.UsageMaintenanceResult {
 	r := m.receipt
 	result := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: r.Running, AvailableVersion: r.Available}
-	if r.Attempt != m.args.AttemptID || r.Install != ops.UsageID("maintenance-install", monitor.pkg.packageDir) ||
+	if !m.sameSelection() || r.Install != ops.UsageID("maintenance-install", monitor.pkg.packageDir) ||
 		!monitor.child.live() || monitor.child.version != r.Available || ops.UsageID("dedicated-codex-child", monitor.child.birth) == r.Executable || monitor.child.started.UnixNano() < r.StartedAt ||
 		m.check(ctx) != "" {
 		return result
@@ -858,7 +870,7 @@ func (m *usageMaintenanceRun) confirmDedicatedCodex(ctx context.Context, monitor
 		return result
 	}
 	monitor.publishAccount(account)
-	r.Phase, r.NewBinding = "resumed", current.process.binding(current.session, current.pane, "codex")
+	r.Phase, r.NewBinding, r.Attempt = "resumed", current.process.binding(current.session, current.pane, "codex"), m.args.AttemptID
 	if !m.save(ctx, r) {
 		return result
 	}
