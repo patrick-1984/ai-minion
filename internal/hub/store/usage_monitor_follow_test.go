@@ -550,5 +550,43 @@ func TestUsageMonitorSendsOneMessageForAFirstReading(t *testing.T) {
 		if ok, err := s.ReserveUsagePrompt(ctx, claimMonitor(t, s, now), now); err != nil || ok {
 			t.Fatalf("a second message without a reading: %t, %v", ok, err)
 		}
+		if m := getMonitor(t, s, f); m.Status != "uncertain" {
+			t.Fatalf("the row does not say why no message is sent: %q", m.Status)
+		}
+	}
+}
+
+// A message that was certainly not sent holds nothing back, also when the
+// report of the replaced process arrived before the Worker's refusal.
+func TestUsageMonitorRetriesAFirstMessageThatWasNotSent(t *testing.T) {
+	for status, again := range map[string]bool{"changed": true, "uncertain": false, "awaiting": false} {
+		t.Run(status, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			f, m := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+			if _, err := s.db.ExecContext(ctx, `DELETE FROM usage_monitor_readings`); err != nil {
+				t.Fatal(err)
+			}
+			at := due(m)
+			job := claimMonitor(t, s, at)
+			if ok, err := s.ReserveUsagePrompt(ctx, job, at); err != nil || !ok {
+				t.Fatalf("reserve: %t, %v", ok, err)
+			}
+			if ok, err := s.MonitorCurrent(ctx, job, at); err != nil || !ok {
+				t.Fatalf("admission: %t, %v", ok, err)
+			}
+			saveMonitorIdentityObservation(t, s, f, at.Add(time.Second), restarted)
+			if err := s.FinishUsageMonitor(ctx, job, status, at.Add(2*time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			early := due(getMonitor(t, s, f))
+			if ok, err := s.ReserveUsagePrompt(ctx, claimMonitor(t, s, early), early); err != nil || ok {
+				t.Fatalf("the cooldown of the account was skipped: %t, %v", ok, err)
+			}
+			later := at.Add(usageMonitorCooldown + usageMonitorInterval)
+			if ok, err := s.ReserveUsagePrompt(ctx, claimMonitor(t, s, later), later); err != nil || ok != again {
+				t.Fatalf("another message = %t, want %t: %v (%s)", ok, again, err, getMonitor(t, s, f).Status)
+			}
+		})
 	}
 }

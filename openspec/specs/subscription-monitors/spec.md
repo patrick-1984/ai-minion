@@ -205,8 +205,8 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Cancel on late evidence
 
-- **WHEN** a genuine reading arrives after reservation and before final admission
-- **THEN** the Hub closes the attempt as fresh without delivering a write
+- **WHEN** a genuine reading or real use of the account arrives after reservation, before final admission or while the Worker still prepares the message
+- **THEN** the Hub closes the attempt without delivering a write, or withdraws the running request and keeps its hold when the message may have left already
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorFreshnessAndLateEvidence](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -232,7 +232,7 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Recover on a later reading
 
-- **WHEN** a usable quota measurement newer than the reservation arrives
+- **WHEN** a usable quota value arrives that the provider returned, or a session received, after the reservation
 - **THEN** that measurement releases the uncertainty hold and the account remains protected by freshness and cooldown
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorTurnCannotReleaseAnUnmeasuredPrompt](../../../internal/hub/store/usage_monitor_test.go)
@@ -241,8 +241,8 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Retry a definite refusal after cooldown
 
-- **WHEN** a reserved operation proves it never delivered input
-- **THEN** the account remains paced for fifteen minutes and can become eligible again after the cooldown
+- **WHEN** a reserved operation proves it never delivered input, also when the session was started again meanwhile
+- **THEN** the hold ends, the account remains paced for fifteen minutes and can become eligible again after the cooldown
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorKnownRefusalKeepsCooldownWithoutUncertainty](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -260,7 +260,7 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 #### Scenario: Defer an exhausted account
 
 - **WHEN** a quota window is exhausted
-- **THEN** the Hub withholds the prompt and identifies the condition
+- **THEN** the Hub withholds the prompt and identifies the condition until that window resets or a later reading of the same window says otherwise; a reading of another window changes nothing
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorMeasurementBoundaries](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -269,7 +269,7 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 #### Scenario: Ask once for a first reading
 
 - **WHEN** a permitted monitor has checked its account and no usable reading of it exists at all
-- **THEN** the Hub reserves exactly one refresh message; a second one waits until that message was followed by a measurement
+- **THEN** the Hub reserves exactly one refresh message; a second one waits until that message was followed by a measurement, and the row says that the delivery is uncertain
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorSendsOneMessageForAFirstReading](../../../internal/hub/store/usage_monitor_follow_test.go)
 
@@ -295,8 +295,8 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Keep a legacy redraw from rearming a prompt
 
-- **WHEN** a Worker without a matching process-bound source supplies a later cached Claude window
-- **THEN** the Hub may defer additional work but the old source cannot establish a paid baseline or release a potentially delivered prompt
+- **WHEN** a Worker without a matching process-bound source supplies a later cached Claude window, or a bound source one whose age is not known
+- **THEN** the Hub may defer additional work but neither can release a potentially delivered prompt, and the old source cannot establish a paid baseline
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorLegacyRedrawCannotAuthorizeInput](../../../internal/hub/store/usage_monitor_test.go)
 
