@@ -555,7 +555,7 @@ The Worker MUST recheck the selected enrollment, process, account and safe pane 
 #### Scenario: Keep one durable maintenance effect across restart and ownership changes
 
 - **WHEN** overlapping attempts present one prior Worker receipt, or the enrollment that owned it is withdrawn
-- **THEN** one valid receipt transition wins and the old owner cannot recreate or reuse a receipt after transfer
+- **THEN** one valid receipt transition wins and the old owner cannot recreate or reuse a receipt after transfer. A Worker of the previous release can go on from every receipt, evidence it does not know is kept apart
 
 [Source](../../../internal/worker/store/usage_maintenance.go) · [TestUsageMaintenanceReceiptSurvivesRestartAndFencesConcurrentChanges](../../../internal/worker/store/usage_maintenance_test.go)
 
