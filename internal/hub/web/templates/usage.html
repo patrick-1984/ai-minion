@@ -643,7 +643,7 @@
   <h3>How monitoring works</h3>
   <p>The Hub checks monitors about every five minutes. Compatible native quota checks work with unshared sessions. The Hub skips refresh prompts when it has quota readings or account activity from the past 15 minutes.</p>
   <p>Codex reads limits without a model call. Claude Code tries the native reader first. An eligible Claude monitor can use one isolated Haiku turn with the fixed message <q>{{$p.MonitorPrompt}}</q>. It uses a small amount of quota and leaves the conversation and its selected model alone. The Worker rechecks Haiku and the current login before every attempt, including after updates.</p>
-  <p>Manage enables native checks for private sessions. An eligible private session can separately allow the Haiku fallback in Details. The Worker requires an idle session without a draft in which nobody has typed for 10 minutes; an attached terminal that stays quiet is fine. Console sharing stays as you set it.</p>
+  <p>Manage enables native checks for private sessions. An eligible private session can separately allow the Haiku fallback in Details. A separate process sends the message and nothing is typed into the console, so a draft, running work or an attached terminal does not delay it. Console sharing stays as you set it.</p>
   <p>Manage also keeps a Claude Code conversation small: about every 12 hours the Worker types /clear into an idle session that allows input, with an empty editor and nobody typing in it for 10 minutes. Switch it off in Details.</p>
   <p>Keep harness updated lets the Worker update a supported installation. It can restart an idle native Claude Code session or a dedicated Codex monitor. A standard Codex conversation continues running its current version until you restart it.</p>
 {{end}}
@@ -819,7 +819,7 @@
 {{define "usage_monitor_private_prompt"}}
 {{$p := .Page}}{{$m := .Monitor}}
 <section class="usage-window" aria-label="Optional Haiku fallback">
-  <p class="help">An isolated Haiku check uses a small amount of quota when the session is idle. Console sharing stays as you set it.</p>
+  <p class="help">An isolated Haiku check uses a small amount of quota. It runs only when no current limits can be read. Console sharing stays as you set it.</p>
   <form method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-target="#usage-result" hx-disabled-elt="find button" data-usage-monitor-form>
     {{template "usage_form_state" $p}}
     {{if $m.Revision}}{{template "usage_monitor_resume_target" $m}}
