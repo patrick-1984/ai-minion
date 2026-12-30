@@ -1032,7 +1032,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 #### Scenario: Resume the same conversation on the new version
 
 - **WHEN** a managed, idle Codex in an unattended shared pane runs the older release after the install
-- **THEN** Codex receives /quit once, the shell starts the same launcher with resume and the same conversation id, and the Worker reports resumed with the new release and binding
+- **THEN** Codex receives /quit once, the shell starts the same launcher with resume and the id of the conversation Codex holds (also after /new, /clear or /resume in it), and the Worker reports resumed with the new release and binding
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartsIdleManagedSession](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
 

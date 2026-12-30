@@ -480,6 +480,11 @@ func codexConsole(home, profile, version string) {
 			}
 		}
 	}
+	// After /new, /clear or /resume the process holds another conversation
+	// than its arguments name.
+	if held, err := os.ReadFile(filepath.Join(home, "codex-held.fixture")); err == nil {
+		id = strings.TrimSpace(string(held))
+	}
 	// A process whose arguments differ from what its pane's start command
 	// says: it replaces itself with a resume of another conversation.
 	if other, err := os.ReadFile(filepath.Join(home, "codex-swap.fixture")); err == nil && os.Getenv("FIXTURE_SWAPPED") == "" {

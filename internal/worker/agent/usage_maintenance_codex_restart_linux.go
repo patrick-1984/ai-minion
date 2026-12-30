@@ -256,8 +256,11 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 	plan.conversation = resumed
 	switch {
 	case len(lineage) == 2 && !paneProc.Foreground() && shellInteractive(paneProc.Args):
-		if plan.conversation == "" {
-			plan.conversation = codexOpenConversation(current.process.pid, current.process.profile)
+		// The conversation the process holds, not the one its command line
+		// resumed: the two differ after /new, /clear or /resume in Codex.
+		// The lifecycle evidence is compared with this one (codexIdleEvidence).
+		if held := codexOpenConversation(current.process.pid, current.process.profile); held != "" {
+			plan.conversation = held
 		}
 		typed, ok := codexRestartOptions(options)
 		if reason := interactiveRestartReason(options, ok, launcher, procCwd(paneProc.PID) == cwd,

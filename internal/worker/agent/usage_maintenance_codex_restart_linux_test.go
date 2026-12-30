@@ -731,6 +731,55 @@ func TestCodexQuitDraft(t *testing.T) {
 	}
 }
 
+// A Codex that was started with "resume <id>" (every Codex the Worker
+// restarted) and moved to another conversation since (/new, /clear, /resume)
+// restarts on the conversation it holds. While the lifecycle evidence names
+// another one than it holds, nothing is typed.
+func TestUsageMaintenanceCodexRestartsHeldConversation(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	maintenanceTestWrite(t, filepath.Join(home, "codex-held.fixture"), []byte(codexRestartConversation), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+	session := srv.NewSession("codex-held", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+	srv.WaitFor(session, "$", 5*time.Second)
+	srv.SendKeys(session, launcher+" resume "+codexOtherConversation, "Enter")
+	srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+	call := func(evidence string) ops.UsageMaintenanceResult {
+		t.Helper()
+		a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-held")
+		if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth,
+			Session: "codex-held", Pane: before.pane.ID, Harness: "codex", NativeID: ops.UsageID("codex-thread", grant, evidence), Kind: "session_start",
+			Created: before.session.Created.Unix(), At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		return maintenanceAfterInstall(t, ex, owner, a)
+	}
+	starts := func() []string {
+		raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+		return strings.Split(strings.TrimSpace(string(raw)), "\n")
+	}
+	if got := call(codexOtherConversation); got.Status != "installed" || got.Reason != "wait_conversation" || len(starts()) != 1 {
+		t.Fatalf("evidence of the conversation that was left = %+v, starts %q", got, starts())
+	}
+	if got := call(codexRestartConversation); got.Status != "resumed" || got.RunningVersion != available ||
+		len(starts()) != 2 || starts()[1] != "resume "+codexRestartConversation+" @"+available {
+		t.Fatalf("restart on the held conversation = %+v, starts %q, screen:\n%s", got, starts(), srv.Capture(session))
+	}
+}
+
 // Worker v0.35.35 typed Codex's exit command and its Enter in one burst;
 // Codex took the Enter as a line break of a paste and the command stayed in
 // the editor (line_break), so every later restart waited for an editor with
