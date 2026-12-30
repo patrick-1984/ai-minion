@@ -16,3 +16,8 @@ WHERE auto_update=1 AND next_check>0 AND next_update=0 AND update_status='change
 UPDATE usage_monitors SET next_clear=max(last_clear_check,next_check)+43200000
 WHERE keep_small=1 AND next_check>0 AND next_clear=0 AND clear_status='uncertain' AND clear_attempt=''
 AND harness='claude' AND provider='Anthropic';
+-- When the last clear was sent that may have run. Cleared only by an outcome
+-- that proves nothing was typed: an unconfirmed clear is not repeated before
+-- its interval, whatever else brings the next one forward.
+ALTER TABLE usage_monitors ADD COLUMN clear_sent_at INTEGER NOT NULL DEFAULT 0;
+UPDATE usage_monitors SET clear_sent_at=last_clear_check WHERE clear_status='uncertain' OR clear_sent=1;

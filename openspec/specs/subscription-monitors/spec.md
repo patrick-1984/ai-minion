@@ -992,7 +992,7 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 #### Scenario: Do not repeat an unconfirmed clear early
 
 - **WHEN** the reply is lost, malformed, a withdrawal of access interrupts the running request or the lease expires after the request may have been written
-- **THEN** the selection shows the clear as uncertain and the next one is due a full interval later
+- **THEN** the selection shows the clear as uncertain and the next one is due a full interval later, also when an update waits for a used conversation
 
 [Source](../../../internal/hub/store/usage_context_clear.go) · [TestUsageContextClearHoldsAnUnansweredDispatch](../../../internal/hub/store/usage_context_clear_test.go)
 

@@ -368,7 +368,7 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 			status=CASE WHEN ?<>'' THEN 'handoff_pending' ELSE status END,
 			binding=?,revision=?,next_check=CASE WHEN ?='resumed' THEN ? ELSE next_check END,
 			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END,
-			next_clear=CASE WHEN ?='wait_unused' AND keep_small=1 AND next_clear>? AND last_clear<=? THEN ? ELSE next_clear END
+			next_clear=CASE WHEN ?='wait_unused' AND keep_small=1 AND next_clear>? AND max(last_clear,clear_sent_at)<=? THEN ? ELSE next_clear END
 			WHERE session_id=? AND revision=? AND update_attempt=?`,
 			status, r.Reason, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion,
 			r.Status, now.Add(usageRestartHold).UnixMilli(), sent, r.Status,
@@ -377,7 +377,7 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 			// A conversation that was never used cannot be resumed after a
 			// restart. The clear of a selection that keeps its context
 			// small makes it one that can: it is due now, though never
-			// sooner than an interval after the last one.
+			// sooner than an interval after the last one, confirmed or not.
 			r.Reason, now.UnixMilli(), now.Add(-ops.UsageContextClearInterval).UnixMilli(), now.UnixMilli(), j.SessionID, j.Revision, j.AttemptID)
 		return err
 	})

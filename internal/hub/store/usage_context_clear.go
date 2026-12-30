@@ -146,7 +146,9 @@ func (s *Store) ContextClearCurrent(ctx context.Context, j MonitorJob, now time.
 }
 
 // DispatchContextClear is the last Hub action before the typed request is
-// written. From then on a missing reply is an uncertain clear.
+// written. From then on a missing reply is an uncertain clear. The time stays
+// recorded until an outcome proves that nothing was typed: no reason brings
+// the next clear forward to less than an interval after it.
 func (s *Store) DispatchContextClear(ctx context.Context, j MonitorJob, now time.Time) (bool, error) {
 	var ok bool
 	err := s.Tx(ctx, func(tx *sql.Tx) error {
@@ -154,7 +156,8 @@ func (s *Store) DispatchContextClear(ctx context.Context, j MonitorJob, now time
 		if err != nil || !active {
 			return err
 		}
-		result, err := tx.ExecContext(ctx, `UPDATE usage_monitors AS m SET clear_sent=1 WHERE `+contextClearActive+` AND m.clear_sent=0`, contextClearIDs(j, now)...)
+		result, err := tx.ExecContext(ctx, `UPDATE usage_monitors AS m SET clear_sent=1,clear_sent_at=? WHERE `+contextClearActive+` AND m.clear_sent=0`,
+			append([]any{now.UnixMilli()}, contextClearIDs(j, now)...)...)
 		if err != nil {
 			return err
 		}
@@ -230,9 +233,10 @@ func (s *Store) FinishUsageContextClear(ctx context.Context, j MonitorJob, statu
 		_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET clear_status=?,last_clear_check=?,
 			next_clear=CASE WHEN keep_small=1 AND next_check>0 THEN ? ELSE 0 END,
 			last_clear=CASE WHEN ?='cleared' THEN ? ELSE last_clear END,
+			clear_sent_at=CASE WHEN clear_sent=0 OR ? IN ('cleared','uncertain') THEN clear_sent_at ELSE 0 END,
 			clear_attempt='',clear_until=0,clear_sent=0
 			WHERE session_id=? AND clear_attempt=?`,
-			status, now.UnixMilli(), next, status, now.UnixMilli(), j.SessionID, j.AttemptID)
+			status, now.UnixMilli(), next, status, now.UnixMilli(), status, j.SessionID, j.AttemptID)
 		return err
 	})
 }
