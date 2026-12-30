@@ -70,8 +70,10 @@ type codexRestartPlan struct {
 	startAs []string
 	// fresh: the pane's start script started Codex without a conversation;
 	// line is its own invocation with "resume <id>", typed into the shell
-	// the script execs afterwards.
-	fresh bool
+	// the script execs afterwards. options are the launch options of the
+	// running Codex, with what the user's shell setup added.
+	fresh   bool
+	options []string
 }
 
 // codexBeforeFinalCheck runs, in tests only, between the verification and
@@ -274,9 +276,7 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 			func() bool { return shellGivesProfile(paneProc.PID, current.process) }, plan.conversation); reason != "" {
 			return refuse(reason)
 		}
-		if plan.shell.Command != "bash" && plan.shell.Command != "zsh" {
-			// Such a shell never shows that it is at its prompt
-			// (codexShellReady): Codex would leave and not come back.
+		if !promptShell(plan.shell.Command) {
 			return refuse("wait_start_shape")
 		}
 		plan.args = append([]string{launcher, "resume", plan.conversation}, typed...)
@@ -302,6 +302,9 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		if !ok {
 			return refuse(startScriptReason(paneProc.Args[2], "codex", "", nil))
 		}
+		if !promptShell(shell) {
+			return refuse("wait_start_shape")
+		}
 		if _, ok := codexRestartOptions(invocation[1:]); !ok {
 			return refuse(codexOptionsReason(invocation[1:]))
 		}
@@ -315,7 +318,7 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		if plan.conversation == "" {
 			return refuse("conversation")
 		}
-		plan.fresh = true
+		plan.fresh, plan.options = true, options
 		plan.shell.Command = shell
 		// The script's options stay before the subcommand, where the
 		// original launch had them.
@@ -352,6 +355,10 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 	evidence, wait := m.codexIdleEvidence(ctx, current, plan.native, plan.conversation)
 	return plan, evidence, wait
 }
+
+// promptShell: a shell whose line editor shows that it is at its prompt
+// (codexShellReady). Below any other one Codex would leave and not come back.
+func promptShell(shell string) bool { return shell == "bash" || shell == "zsh" }
 
 // interactiveRestartReason names the first check of the interactive-shell
 // shape that refuses: the options (optionsOK from codexRestartOptions),
@@ -1100,16 +1107,18 @@ func (m *usageMaintenanceRun) awaitCodexExit(ctx context.Context, original monit
 
 // codexShellReady: what Codex left in the pane can start it again. The
 // start script of a respawn plan has finished; otherwise the shell waits
-// (shellWaiting), and an interactive shell that a person typed Codex into
-// also shows that it is at its prompt, by the evidence of a plain shell with
-// Claude Code (claudeFreshStart.shellPrompt): "codex; read answer" leaves
-// the same idle shell without a child, and its read would take the line. A
-// fresh start's script ends in exec of the login shell instead.
+// (shellWaiting) and its terminal is in the mode of a line editor
+// (UsageMonitorShellPrompt): "codex; read answer", or a question in the
+// profile of the login shell a start script execs, leaves the same idle
+// shell without a child, and its read would take the line. A "read -e" uses
+// the line editor itself and cannot be told from a prompt; it gets a resume
+// command as its answer, which runs nothing.
 func (m *usageMaintenanceRun) codexShellReady(ctx context.Context, plan codexRestartPlan) bool {
 	if plan.respawn {
 		return paneStartFinished(ctx, plan.paneStart())
 	}
-	return shellWaiting(ctx, plan) && claudeFreshStart{shell: plan.shell, plain: !plan.fresh}.shellPrompt(ctx, m.host)
+	prompts, ok := m.host.(paneShellHost)
+	return ok && shellWaiting(ctx, plan) && prompts.UsageMonitorShellPrompt(ctx, plan.shell)
 }
 
 // shellWaiting: the same interactive shell is the pane's foreground, in the
@@ -1226,31 +1235,33 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 // launch is what the receipt keeps of the command line this plan starts (its
 // Executable), for restartedCodexLaunch: the digest of the exact words, or,
 // for a line that goes through the user's own shell setup (fresh), of the
-// conversation it resumes.
+// conversation it resumes and the options Codex ran with before.
 func (p codexRestartPlan) launch() string {
 	if p.fresh {
-		return codexShellLaunch(p.conversation)
+		return codexShellLaunch(p.conversation, p.options)
 	}
 	return ops.UsageID("codex-restart-launch", p.args...)
 }
 
-func codexShellLaunch(conversation string) string {
-	return ops.UsageID("codex-restart-shell-launch", conversation)
+func codexShellLaunch(conversation string, options []string) string {
+	return ops.UsageID("codex-restart-shell-launch", append([]string{conversation}, options...)...)
 }
 
 // restartedCodexLaunch is the one rule by which a confirmation, at once or
 // by a later attempt, recognises the command line of the Codex that the
 // restart of the receipt started. It is an ordinary Codex that resumes the
 // conversation of the receipt, with exactly the words the restart typed or
-// ran. Only where the line went through the user's own shell setup (a
-// terminal started fresh by its start script) may a shell function have
-// added options. It returns the conversation.
+// ran. Where the line went through the user's own shell setup (a terminal
+// started fresh by its start script) a shell function may add options: then
+// they are exactly those of the Codex that was stopped, so that no restart
+// with another model, sandbox or approval policy counts as this one. It
+// returns the conversation.
 func (m *usageMaintenanceRun) restartedCodexLaunch(args []string) (string, bool) {
 	r := m.receipt
-	resumed, _, ok := parseCodexResume(args)
+	resumed, options, ok := parseCodexResume(args)
 	if !ok || !codexConversationID.MatchString(resumed) || !ordinaryCodexArguments(args) ||
 		ops.UsageID("codex-thread", m.grant, resumed) != r.Conversation ||
-		r.Executable != ops.UsageID("codex-restart-launch", args...) && r.Executable != codexShellLaunch(resumed) {
+		r.Executable != ops.UsageID("codex-restart-launch", args...) && r.Executable != codexShellLaunch(resumed, options) {
 		return "", false
 	}
 	return resumed, true
