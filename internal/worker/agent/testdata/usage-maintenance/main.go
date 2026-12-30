@@ -178,6 +178,13 @@ func accountServer(home, version string, dedicated, signedOut, stdio bool) {
 			if refresh, ok := req.Params["refreshToken"].(bool); !ok || refresh {
 				os.Exit(5)
 			}
+			if dedicated && fileExists(filepath.Join(home, "app-silent.fixture")) {
+				// No answer; the process still leaves when its input ends.
+				continue
+			}
+			if dedicated && fileExists(filepath.Join(home, "app-stuck.fixture")) {
+				time.Sleep(time.Hour)
+			}
 			if signedOut {
 				result = map[string]any{"requiresOpenaiAuth": true, "account": nil}
 				break
@@ -473,6 +480,11 @@ func codexConsole(home, profile, version string) {
 			}
 		}
 	}
+	// After /new, /clear or /resume the process holds another conversation
+	// than its arguments name.
+	if held, err := os.ReadFile(filepath.Join(home, "codex-held.fixture")); err == nil {
+		id = strings.TrimSpace(string(held))
+	}
 	// A process whose arguments differ from what its pane's start command
 	// says: it replaces itself with a resume of another conversation.
 	if other, err := os.ReadFile(filepath.Join(home, "codex-swap.fixture")); err == nil && os.Getenv("FIXTURE_SWAPPED") == "" {
@@ -503,7 +515,11 @@ func codexConsole(home, profile, version string) {
 	paint := func() {
 		screen.Lock()
 		defer screen.Unlock()
-		text := "\x1b[2mAsk Codex to do anything\x1b[0m"
+		text := "Ask Codex to do anything"
+		if raw, err := os.ReadFile(filepath.Join(home, "codex-placeholder.fixture")); err == nil {
+			text = string(raw)
+		}
+		text = "\x1b[2m" + text + "\x1b[0m"
 		lines := strings.Split(string(draft), "\n")
 		if len(draft) > 0 {
 			text = strings.Join(lines, "\r\n  ")

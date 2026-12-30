@@ -278,7 +278,7 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	savedAlone := restartAloneAfter
 	restartAloneAfter = 2 * time.Second
 	t.Cleanup(func() { restartAloneAfter = savedAlone })
-	idle, _ := call("codex-quiet")
+	idle, left := call("codex-quiet")
 	if idle.Status != "resumed" || idle.RunningVersion != available || idle.Binding == "" {
 		t.Fatalf("idle session = %+v, screen:\n%s", idle, srv.Capture(quiet))
 	}
@@ -365,6 +365,11 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 		}
 		restartLateAfter = 0
 		a.AttemptID = ops.NewUUIDv7()
+		if name == "codex-quiet" {
+			// The Codex that quit reported its end, after the receipt was
+			// written; the new one has nothing to report until it is used.
+			evidence(name, left, native, "session_end", time.Unix(0, receipt.StartedAt).Add(time.Millisecond))
+		}
 		late := maintenanceAfterInstall(t, ex, owner, a)
 		if late.Status != "resumed" || late.Binding != confirmed || late.RunningVersion != available || quits() != 3 {
 			t.Fatalf("%s: late confirmation = %+v, /quit typed %d times", name, late, quits())
@@ -488,22 +493,33 @@ func TestCodexMonitorComposerRefusesMultilineDraft(t *testing.T) {
 	if _, ok := codexMonitorComposer(screen("  Local  ^x b cycle", "› ", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")); ok {
 		t.Fatal("an editor without placeholder and without rule was accepted")
 	}
-	// Dimmed text that is not a placeholder of Codex (an unfocused editor
-	// can dim a draft), a row directly under the editor, or no hint: refused.
-	dimmed := screen("  Local  ^x b cycle", "› rm -rf build && make all", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
-	dimmed.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 27, Dim: true}}
-	if _, ok := codexMonitorComposer(dimmed); ok {
-		t.Fatal("a dimmed draft was accepted as a placeholder")
+	// Codex shows another placeholder once the conversation has a turn, and
+	// other releases have others: the dimming counts, over the whole text.
+	for _, footer := range [][]string{
+		{"  GPT low · ~/code · name", "  ← for agents · ? for shortcuts"},
+		{"  model · ~/code", "  Earlier messages available. ? shortcuts"},
+		{"  GPT-6.1 Terra low   ~/code   name", ""},
+	} {
+		follow := screen("  Local  ^x b cycle", "› Ask a follow-up question", "", footer[0], footer[1])
+		follow.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+		if _, ok := codexMonitorComposer(follow); !ok {
+			t.Fatalf("another placeholder above %q was refused", footer)
+		}
+		follow.Spans[0].End = 20
+		if _, ok := codexMonitorComposer(follow); ok {
+			t.Fatal("text that is dimmed only in part was accepted")
+		}
 	}
+	// A row directly under the editor, or no footer of Codex: refused.
 	multi := screen("  Local", "› Ask Codex to do anything", "  and a second row", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
 	multi.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
 	if _, ok := codexMonitorComposer(multi); ok {
 		t.Fatal("a row directly under the editor was accepted")
 	}
-	nohint := screen("  Local", "› Ask Codex to do anything", "", "  GPT low · ~/code · name", "")
+	nohint := screen("  Local", "› Ask Codex to do anything", "", "  some other program", "")
 	nohint.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
 	if _, ok := codexMonitorComposer(nohint); ok {
-		t.Fatal("a layout without the hint was accepted")
+		t.Fatal("a layout without a footer of Codex was accepted")
 	}
 	draft := screen(rule, "› ", "  second line of a draft", rule, "  ? for shortcuts")
 	if _, ok := codexMonitorComposer(draft); ok {
@@ -566,6 +582,15 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 	direct := srv.NewSession("codex-direct", append(append([]string(nil), env...), launcher)...)
 	srv.WaitFor(direct, "Codex fixture ", 5*time.Second)
 
+	// A shell without a line editor never shows that it is at its prompt:
+	// Codex is not asked to leave.
+	plain := srv.NewSession("codex-sh", append(append([]string(nil), env...), "/bin/sh", "-i")...)
+	srv.WaitFor(plain, "$", 5*time.Second)
+	srv.SendKeys(plain, launcher, "Enter")
+	srv.WaitFor(plain, "Codex fixture ", 5*time.Second)
+	// A shell that goes on with a builtin once Codex has left.
+	readPane, _ := start("codex-read", launcher+`; read -r answer; echo "read:<$answer>"`)
+
 	// Unverified: the signature check of the installed release fails.
 	verifier := verifyCodexStandaloneAsset
 	verifyCodexStandaloneAsset = func(ctx context.Context, version, name string, hash [sha256.Size]byte, file *os.File) bool {
@@ -590,6 +615,10 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 		t.Fatalf("pane program = %+v (quits %d)", got, quits())
 	}
 
+	if got := call("codex-sh"); got.Status != "installed" || got.Detail != "" || got.Reason != "wait_start_shape" || quits() != 0 {
+		t.Fatalf("shell without a line editor = %+v (quits %d)", got, quits())
+	}
+
 	// Replaced between the checks and the keys: the old Codex ends and a
 	// new one starts in the same shell before the final check.
 	replaced := false
@@ -608,6 +637,14 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 	if !replaced || got.Status != "installed" || quits() != 0 {
 		t.Fatalf("replaced Codex = %+v (replaced %v, quits %d)", got, replaced, quits())
 	}
+
+	// Codex leaves, and the same idle shell without a child reads an answer:
+	// that is no prompt, and nothing is typed into it.
+	if got := call("codex-read"); got.Status != "uncertain" || quits() != 1 {
+		t.Fatalf("shell that reads an answer = %+v (quits %d)", got, quits())
+	}
+	srv.SendKeys(readPane, "mine", "Enter")
+	srv.WaitFor(readPane, "read:<mine>", 5*time.Second)
 }
 
 // A preview-only Worker still receives the Hub's switch: harness_updates
@@ -691,6 +728,55 @@ func TestCodexQuitDraft(t *testing.T) {
 		if _, ok := codexQuitDraft(s); ok {
 			t.Errorf("%s: accepted", name)
 		}
+	}
+}
+
+// A Codex that was started with "resume <id>" (every Codex the Worker
+// restarted) and moved to another conversation since (/new, /clear, /resume)
+// restarts on the conversation it holds. While the lifecycle evidence names
+// another one than it holds, nothing is typed.
+func TestUsageMaintenanceCodexRestartsHeldConversation(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	maintenanceTestWrite(t, filepath.Join(home, "codex-held.fixture"), []byte(codexRestartConversation), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+	session := srv.NewSession("codex-held", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+	srv.WaitFor(session, "$", 5*time.Second)
+	srv.SendKeys(session, launcher+" resume "+codexOtherConversation, "Enter")
+	srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+	call := func(evidence string) ops.UsageMaintenanceResult {
+		t.Helper()
+		a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-held")
+		if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth,
+			Session: "codex-held", Pane: before.pane.ID, Harness: "codex", NativeID: ops.UsageID("codex-thread", grant, evidence), Kind: "session_start",
+			Created: before.session.Created.Unix(), At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		return maintenanceAfterInstall(t, ex, owner, a)
+	}
+	starts := func() []string {
+		raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+		return strings.Split(strings.TrimSpace(string(raw)), "\n")
+	}
+	if got := call(codexOtherConversation); got.Status != "installed" || got.Reason != "wait_conversation" || len(starts()) != 1 {
+		t.Fatalf("evidence of the conversation that was left = %+v, starts %q", got, starts())
+	}
+	if got := call(codexRestartConversation); got.Status != "resumed" || got.RunningVersion != available ||
+		len(starts()) != 2 || starts()[1] != "resume "+codexRestartConversation+" @"+available {
+		t.Fatalf("restart on the held conversation = %+v, starts %q, screen:\n%s", got, starts(), srv.Capture(session))
 	}
 }
 
@@ -855,6 +941,8 @@ func codexReopenedQuit(t *testing.T, mode string) {
 	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture", "codex-no-rule.fixture", "codex-paste-quit.fixture"} {
 		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
 	}
+	// The placeholder of a conversation that has had a turn.
+	maintenanceTestWrite(t, filepath.Join(home, "codex-placeholder.fixture"), []byte("Ask a follow-up question"), 0o600)
 	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
 	saved, savedLate := codexRestartQuiet, restartLateAfter
 	codexRestartQuiet = 200 * time.Millisecond

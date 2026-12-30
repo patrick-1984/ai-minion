@@ -279,6 +279,12 @@ func (u *harnessUpdater) check(ctx context.Context, inst harnessInstallation, al
 		return ops.HarnessUpdateState{}, false
 	}
 	defer func() { <-u.sem }()
+	return u.run(ctx, inst, allowed, state)
+}
+
+// run is check once this updater is the only one (sem is held).
+func (u *harnessUpdater) run(ctx context.Context, inst harnessInstallation, allowed func(context.Context) bool, state ops.HarnessUpdateState) (ops.HarnessUpdateState, bool) {
+	at := *state.CheckedAt
 	before := u.version(ctx, inst)
 	if ctx.Err() != nil || allowed != nil && !allowed(ctx) {
 		return ops.HarnessUpdateState{}, false
@@ -335,35 +341,54 @@ func validHarnessUpdateVersion(v string) bool {
 // monitor's maintenance, whatever the state of its sessions. The run happens
 // in the background with its own bound (harnessUpdateTimeout), never inside
 // the caller's deadline; the caller looks at the installation on a later
-// pass. The local switch and allowed are asked again at dispatch. A second
-// request for the same installation within harnessUpdateMonitorGap, or
-// while one runs, starts nothing. record says whether the result is the
-// Worker-wide record of the harness. It reports whether a run started.
+// pass. The local switch and allowed are asked again at dispatch.
+//
+// A request never waits behind another updater: the Worker does not learn
+// that the owner withdrew the monitor after the caller answered, so a run
+// that started later could be one nobody wants any more. The caller asks
+// again on a later pass, which only a current selection gets. A second
+// request for the same installation within harnessUpdateMonitorGap of its
+// last run starts nothing either.
+//
+// record says whether the result is the Worker-wide record of the harness.
+// It reports whether an updater runs now, this one or another.
 func (u *harnessUpdater) Request(inst harnessInstallation, record bool, allowed func(context.Context) bool) bool {
 	if !u.local() || inst.Missing || inst.Skip != "" || inst.Key == "" {
 		return false
 	}
 	u.mu.Lock()
-	last, seen := u.lastRun[inst.Key]
-	if u.running[inst.Key] || seen && u.now().Sub(last) < harnessUpdateMonitorGap {
-		u.mu.Unlock()
+	defer u.mu.Unlock()
+	if u.running[inst.Key] {
+		return true
+	}
+	if last, seen := u.lastRun[inst.Key]; seen && u.now().Sub(last) < harnessUpdateMonitorGap {
 		return false
 	}
-	u.lastRun[inst.Key], u.running[inst.Key] = u.now(), true
-	u.mu.Unlock()
+	select {
+	case u.sem <- struct{}{}:
+	default:
+		return true
+	}
+	at := u.now()
+	u.lastRun[inst.Key], u.running[inst.Key] = at, true
 	ctx := context.Background()
 	if base := u.base.Load(); base != nil {
 		ctx = *base
 	}
 	go func() {
-		defer func() {
-			u.mu.Lock()
-			delete(u.running, inst.Key)
-			u.mu.Unlock()
-		}()
-		state, ran := u.check(ctx, inst, func(ctx context.Context) bool { return u.local() && (allowed == nil || allowed(ctx)) })
+		checked := at.UnixMilli()
+		state, ran := u.run(ctx, inst, func(ctx context.Context) bool { return u.local() && (allowed == nil || allowed(ctx)) },
+			ops.HarnessUpdateState{Name: inst.Name, Install: inst.Kind, CheckedAt: &checked})
+		<-u.sem
 		if ran && record && u.store != nil {
 			u.record(ctx, state)
+		}
+		u.mu.Lock()
+		defer u.mu.Unlock()
+		delete(u.running, inst.Key)
+		if !ran {
+			// Nothing ran: the next request does not wait for the gap.
+			delete(u.lastRun, inst.Key)
 		}
 	}()
 	return true

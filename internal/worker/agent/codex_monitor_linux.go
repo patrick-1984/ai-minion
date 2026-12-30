@@ -25,8 +25,15 @@ import (
 )
 
 const codexMonitorRefresh = 30 * time.Second
+
+// codexMonitorRestoreMax is the longest time between two tries to start a
+// reader again (restore).
+const codexMonitorRestoreMax = 15 * time.Minute
 const maxCodexMonitorLeases = 8
 const codexRemoteControlOff = "CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED"
+
+// codexMonitorBeat is codexMonitorRefresh; tests shorten it.
+var codexMonitorBeat = codexMonitorRefresh
 
 // A lease has one local foreground caller and one dedicated stdio child. No
 // terminal input or remote request is ever relayed to the child.
@@ -49,6 +56,9 @@ type codexOwnedMonitor struct {
 	summary atomic.Pointer[codexMonitorObservation]
 	handoff atomic.Bool
 	stopped chan struct{}
+	// The next try to start the reader again and the wait after it.
+	restoreAt    time.Time
+	restoreAfter time.Duration
 }
 
 type codexMonitorObservation struct {
@@ -71,6 +81,11 @@ type codexMonitorChild struct {
 	exitErr  error // published by closing done
 	disabled bool  // updated only by the owner of the stdio request lock
 	unsafe   bool  // a non-disabled state cannot be recovered in this child
+	// failed: the exchange with this child broke off (a request timed out
+	// or was not answered as expected). Its scanner and encoder keep such
+	// an error for good, so this child answers nothing any more. Updated
+	// only by the owner of the stdio request lock.
+	failed bool
 }
 
 func (registry *codexMonitorRegistry) open(ctx context.Context, e *Executor, rq localapi.Request, progress func(json.RawMessage)) (json.RawMessage, error) {
@@ -109,7 +124,7 @@ func (registry *codexMonitorRegistry) open(ctx context.Context, e *Executor, rq 
 	if progress != nil {
 		progress(json.RawMessage(`{"status":"ready"}`))
 	}
-	tick := time.NewTicker(codexMonitorRefresh)
+	tick := time.NewTicker(codexMonitorBeat)
 	defer tick.Stop()
 	for {
 		select {
@@ -122,6 +137,7 @@ func (registry *codexMonitorRegistry) open(ctx context.Context, e *Executor, rq 
 				return nil, apiErr(proto.CodeForbidden, "", "the foreground monitor lease or enrollment ended")
 			}
 			lease.refresh(ctx)
+			lease.restore(ctx)
 		}
 	}
 }
@@ -492,7 +508,7 @@ func (c *codexMonitorChild) live() bool {
 }
 
 func (c *codexMonitorChild) account(ctx context.Context, expected string, initialize bool) (ops.UsageAccount, error) {
-	if ctx.Err() != nil || !c.live() {
+	if ctx.Err() != nil || !c.live() || c.failed {
 		return ops.UsageAccount{}, errors.New("the dedicated Codex monitor is unavailable")
 	}
 	deadline := time.Now().Add(2 * time.Second)
@@ -504,6 +520,7 @@ func (c *codexMonitorChild) account(ctx context.Context, expected string, initia
 	}
 	if initialize {
 		if err := initializeCodexAccountPipe(c.pipe); err != nil {
+			c.failed = true
 			return ops.UsageAccount{}, err
 		}
 	}
@@ -511,7 +528,15 @@ func (c *codexMonitorChild) account(ctx context.Context, expected string, initia
 	c.sequence += 2
 	account, err := readInitializedCodexAccount(c.pipe, id, expected, time.Now(), true)
 	if c.unsafe || !c.disabled {
+		c.failed = true
 		return ops.UsageAccount{}, errors.New("the dedicated Codex monitor lacks disabled remote-control evidence")
+	}
+	var auth nativeAuthStatus
+	var refused nativeFailure
+	if err != nil && !errors.As(err, &auth) && !errors.As(err, &refused) {
+		// No answer to this request: neither an account, nor a sign-in
+		// state, nor a refusal.
+		c.failed = true
 	}
 	return account, err
 }
@@ -536,12 +561,12 @@ func (m *codexOwnedMonitor) close() {
 	defer cancel()
 	if !m.child.stop(ctx) {
 		// The user closed the foreground lease. Retire only the owned child;
-		// automatic maintenance never takes this cancellation path.
+		// a handoff to a new release never takes this cancellation path.
 		_ = m.child.process.Kill()
 	}
 }
 
-// End the local lease explicitly when its reader can no longer run. The
+// End the local lease explicitly when a handoff left no verified reader. The
 // terminal must not keep displaying "ready" after losing the only child.
 func (m *codexOwnedMonitor) readerStopped() {
 	m.summary.Store(nil)
@@ -555,7 +580,7 @@ func (m *codexOwnedMonitor) refresh(ctx context.Context) string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if !m.child.live() {
-		m.readerStopped()
+		m.summary.Store(nil)
 		return "unavailable"
 	}
 	account, err := m.child.account(ctx, "", false)
@@ -569,6 +594,53 @@ func (m *codexOwnedMonitor) refresh(ctx context.Context) string {
 	}
 	m.publishAccount(account)
 	return ""
+}
+
+// restore starts the reader again under the existing lease when its child
+// ended or its exchange broke off (codexMonitorChild.failed). Only the
+// heartbeat of the lease calls it, right after it verified the lease. The new
+// child passes the checks of the first start and must report the account of
+// the old one. The first try follows at once; after each try the next one
+// waits longer, up to codexMonitorRestoreMax, until a heartbeat finds a
+// reader that answers.
+func (m *codexOwnedMonitor) restore(lease context.Context) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.child.live() && !m.child.failed {
+		m.restoreAt, m.restoreAfter = time.Time{}, 0
+		return
+	}
+	m.summary.Store(nil)
+	if lease.Err() != nil || time.Now().Before(m.restoreAt) {
+		return
+	}
+	m.restoreAfter = min(max(2*m.restoreAfter, codexMonitorBeat), codexMonitorRestoreMax)
+	m.restoreAt = time.Now().Add(m.restoreAfter)
+	if m.child != nil {
+		stop, done := context.WithTimeout(lease, 2*time.Second)
+		defer done()
+		if !m.child.stop(stop) && !closed(m.child.done) {
+			if lease.Err() != nil {
+				return
+			}
+			// It does not even notice the end of its input. It is this
+			// lease's own metadata reader: it never held a conversation, a
+			// prompt or user input, so ending it loses nothing.
+			_ = m.child.process.Kill()
+			select {
+			case <-m.child.done:
+			case <-time.After(2 * time.Second):
+				return
+			}
+		}
+		m.child = nil
+	}
+	ctx, cancel := context.WithTimeout(lease, 15*time.Second)
+	defer cancel()
+	if !m.launch(ctx, "", m.account.ID) && m.child != nil {
+		// A child that could not be verified and did not leave at once.
+		m.child.failed = true
+	}
 }
 
 func dedicatedCodexAccountStatus(err error) string {

@@ -196,6 +196,38 @@ if [ -f "$HOME/busy-login.fixture" ]; then sleep 30; fi
 		t.Fatalf("the resumed process runs %q in pane %s", image, resumed.pane.ID)
 	}
 
+	// The same restart with its confirmation lost: the receipt still says
+	// "restarting" and the Hub names the process that quit. A later attempt
+	// recognises the new process by the rule of the first one, although the
+	// user's shell function added an option, and types nothing. A Codex that
+	// resumes another conversation is not that restart.
+	savedLate := restartLateAfter
+	restartLateAfter = 0
+	t.Cleanup(func() { restartLateAfter = savedLate })
+	a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-fresh")
+	receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
+	if err != nil || receipt.Phase != "resumed" {
+		t.Fatalf("receipt after the restart = %+v, %v", receipt, err)
+	}
+	for _, conversation := range []string{codexOtherConversation, codexRestartConversation} {
+		lost := receipt
+		lost.Phase, lost.NewBinding, lost.Conversation = "restarting", "", ops.UsageID("codex-thread", grant, conversation)
+		if ok, err := state.AdvanceUsageMaintenance(t.Context(), grant, a.Monitor.SessionID, receipt, lost); err != nil || !ok {
+			t.Fatalf("rewind the receipt: %v", err)
+		}
+		a.Revision, a.Monitor.Binding, a.AttemptID = lost.Revision, lost.OldBinding, ops.NewUUIDv7()
+		want := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: running, AvailableVersion: available}
+		if conversation == codexRestartConversation {
+			want = got
+		}
+		if late := maintenanceAfterInstall(t, ex, owner, a); late != want || quits() != 1 {
+			t.Fatalf("late confirmation of %s = %+v (quits %d)", conversation, late, quits())
+		}
+		if receipt, err = state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	// A quit that does not exit: uncertain, nothing typed afterwards.
 	count := len(starts())
 	maintenanceTestWrite(t, filepath.Join(home, "codex-ignore-quit.fixture"), nil, 0o600)

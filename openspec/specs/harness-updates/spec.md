@@ -40,7 +40,7 @@ A Linux Worker SHALL check the Claude Code and Codex installations of its own us
 #### Scenario: Skip a pinned installation and stop a queued or interrupted check
 
 - **WHEN** a standalone Codex has no auto-update marker, a switch goes off while a check waits for the running updater, the Worker stops in the middle of a sweep, or the updater cannot be started
-- **THEN** no updater runs for the pinned or queued installation, the interrupted sweep records no completed check, and canceled, not started and failed runs are reported apart
+- **THEN** no updater runs for the pinned or queued installation, the interrupted sweep records no completed check, and canceled, not started and failed runs are reported apart. A run that a monitor asks for never queues behind another updater: it answers busy, and only a later pass of a current selection asks again
 
 [Source](../../../internal/worker/agent/harness_updates.go) · [TestHarnessUpdatesPinnedQueuedInterruptedOutcomes](../../../internal/worker/agent/harness_updates_linux_test.go)
 

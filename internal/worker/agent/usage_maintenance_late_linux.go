@@ -8,14 +8,13 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
-	"github.com/patrick-1984/ai-minion/internal/worker/store"
 )
 
 // lateCodexResume settles a "restarting" receipt of an earlier attempt for
 // an ordinary Codex session without typing anything. The plan of that
 // restart is gone; what the receipt kept is enough to recognise its result:
 // the pane, the installation, the release, the conversation (as its digest)
-// and the digest of the exact command line that was to start. When the
+// and the digest of the command line that was to start. When the
 // process in the pane is that verified start, the receipt becomes "resumed"
 // for this attempt. When instead the process of the receipt is still there
 // on the old release, Codex never left: the receipt goes back to
@@ -118,14 +117,11 @@ func (m *usageMaintenanceRun) codexRunningVersion(ctx context.Context, c codexMa
 
 // lateCodexBinding is the binding of the Codex process that an earlier
 // restart started, or "". It is another process than the one of the receipt,
-// in the same pane, below system shells only, started with exactly the
-// command line the restart was to type or run (so the same launcher and
-// options, resuming the same conversation), from the same installation on
-// the release of the receipt, on the selected account. Its lifecycle
-// evidence starts that conversation in this process after the receipt; a
-// process that reported nothing holds the conversation's rollout open. The
-// shell and the directory of the earlier plan are not kept and are not
-// compared: a start whose shell added options of its own stays uncertain.
+// in the same pane, below system shells only, started by the command line
+// the restart was to type or run (restartedCodexLaunch), from the same
+// installation on the release of the receipt, on the selected account, and
+// it holds the conversation of the receipt (restartedCodexHolds). The shell
+// and the directory of the earlier plan are not kept and are not compared.
 func (m *usageMaintenanceRun) lateCodexBinding(ctx context.Context) string {
 	r := m.receipt
 	current, reason := m.locate(ctx, false)
@@ -142,9 +138,8 @@ func (m *usageMaintenanceRun) lateCodexBinding(ctx context.Context) string {
 	}
 	args := procCommandArgs(dir)
 	_ = dir.Close()
-	resumed, _, ok := parseCodexResume(args)
-	if !ok || !codexConversationID.MatchString(resumed) || !ordinaryCodexArguments(args) ||
-		ops.UsageID("codex-thread", m.grant, resumed) != r.Conversation || ops.UsageID("codex-restart-launch", args...) != r.Executable {
+	resumed, ok := m.restartedCodexLaunch(args)
+	if !ok {
 		return ""
 	}
 	lineage := maintenanceForegroundLineage(ctx, current)
@@ -174,29 +169,14 @@ func (m *usageMaintenanceRun) lateCodexBinding(ctx context.Context) string {
 	if version != r.Available || c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor) != "" {
 		return ""
 	}
-	state, ok := m.state.(interface {
-		MonitorHarnessQuiet(context.Context, string, string, string, int64, time.Time) (bool, error)
-		MonitorHarnessStateRetained(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
-	})
-	if !ok {
-		return ""
+	// The receipt was written before the exit command: the end that the old
+	// process reported when it left comes after it. What counts is what was
+	// reported since the new process began.
+	since := time.Unix(0, r.StartedAt)
+	if age, ok := processAge(current.process.pid); ok && time.Now().Add(-age).After(since) {
+		since = time.Now().Add(-age)
 	}
-	created, began := current.session.Created.Unix(), time.Unix(0, r.StartedAt)
-	s, found, err := state.MonitorHarnessStateRetained(ctx, current.session.Name, current.pane.ID, "codex", created, time.Now())
-	if err != nil {
-		return ""
-	}
-	if !found {
-		// Nothing that projects to a state: only complete silence since
-		// the receipt lets the open rollout stand in.
-		if silent, err := state.MonitorHarnessQuiet(ctx, current.session.Name, current.pane.ID, "codex", created, began); err != nil || !silent {
-			return ""
-		}
-		if codexOpenConversation(current.process.pid, current.process.profile) != resumed {
-			return ""
-		}
-	} else if s.NativeID != r.Conversation || s.ProcessPID != current.process.pid || s.ProcessBirth != current.process.birth ||
-		s.SessionStarted.Before(began) {
+	if !m.restartedCodexHolds(ctx, current, resumed, since) {
 		return ""
 	}
 	if again, reason := m.locate(ctx, false); reason != "" || again.process != current.process || !again.pane.Same(current.pane) {
