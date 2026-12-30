@@ -45,6 +45,8 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 		{"busy_entry", "busy", false},
 		{"unregistered", "needs_turn", false},
 		{"open_schedule", "recent", false},
+		// The status line repaints for days; the wake-up is still to come.
+		{"old_open_schedule", "recent", false},
 		{"began_unused", "fresh", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -134,6 +136,9 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 			case "open_schedule":
 				// The last turn ended two hours ago and left a wake-up.
 				record("turn_succeeded", "", thread, 2*time.Hour)
+			case "old_open_schedule":
+				record("turn_succeeded", "", thread, 25*time.Hour)
+				record("heartbeat", "", thread, 0)
 			case "began_unused":
 				record("session_start", store.HarnessClearStart, thread, 2*time.Hour)
 			default:

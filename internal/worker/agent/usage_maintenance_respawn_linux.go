@@ -455,27 +455,29 @@ func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original 
 	if !hostOK || !holds || len(hashes) == 0 {
 		return uncertain
 	}
-	wait, stop := context.WithTimeout(ctx, harnessRestartExit)
-	defer stop()
+	more := harnessExitWait(original.process)
 	tick := time.NewTicker(150 * time.Millisecond)
 	defer tick.Stop()
 	for {
-		if binding := m.resumedClaudeBinding(wait, hashes); binding != "" {
+		if binding := m.resumedClaudeBinding(ctx, hashes); binding != "" {
 			r.Phase, r.NewBinding = "resumed", binding
-			if m.save(wait, r) {
+			if m.save(ctx, r) {
 				return ops.UsageMaintenanceResult{Status: "resumed", Binding: binding, RunningVersion: r.Available, AvailableVersion: r.Available}
 			}
 			return uncertain
 		}
-		if agentdetect.ProcessBirth(original.process.pid) != original.process.birth && paneStartFinished(wait, plan) {
+		if agentdetect.ProcessBirth(original.process.pid) != original.process.birth && paneStartFinished(ctx, plan) {
 			if !respawns {
 				return uncertain
 			}
 			break
 		}
-		select {
-		case <-wait.Done():
+		if !more() {
 			// Claude neither restarted nor left: respawn nothing.
+			return uncertain
+		}
+		select {
+		case <-ctx.Done():
 			return uncertain
 		case <-tick.C:
 		}

@@ -841,6 +841,93 @@ func TestUsageMaintenanceCodexRestartNeedsNoNetworkAfterTheExit(t *testing.T) {
 	}
 }
 
+// The connection to the Hub ends right after Codex was asked to leave: the
+// terminal still gets its Codex back on the same conversation. A session that
+// is no longer shared, or a Worker that is preview-only by then, gets nothing.
+func TestUsageMaintenanceCodexRestartSurvivesALostHub(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	host := &codexQuitTestHost{Host: ex.host.(*tmux.Host)}
+	ex.host = host
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+	starts := func() int {
+		raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+		return strings.Count(string(raw), "\n")
+	}
+	targets := map[string]ops.UsageMaintenanceArgs{}
+	for _, name := range []string{"codex-kept", "codex-withdrawn"} {
+		session := srv.NewSession(name, "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+		srv.WaitFor(session, "$", 5*time.Second)
+		srv.SendKeys(session, launcher, "Enter")
+		srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+		a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth,
+			Session: name, Pane: before.pane.ID, Harness: "codex", NativeID: ops.UsageID("codex-thread", grant, codexRestartConversation),
+			Kind: "session_start", Created: before.session.Created.Unix(), At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		targets[name] = a
+	}
+	time.Sleep(300 * time.Millisecond)
+	server, err := NewOpServer(OpServerConfig{Executor: ex, Policy: ex.policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// call is one request over a connection that ends with the exit command.
+	call := func(name string, withdraw bool) {
+		t.Helper()
+		access := policymap.Map{Serial: 1, WorkerID: workerID, IssuedAt: time.Now().UnixMilli(),
+			Users: []policymap.User{{UserID: owner, Name: "fixture-owner", Actions: []ops.Action{ops.ActionOperate}}}}
+		link := linkFrom(mapLink(t, access))
+		link.Welcome = HubWelcome{WorkerID: workerID, OwnerID: owner}
+		connection, lost := context.WithCancel(t.Context())
+		defer lost()
+		host.afterQuit = func() {
+			if withdraw {
+				ex.policy.SetHubPreviewOnly(true)
+			}
+			lost()
+		}
+		a := targets[name]
+		a.AttemptID, a.Monitor.ExpiresAt = ops.NewUUIDv7(), time.Now().Add(45*time.Second).UnixMilli()
+		server.ServeStream(withLink(connection, link), newFakeOpStream(t, map[string]any{"type": proto.TypeOpRequest, "op": ops.OpUsageMaintenance,
+			"origin": proto.Origin{Kind: proto.OriginUser, UserID: owner}, "actions": []ops.Action{ops.ActionOperate}, "args": a}))
+		if connection.Err() == nil {
+			t.Fatalf("%s: Codex was not asked to leave", name)
+		}
+	}
+	// The vendor updater runs first, over a connection that stays.
+	host.afterQuit = func() {}
+	if first := maintenanceTestCall(t, ex, owner, targets["codex-kept"]); first.Status != "busy" {
+		t.Fatalf("installation = %+v", first)
+	}
+	eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(profile, "packages", "standalone", "releases", available+"-"+triple, "bin", "codex"))
+		return err == nil && ex.harnessUpdaterFor().idle(ops.UsageID("maintenance-install", filepath.Join(profile, "packages", "standalone")))
+	})
+	time.Sleep(500 * time.Millisecond)
+	call("codex-withdrawn", true)
+	time.Sleep(time.Second)
+	if starts() != 2 {
+		t.Fatalf("a withdrawn session got its Codex started: %d starts", starts())
+	}
+	ex.policy.SetHubPreviewOnly(false)
+	call("codex-kept", false)
+	eventually(t, func() bool { return starts() == 3 })
+}
+
 // Worker v0.35.35 typed Codex's exit command and its Enter in one burst;
 // Codex took the Enter as a line break of a paste and the command stayed in
 // the editor (line_break), so every later restart waited for an editor with

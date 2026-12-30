@@ -148,7 +148,7 @@ type usageMaintenanceRun struct {
 // time must not leave its terminal at a shell. The owner, the pause, the
 // sharing and the enrollment still decide every step.
 func (m *usageMaintenanceRun) finishing(ctx context.Context) (context.Context, context.CancelFunc) {
-	least, until := time.Now().Add(harnessRestartExit+harnessRespawnConfirmMin+3*time.Second), time.Time{}
+	least, until := time.Now().Add(harnessRestartExit+harnessShellReady+harnessRespawnConfirmMin+3*time.Second), time.Time{}
 	if deadline, ok := ctx.Deadline(); ok {
 		until = deadline
 	}

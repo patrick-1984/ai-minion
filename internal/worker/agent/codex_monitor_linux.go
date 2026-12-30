@@ -607,9 +607,9 @@ func (m *codexOwnedMonitor) refresh(ctx context.Context) string {
 // ended or its exchange broke off (codexMonitorChild.failed). Only the
 // heartbeat of the lease calls it, right after it verified the lease. The new
 // child passes the checks of the first start and must report the account of
-// the old one. A handoff whose new reader failed leaves it to this too. The first try follows at once; after each try the next one
-// waits longer, up to codexMonitorRestoreMax, until a heartbeat finds a
-// reader that answers.
+// the old one. A handoff whose new reader failed leaves it to this too. The
+// first try follows at once; after each try the next one waits longer, up to
+// codexMonitorRestoreMax, until a heartbeat finds a reader that answers.
 func (m *codexOwnedMonitor) restore(lease context.Context) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

@@ -32,7 +32,8 @@ const (
 	// codexRestartIdle is the shortest time without lifecycle activity
 	// (a turn start or end, a session start) before a restart.
 	codexRestartIdle = 2 * time.Minute
-	// harnessRestartExit bounds the wait for Codex to leave after /quit.
+	// harnessRestartExit bounds the wait for a harness to leave after its
+	// exit command.
 	harnessRestartExit = 5 * time.Second
 	// codexRestartConfirm bounds the wait for the resumed conversation.
 	codexRestartConfirm = 10 * time.Second
@@ -99,6 +100,24 @@ func respawnConfirmWindow(ctx context.Context) time.Duration {
 		window = min(window, time.Until(deadline)-3*time.Second)
 	}
 	return max(window, min(harnessRespawnConfirm, harnessRespawnConfirmMin))
+}
+
+// harnessShellReady bounds the wait, once the harness left, for what it
+// leaves in the terminal: the end of a start script, a login shell that first
+// reads its profile. Tests shorten it.
+var harnessShellReady = 10 * time.Second
+
+// harnessExitWait follows an exit command: the returned function reports
+// whether there is still time to wait, first for the process to leave and then
+// for its shell.
+func harnessExitWait(p monitorProcess) (more func() bool) {
+	left, until := false, time.Now().Add(harnessRestartExit)
+	return func() bool {
+		if !left && agentdetect.ProcessBirth(p.pid) != p.birth {
+			left, until = true, time.Now().Add(harnessShellReady)
+		}
+		return time.Now().Before(until)
+	}
 }
 
 // codexRestartQuiet is codexRestartIdle; tests shorten it.
@@ -1057,6 +1076,8 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	}
 	// From here Codex may have left: anything unexpected is uncertain.
 	result.Status = "uncertain"
+	ctx, stop := m.finishing(ctx)
+	defer stop()
 	if !m.awaitCodexExit(ctx, checked, plan) {
 		// Codex did not leave: nothing more is sent.
 		return result
@@ -1097,20 +1118,20 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 // awaitCodexExit waits until the Codex process is gone and its shell is
 // the pane's foreground again.
 func (m *usageMaintenanceRun) awaitCodexExit(ctx context.Context, original monitorSession, plan codexRestartPlan) bool {
-	wait, stop := context.WithTimeout(ctx, harnessRestartExit)
-	defer stop()
+	more := harnessExitWait(original.process)
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
-	for {
-		if agentdetect.ProcessBirth(original.process.pid) != original.process.birth && m.codexShellReady(wait, plan) {
+	for more() {
+		if agentdetect.ProcessBirth(original.process.pid) != original.process.birth && m.codexShellReady(ctx, plan) {
 			return true
 		}
 		select {
-		case <-wait.Done():
+		case <-ctx.Done():
 			return false
 		case <-tick.C:
 		}
 	}
+	return false
 }
 
 // codexShellReady: what Codex left in the pane can start it again. The

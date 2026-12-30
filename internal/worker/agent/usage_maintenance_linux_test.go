@@ -312,6 +312,9 @@ func TestUsageMaintenanceWireRefusesIndirectCallers(t *testing.T) {
 	}
 }
 
+// The shells of the fixtures have small profiles.
+func init() { harnessShellReady = 4 * time.Second }
+
 type usageMaintenanceTestHost struct {
 	*tmux.Host
 	beforeRestart func()

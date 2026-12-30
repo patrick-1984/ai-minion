@@ -105,7 +105,7 @@ func claudeFreshPane(ctx context.Context, current monitorSession) (claudeFreshSt
 	if !ok {
 		return none, false
 	}
-	if !scripted && filepath.Base(strings.TrimPrefix(paneProc.Args[0], "-")) != shell {
+	if !promptShell(shell) || !scripted && filepath.Base(strings.TrimPrefix(paneProc.Args[0], "-")) != shell {
 		return none, false
 	}
 	// No conversation and nothing to submit in the script's own invocation.
@@ -264,17 +264,14 @@ type paneShellHost interface {
 	UsageMonitorShellPrompt(context.Context, term.PaneRef) bool
 }
 
-// shellPrompt is the positive evidence that a plain shell waits at its
-// prompt: after Claude Code left, an idle shell without a child can still be
-// running a builtin (a person typed "claude; read answer"), which would
-// read the typed line. bash and zsh read a command line with their line
-// editor, which turns canonical mode and echo off; a read builtin, cat or a
-// shell without line editing reads in canonical mode. A fresh-start pane
-// needs no such evidence: its script ends in exec of the login shell.
+// shellPrompt is the positive evidence that the shell waits at its prompt:
+// after Claude Code left, an idle shell without a child can still be running
+// a builtin (a person typed "claude; read answer", or the profile of a login
+// shell asks something), which would read the typed line. bash and zsh read a
+// command line with their line editor, which turns canonical mode and echo
+// off; a read builtin, cat or a shell without line editing reads in canonical
+// mode. (A "read -e" uses the line editor itself; see codexShellReady.)
 func (s claudeFreshStart) shellPrompt(ctx context.Context, host any) bool {
-	if !s.plain {
-		return true
-	}
 	prompts, ok := host.(paneShellHost)
 	return ok && prompts.UsageMonitorShellPrompt(ctx, s.shell)
 }
@@ -504,8 +501,7 @@ func claudeTranscriptIn(profile, project, id string) (claudeTranscriptFile, tran
 // finishFreshClaude follows Claude Code's exit command in a pane that was
 // started fresh. Once the Claude Code process is gone and the pane process
 // is the idle login shell (the same process, in the foreground, with no
-// child; a plain shell also at its prompt, shellPrompt), the command line is
-// typed into that shell, once, under the store's write lock and the terminal
+// child, at its prompt), the command line is typed into that shell, once, under the store's write lock and the terminal
 // host's own guards, and the new process is confirmed like any restart. If
 // Claude Code does not leave, the shell is not idle or the line would give
 // another permission mode by now (sameStart), nothing is typed and the result
@@ -520,15 +516,17 @@ func (m *usageMaintenanceRun) finishFreshClaude(ctx context.Context, original mo
 	if !hostOK || !holds {
 		return uncertain
 	}
-	wait, stop := context.WithTimeout(ctx, harnessRestartExit)
-	defer stop()
+	more := harnessExitWait(original.process)
 	tick := time.NewTicker(100 * time.Millisecond)
 	defer tick.Stop()
-	for agentdetect.ProcessBirth(original.process.pid) == original.process.birth || !shellWaiting(wait, start.waits()) ||
-		!start.shellPrompt(wait, m.host) {
-		select {
-		case <-wait.Done():
+	for agentdetect.ProcessBirth(original.process.pid) == original.process.birth || !shellWaiting(ctx, start.waits()) ||
+		!start.shellPrompt(ctx, m.host) {
+		if !more() {
 			// Claude Code did not leave, or its shell runs something.
+			return uncertain
+		}
+		select {
+		case <-ctx.Done():
 			return uncertain
 		case <-tick.C:
 		}
