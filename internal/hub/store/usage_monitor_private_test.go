@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -135,7 +136,17 @@ func TestUsageMonitorPrivatePromptMigration(t *testing.T) {
 	dir := t.TempDir()
 	old := openBefore(t, dir, "0069")
 	now := time.Now().UTC().Truncate(time.Millisecond)
+	// Today's code writes the fixture; its later columns are only there for it.
+	later := func(change string) {
+		for _, column := range []string{"monitor_seat", "monitor_conversation"} {
+			if _, err := old.db.ExecContext(t.Context(), fmt.Sprintf(change, column)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	later(`ALTER TABLE usage_sessions ADD COLUMN %s TEXT NOT NULL DEFAULT ''`)
 	f := privatePromptFixture(t, old, now, "")
+	later(`ALTER TABLE usage_sessions DROP COLUMN %s`)
 	a := f.args()
 	revision := NewID()
 	_, err := old.db.ExecContext(t.Context(), `INSERT INTO usage_monitors

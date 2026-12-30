@@ -166,6 +166,11 @@ func (s *usageMonitorScheduler) drain(ctx context.Context) {
 		}
 		group.Go(func() {
 			defer func() { <-slots }()
+			if job.Followed {
+				if err := s.audit(ctx, audit.Event{Actor: job.OwnerID, Action: "usage_monitor.follow", Target: job.WorkerID, Outcome: "success"}); err != nil {
+					s.log.Warn("usage: could not record that a monitor follows its session", "worker_id", job.WorkerID)
+				}
+			}
 			s.check(ctx, job)
 		})
 	}
@@ -196,7 +201,10 @@ func (s *usageMonitorScheduler) evaluate(ctx context.Context, job *store.Monitor
 	case !ok:
 		return "offline"
 	case on.Pending || on.WorkerID != job.WorkerID || on.OwnerID != job.OwnerID:
-		return "forbidden"
+		// The connection may be ahead of or behind the Hub's own records.
+		// Those decide whether the owner's selection ended (the store ends
+		// it as "forbidden"); here the check only did not happen.
+		return "unavailable"
 	case !on.HasFeature(proto.FeatureUsageMonitorV1) || !on.Announces(ops.OpWorkerUsage):
 		return "worker_update"
 	case job.PrivatePrompt && !on.HasFeature(proto.FeatureUsagePrivateMonitorV1):
@@ -215,7 +223,7 @@ func (s *usageMonitorScheduler) evaluate(ctx context.Context, job *store.Monitor
 	}
 	res, err := s.call(ctx, on, ops.WorkerUsageArgs{WorkerID: job.WorkerID, Monitor: target}, current)
 	if err != nil {
-		return usageMonitorRefusal(err)
+		return monitorCheckRefusal(err)
 	}
 	report, ok := res.(ops.UsageReport)
 	now := time.Now()
@@ -293,6 +301,16 @@ func (s *usageMonitorScheduler) prompt(ctx context.Context, on workers.Online, j
 	return status
 }
 
+// monitorCheckRefusal names why a check or a message did not happen. A
+// refusal by the Worker never ends the selection: only the Hub's own records
+// do ("forbidden", set by the store).
+func monitorCheckRefusal(err error) string {
+	if status := usageMonitorRefusal(err); status != "forbidden" {
+		return status
+	}
+	return "unavailable"
+}
+
 func usageMonitorRefusal(err error) string {
 	switch api.ErrorOf(err).Code {
 	case proto.CodeForbidden, proto.CodeWorkerPending:
@@ -312,7 +330,7 @@ func usageMonitorRefusal(err error) string {
 
 func usageMonitorDelivery(res any, err error, passed bool) string {
 	if err != nil && !passed {
-		return usageMonitorRefusal(err)
+		return monitorCheckRefusal(err)
 	}
 	w, ok := res.(ops.WriteResult)
 	if err != nil || !ok {

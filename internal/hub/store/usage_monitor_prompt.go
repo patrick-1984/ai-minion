@@ -251,7 +251,11 @@ func (s *Store) ReserveUsagePrompt(ctx context.Context, job MonitorJob, now time
 		if err != nil {
 			return err
 		}
-		if evidence.disposition() != "" {
+		// No reading was ever seen for this account: the message is there to
+		// get the first one. One is sent; while it is held (nothing was
+		// measured after it) no other follows.
+		first := evidence.disposition() == "no_reading" && !prompt.held
+		if evidence.disposition() != "" && !first {
 			return setQualifiedDisposition(ctx, tx, job, prompt, evidence, now)
 		}
 		if prompt.held && evidence.measured <= prompt.reserved {
@@ -309,7 +313,7 @@ func (s *Store) MonitorCurrent(ctx context.Context, job MonitorJob, now time.Tim
 			if err != nil {
 				return err
 			}
-			if status = evidence.disposition(); status != "" {
+			if status = evidence.disposition(); status != "" && status != "no_reading" {
 				if err := releaseMonitorPrompt(ctx, tx, job); err != nil {
 					return err
 				}

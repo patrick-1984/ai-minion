@@ -24,6 +24,12 @@ const (
 type MonitorJob struct {
 	ops.UsageMonitor
 	OwnerID, AttemptID string
+	// Seat and Conversation are where the selected process ran and which
+	// conversation it held when it was last seen (followMonitor).
+	Seat, Conversation string
+	// Followed is set by the claim that moved the selection to the process
+	// that took the place of the selected one.
+	Followed bool
 	// AccountVerified is set by the scheduler after the authenticated Worker
 	// confirms the exact selected profile. A new claim never inherits it.
 	AccountVerified bool
@@ -32,15 +38,16 @@ type MonitorJob struct {
 const monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,m.harness,m.auth_mode,m.binding,
 	m.revision,coalesce((SELECT CASE
 	 WHEN t.ended_at IS NULL THEN m.status
-	 WHEN m.next_check>0 AND json_extract(t.body,'$.started_at') IS NOT NULL
-	 AND json_extract(t.body,'$.stopped_at') IS NULL THEN 'unavailable'
+	 WHEN m.next_check>0 AND (m.seat<>'' OR json_extract(t.body,'$.started_at') IS NOT NULL
+	 AND json_extract(t.body,'$.stopped_at') IS NULL) THEN 'unavailable'
 	 ELSE 'ended' END FROM usage_sessions t WHERE t.id=m.session_id AND t.worker_id=m.worker_id),'ended'),
 	m.login_required,m.last_check,m.last_evidence,m.last_prompt,m.next_check,m.owner_id,m.attempt_id,
 	m.private_prompt,m.auto_update,m.update_status,CASE WHEN m.update_status IN ('installed_manual','installed') THEN m.update_reason ELSE '' END,m.running_version,m.available_version,m.last_update_check,m.next_update,
 	m.keep_small,m.clear_status,m.last_clear,m.last_clear_check,m.next_clear,
 	coalesce((SELECT json_extract(a.body,'$.native_label') FROM usage_accounts a
 		WHERE a.worker_id=m.worker_id AND a.account_id=m.account_id
-		AND json_extract(a.body,'$.provider')=m.provider AND json_extract(a.body,'$.auth_mode')='subscription'),'')`
+		AND json_extract(a.body,'$.provider')=m.provider AND json_extract(a.body,'$.auth_mode')='subscription'),''),
+	m.seat,m.conversation`
 
 const monitorOwnerEligible = `EXISTS(SELECT 1 FROM users u WHERE u.id=m.owner_id AND u.active=1
 	AND u.must_change_password=0 AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id))`
@@ -51,7 +58,8 @@ func scanMonitor(row interface{ Scan(...any) error }) (MonitorJob, error) {
 		&m.AuthMode, &m.Binding, &m.Revision, &m.Status, &m.LoginRequired, &m.LastCheck,
 		&m.LastEvidence, &m.LastPrompt, &m.NextCheck, &m.OwnerID, &m.AttemptID,
 		&m.PrivatePrompt, &m.AutoUpdate, &m.UpdateStatus, &m.UpdateReason, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NextUpdate,
-		&m.KeepSmall, &m.ClearStatus, &m.LastClear, &m.LastClearCheck, &m.NextClear, &m.NativeLabel)
+		&m.KeepSmall, &m.ClearStatus, &m.LastClear, &m.LastClearCheck, &m.NextClear, &m.NativeLabel,
+		&m.Seat, &m.Conversation)
 	return m, err
 }
 
@@ -176,10 +184,10 @@ func (s *Store) SetUsageMonitorReport(ctx context.Context, owner string, args op
 			status = "reselect"
 		}
 		_, err = tx.ExecContext(ctx, `INSERT INTO usage_monitors
-			(session_id,owner_id,worker_id,name,account_id,provider,harness,auth_mode,binding,revision,status,next_check,private_prompt,next_clear)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args.SessionID, owner, args.WorkerID, row.Name,
+			(session_id,owner_id,worker_id,name,account_id,provider,harness,auth_mode,binding,revision,status,next_check,private_prompt,next_clear,seat,conversation)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, args.SessionID, owner, args.WorkerID, row.Name,
 			row.AccountID, row.Provider, row.Harness, row.AuthMode, row.MonitorBinding, NewID(), status, now.UnixMilli(), args.PrivatePrompt,
-			contextClearFirstDue(row.Harness, row.Provider, now))
+			contextClearFirstDue(row.Harness, row.Provider, now), row.MonitorSeat, row.MonitorConversation)
 		if err != nil {
 			return err
 		}
@@ -239,11 +247,11 @@ func resumeUsageMonitor(ctx context.Context, tx *sql.Tx, old MonitorJob, row ops
 	return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET
 		binding=?,account_id=?,provider=?,auth_mode=?,private_prompt=?,revision=?,status='pending',next_check=?,last_check=0,
 		update_status='off',update_reason='',last_update_check=0,running_version='',available_version='',next_update=0,update_hold_until=0,
-		next_clear=CASE WHEN keep_small=1 AND clear_status<>'uncertain' AND ?>0 THEN ? ELSE 0 END
+		next_clear=CASE WHEN keep_small=1 THEN ? ELSE 0 END,seat=?,conversation=?
 		WHERE owner_id=? AND worker_id=? AND session_id=? AND revision=?
 		AND attempt_id='' AND update_attempt='' AND clear_attempt='' AND auto_update=0 AND next_check=0`,
 		row.MonitorBinding, row.AccountID, row.Provider, row.AuthMode, privatePrompt, NewID(), now.UnixMilli(),
-		contextClearFirstDue(row.Harness, row.Provider, now), contextClearFirstDue(row.Harness, row.Provider, now),
+		contextClearFirstDue(row.Harness, row.Provider, now), row.MonitorSeat, row.MonitorConversation,
 		old.OwnerID, old.WorkerID, old.SessionID, old.Revision))
 }
 
@@ -300,8 +308,9 @@ func usageMonitorSession(ctx context.Context, tx *sql.Tx, worker, session string
 	var body string
 	var ended sql.NullInt64
 	var row ops.UsageSession
-	err := tx.QueryRowContext(ctx, `SELECT body,ended_at FROM usage_sessions WHERE id=? AND worker_id=?`,
-		session, worker).Scan(&body, &ended)
+	var seat, conversation string
+	err := tx.QueryRowContext(ctx, `SELECT body,ended_at,monitor_seat,monitor_conversation FROM usage_sessions WHERE id=? AND worker_id=?`,
+		session, worker).Scan(&body, &ended, &seat, &conversation)
 	if errors.Is(err, sql.ErrNoRows) {
 		return row, ended, ErrNotFound
 	}
@@ -309,6 +318,7 @@ func usageMonitorSession(ctx context.Context, tx *sql.Tx, worker, session string
 		return row, ended, err
 	}
 	err = json.Unmarshal([]byte(body), &row)
+	row.MonitorSeat, row.MonitorConversation = seat, conversation
 	return row, ended, err
 }
 
@@ -361,18 +371,31 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time
 	if err != nil {
 		return row, "", err
 	}
+	waits := awaitsReturn(job, ended, now)
 	if previousBinding != "" {
 		if row.StoppedAt != nil || ended.Valid && row.StartedAt == nil {
+			if waits {
+				// The restart itself ended the harness's session.
+				return row, "unavailable", nil
+			}
 			return row, "ended", nil
 		}
-		if now.UnixMilli() >= handoffUntil || !sameMaintenanceSession(job, row) {
-			return row, "reselect", nil
+		late := now.UnixMilli() >= handoffUntil
+		if late && job.Seat != "" && row.MonitorSeat == job.Seat && row.MonitorBinding == job.Binding {
+			// The verified successor itself, only reported late.
+			late = false
+		}
+		if late || !sameMaintenanceSession(job, row) {
+			if ended.Valid && !waits {
+				return row, "reselect", nil
+			}
+			return row, replacedMonitor(job, row), nil
 		}
 		if row.MonitorBinding == previousBinding || ended.Valid && row.MonitorBinding == job.Binding {
 			return row, monitorHandoffPending, nil
 		}
 		if row.MonitorBinding != job.Binding {
-			return row, "reselect", nil
+			return row, replacedMonitor(job, row), nil
 		}
 		// Once the exact successor is observed, a later report of the old
 		// binding is an ordinary identity contradiction.
@@ -383,6 +406,9 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time
 		return row, "", err
 	}
 	if ended.Valid {
+		if waits {
+			return row, "unavailable", nil
+		}
 		if row.StartedAt == nil || row.StoppedAt != nil {
 			return row, "ended", nil
 		}
@@ -403,7 +429,8 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time
 		// Another process. While a restart sent for this selection is not
 		// confirmed, that is most likely its result: keep the selection,
 		// authorize nothing from this snapshot and let the follow-up of
-		// the restart decide (restartHeld). Otherwise it is retired.
+		// the restart decide (restartHeld). Otherwise it is followed in
+		// the same seat (followMonitor) or retired.
 		held, err := restartHeld(ctx, tx, job, row, now)
 		if err != nil {
 			return row, "", err
@@ -411,7 +438,7 @@ func usageMonitorState(ctx context.Context, tx *sql.Tx, job MonitorJob, now time
 		if held {
 			return row, "unavailable", nil
 		}
-		return row, "reselect", nil
+		return row, replacedMonitor(job, row), nil
 	}
 	// A foreground process lookup can miss a still-running harness.
 	// Keep the binding and both selections, but authorize no work from
@@ -436,9 +463,22 @@ func (s *Store) ClaimUsageMonitor(ctx context.Context, now time.Time) (job Monit
 		if e != nil {
 			return e
 		}
-		_, status, e := usageMonitorState(ctx, tx, job, now)
+		row, status, e := usageMonitorState(ctx, tx, job, now)
 		if e != nil {
 			return e
+		}
+		if status == "unavailable" {
+			var followed bool
+			if job, followed, e = followMonitor(ctx, tx, job, now); e != nil {
+				return e
+			}
+			if followed {
+				status = ""
+			}
+		} else if status == "" {
+			if e = rememberMonitor(ctx, tx, &job, row); e != nil {
+				return e
+			}
 		}
 		if status != "" {
 			e = setMonitorDisposition(ctx, tx, job, status, now, 0)
@@ -468,6 +508,12 @@ func currentMonitorAttempt(ctx context.Context, tx *sql.Tx, job MonitorJob, now 
 }
 
 func setMonitorDisposition(ctx context.Context, tx *sql.Tx, job MonitorJob, status string, now time.Time, ownEvidence int64) error {
+	if status == "changed" && job.Seat != "" {
+		// The Worker saw another process than the one the Hub knows. The
+		// next report shows which: it is followed in the same seat, or the
+		// selection ends (usageMonitorState).
+		status = "unavailable"
+	}
 	// Only a positive check for the same selected account may clear sign-out.
 	login := -1
 	switch status {

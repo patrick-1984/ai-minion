@@ -171,15 +171,20 @@ func saveUsageSession(ctx context.Context, tx *sql.Tx, workerID string, row ops.
 	row.DropEndpoint()
 	at := row.ObservedAt
 	row.ObservedAt = 0 // stored separately; skip a rewrite when only the sample time changed
+	// Kept beside the body, which usage lists return: only the monitor reads them.
+	seat, conversation := row.MonitorSeat, row.MonitorConversation
+	row.MonitorSeat, row.MonitorConversation = "", ""
 	body, err := json.Marshal(row)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO usage_sessions(id,worker_id,observed_at,ended_at,body) VALUES(?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET observed_at=excluded.observed_at,ended_at=excluded.ended_at,body=excluded.body
-		WHERE excluded.observed_at>=coalesce(usage_sessions.ended_at,usage_sessions.observed_at) AND (excluded.body<>usage_sessions.body OR usage_sessions.ended_at IS NOT excluded.ended_at)
+	_, err = tx.ExecContext(ctx, `INSERT INTO usage_sessions(id,worker_id,observed_at,ended_at,body,monitor_seat,monitor_conversation) VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET observed_at=excluded.observed_at,ended_at=excluded.ended_at,body=excluded.body,
+		 monitor_seat=excluded.monitor_seat,monitor_conversation=excluded.monitor_conversation
+		WHERE excluded.observed_at>=coalesce(usage_sessions.ended_at,usage_sessions.observed_at) AND (excluded.body<>usage_sessions.body OR usage_sessions.ended_at IS NOT excluded.ended_at
+		  OR excluded.monitor_seat<>usage_sessions.monitor_seat OR excluded.monitor_conversation<>usage_sessions.monitor_conversation)
 		 AND NOT (usage_sessions.ended_at IS NOT NULL AND excluded.ended_at IS NULL
-		  AND coalesce(json_extract(excluded.body,'$.started_at')=json_extract(usage_sessions.body,'$.started_at'),0)=0)`, row.ID, workerID, at, row.StoppedAt, string(body))
+		  AND coalesce(json_extract(excluded.body,'$.started_at')=json_extract(usage_sessions.body,'$.started_at'),0)=0)`, row.ID, workerID, at, row.StoppedAt, string(body), seat, conversation)
 	if err != nil {
 		return err
 	}

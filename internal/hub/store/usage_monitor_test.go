@@ -944,7 +944,7 @@ func TestUsageMonitorRearmPreservesAccountCooldown(t *testing.T) {
 
 func TestUsageMonitorMeasurementBoundaries(t *testing.T) {
 	for _, tc := range []struct{ name, want string }{
-		{"exhausted", "exhausted"}, {"remaining zero", "exhausted"}, {"no prior reading", "no_reading"},
+		{"exhausted", "exhausted"}, {"remaining zero", "exhausted"},
 		{"clock skew", "unavailable"}, {"recent at boundary", "fresh"}, {"unverified", "unavailable"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -968,11 +968,6 @@ func TestUsageMonitorMeasurementBoundaries(t *testing.T) {
 				a.ObservedAt = report.ObservedAt
 			case "recent at boundary":
 				a.ObservedAt = at.Add(-usageMonitorCooldown).UnixMilli()
-			case "no prior reading":
-				if _, err := s.db.ExecContext(ctx, "DELETE FROM usage_monitor_readings"); err != nil {
-					t.Fatal(err)
-				}
-				a.Windows = nil
 			}
 			if err := s.SaveUsage(ctx, f.workerID, f.owner, report, at); err != nil {
 				t.Fatal(err)

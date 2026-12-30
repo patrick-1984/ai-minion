@@ -144,17 +144,17 @@ func TestUsageContextClearHoldsAnUnansweredDispatch(t *testing.T) {
 	later := due.Add(usageContextClearLease + time.Second)
 	noContextClear(t, s, later, "expired dispatch")
 	m := getMonitor(t, s, f)
-	if m.ClearStatus != "uncertain" || m.NextClear != 0 {
-		t.Fatalf("an unanswered dispatch was not held: %+v", m)
+	if m.ClearStatus != "uncertain" || m.NextClear != later.Add(ops.UsageContextClearInterval).UnixMilli() {
+		t.Fatalf("an unanswered dispatch is not looked at again a whole interval later: %+v", m)
 	}
-	noContextClear(t, s, later.Add(48*time.Hour), "held selection")
+	noContextClear(t, s, later.Add(ops.UsageContextClearInterval-time.Minute), "an unanswered clear")
 
 	// A lease that expires before dispatch is only retried later.
 	g := seedMonitor(t, s, "context-undispatched", 2, now)
 	markMonitor(t, s, g, now)
 	undispatched := claimContextClear(t, s, due)
 	if undispatched.SessionID == job.SessionID {
-		t.Fatal("claimed the held selection")
+		t.Fatal("claimed the unanswered selection")
 	}
 	noContextClear(t, s, later, "retry delay after an undispatched lease")
 	if m := getMonitor(t, s, g); m.ClearStatus != "unavailable" || m.NextClear != later.Add(30*time.Minute).UnixMilli() {

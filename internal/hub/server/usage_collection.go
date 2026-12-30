@@ -133,7 +133,7 @@ func registerUsageCollection(ctx context.Context, env *Env, st *store.Store, r *
 		report, err := collector.sample(ctx, c.Principal, a)
 		// Bindings are delivered to the owner's usage page only.
 		for i := range report.Sessions {
-			report.Sessions[i].MonitorBinding = ""
+			report.Sessions[i].DropMonitor()
 		}
 		return report, err
 	}); err != nil {

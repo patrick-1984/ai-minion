@@ -286,14 +286,15 @@ func (p paneRespawn) restarting(command, id string, options claudeStartOptions, 
 		}
 		if launch.model != options.model || launch.effort != options.effort {
 			head, rest = script[:len(head)], script[len(head):]
-			kept, ok := before, true
+			kept := before
 			for _, old := range [][2]string{{"--model", launch.model}, {"--effort", launch.effort}} {
 				// The person chose another model or effort since: the
 				// session's own values replace the ones of the script.
 				if old[1] == "" {
 					continue
 				}
-				if rest, kept, ok = dropStartOption(rest, kept, old[0], old[1]); !ok {
+				var dropped bool
+				if rest, kept, dropped = dropStartOption(rest, kept, old[0], old[1]); !dropped {
 					return nil, false
 				}
 			}

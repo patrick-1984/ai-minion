@@ -16,6 +16,8 @@ type monitorProcess struct {
 }
 
 func (monitorProcess) binding(term.Session, term.PaneRef, string) string { return "" }
+func (monitorProcess) seat(term.Session, term.PaneRef, string) string    { return "" }
+func (monitorProcess) conversation(string) string                        { return "" }
 
 func readMonitorProcess(string, int) (monitorProcess, string) { return monitorProcess{}, "unsupported" }
 func monitorExporterEnabled(monitorProcess) bool              { return false }

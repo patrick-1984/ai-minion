@@ -74,16 +74,16 @@ func contextClearSelection(ctx context.Context, tx *sql.Tx, job MonitorJob, now 
 
 // ClaimUsageContextClear reserves at most one clear per Worker. It excludes a
 // quota attempt, a harness update and a restart handoff of the same session.
-// A dispatched attempt whose lease expired without an outcome is held as
-// uncertain and never repeated automatically.
+// A dispatched attempt whose lease expired without an outcome is uncertain:
+// the next one is due a whole interval later.
 func (s *Store) ClaimUsageContextClear(ctx context.Context, now time.Time) (job MonitorJob, err error) {
 	at := now.UnixMilli()
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
 		_, e := tx.ExecContext(ctx, `UPDATE usage_monitors
 			SET clear_status=CASE clear_sent WHEN 1 THEN 'uncertain' ELSE 'unavailable' END,
-			next_clear=CASE clear_sent WHEN 1 THEN 0 ELSE ? END,
+			next_clear=CASE clear_sent WHEN 1 THEN ? ELSE ? END,
 			last_clear_check=?,clear_attempt='',clear_until=0,clear_sent=0
-			WHERE clear_attempt<>'' AND clear_until<=?`, now.Add(contextClearRetry("unavailable")).UnixMilli(), at, at)
+			WHERE clear_attempt<>'' AND clear_until<=?`, now.Add(contextClearRetry("uncertain")).UnixMilli(), now.Add(contextClearRetry("unavailable")).UnixMilli(), at, at)
 		if e != nil {
 			return e
 		}
@@ -166,17 +166,16 @@ func (s *Store) DispatchContextClear(ctx context.Context, j MonitorJob, now time
 }
 
 // contextClearRetry is the delay before the next attempt after an outcome.
-// Zero holds the selection: an uncertain clear is never retried blindly.
+// An uncertain clear is not repeated: the next one is due a whole interval
+// later, like after a clear, and verifies the session from the start.
 func contextClearRetry(status string) time.Duration {
 	switch status {
-	case "cleared":
+	case "cleared", "uncertain":
 		return ops.UsageContextClearInterval
 	case "fresh":
 		return time.Hour
 	case "recent", "busy":
 		return ops.UsageContextClearIdle
-	case "uncertain":
-		return 0
 	case "not_shared", "unsupported", "signed_out", "worker_update":
 		return time.Hour
 	default:

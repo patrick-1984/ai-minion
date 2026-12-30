@@ -277,8 +277,7 @@ func (s *Store) DispatchMaintenance(ctx context.Context, j MonitorJob, now time.
 	return ok, err
 }
 
-// maintenanceRetry is when a result is looked at again; zero holds the
-// selection.
+// maintenanceRetry is when a result is looked at again.
 //
 // "uncertain" is checked again: a restart may have been typed and was not
 // confirmed in time, or its answer was lost. The next request is not a
@@ -294,9 +293,9 @@ func maintenanceRetry(status string) time.Duration {
 		return 6 * time.Hour
 	case "offline", "busy", "not_shared", "signed_out", "installed", "uncertain":
 		return 15 * time.Minute
-	case "changed":
-		return 0
 	default:
+		// Also "changed": the next request verifies the session from the
+		// start, and a selection of another process ends by itself.
 		return time.Hour
 	}
 }
@@ -331,11 +330,13 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 		var previousBinding string
 		var handoffUntil int64
 		if r.Status == "resumed" {
-			row, err := currentUsageMonitorSession(ctx, tx, j.WorkerID, j.SessionID)
+			row, ended, err := usageMonitorSession(ctx, tx, j.WorkerID, j.SessionID)
 			if err != nil && !errors.Is(err, ErrNotFound) {
 				return err
 			}
-			if err != nil || !sameMaintenanceSession(j, row) ||
+			// The restart ends the harness's session for a moment; a report
+			// from just then does not contradict the verified result.
+			if err != nil || ended.Valid && !awaitsReturn(j, ended, now) || !sameMaintenanceSession(j, row) ||
 				row.MonitorBinding != j.Binding && row.MonitorBinding != r.Binding {
 				r = ops.UsageMaintenanceResult{Status: "changed"}
 			} else {
@@ -366,12 +367,18 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 			handoff_previous_binding=?,handoff_until=?,
 			status=CASE WHEN ?<>'' THEN 'handoff_pending' ELSE status END,
 			binding=?,revision=?,next_check=CASE WHEN ?='resumed' THEN ? ELSE next_check END,
-			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END
+			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END,
+			next_clear=CASE WHEN ?='wait_unused' AND keep_small=1 AND next_clear>? AND last_clear<=? THEN ? ELSE next_clear END
 			WHERE session_id=? AND revision=? AND update_attempt=?`,
 			status, r.Reason, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion,
 			r.Status, now.Add(usageRestartHold).UnixMilli(), sent, r.Status,
 			previousBinding, handoffUntil, previousBinding, binding, revision,
-			r.Status, now.Add(usageHandoffRetry).UnixMilli(), r.Status, j.SessionID, j.Revision, j.AttemptID)
+			r.Status, now.Add(usageHandoffRetry).UnixMilli(), r.Status,
+			// A conversation that was never used cannot be resumed after a
+			// restart. The clear of a selection that keeps its context
+			// small makes it one that can: it is due now, though never
+			// sooner than an interval after the last one.
+			r.Reason, now.UnixMilli(), now.Add(-ops.UsageContextClearInterval).UnixMilli(), now.UnixMilli(), j.SessionID, j.Revision, j.AttemptID)
 		return err
 	})
 }

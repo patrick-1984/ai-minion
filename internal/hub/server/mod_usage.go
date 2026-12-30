@@ -153,7 +153,7 @@ func initUsage(ctx context.Context, env *Env) error {
 		}
 		for i := range out.Sessions {
 			if !own[out.Sessions[i].WorkerID] {
-				out.Sessions[i].MonitorBinding = ""
+				out.Sessions[i].DropMonitor()
 			}
 		}
 		return out, err

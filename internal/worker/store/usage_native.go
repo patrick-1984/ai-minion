@@ -379,6 +379,7 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 		n.ID = base.ID
 		n.StartedAt = base.StartedAt
 		n.MonitorBinding = base.MonitorBinding
+		n.MonitorSeat, n.MonitorConversation = base.MonitorSeat, base.MonitorConversation
 		report.Sessions[idx] = n
 		runs[n.NativeID] = idx
 		known[n.NativeID] = base.ID
