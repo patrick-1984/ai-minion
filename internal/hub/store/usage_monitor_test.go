@@ -1607,3 +1607,69 @@ func TestUsageMonitorSelectFirstVerifiedAccount(t *testing.T) {
 		})
 	}
 }
+
+// monitorQuota reports one allowance of the fixture's account as the provider's
+// own answer or as what its session shows, measured at at.
+func monitorQuota(t *testing.T, s *Store, f monitorFixture, at time.Time, provider bool, w ops.UsageWindow) {
+	t.Helper()
+	account := f.report.Accounts[0]
+	account.Plan, w.MeasuredAt, w.Basis = "max", at.UnixMilli(), ops.UsageBasisSession
+	if provider {
+		account.Source, account.SourceSessionID, w.Basis = "claude-usage", "", ops.UsageBasisAccount
+	}
+	account.Windows = []ops.UsageWindow{w}
+	saveInsightReport(t, s, ops.WorkerInfo{ID: f.workerID, OwnerID: f.owner}, at, []ops.UsageSession{f.session}, account)
+}
+
+func monitorDisposition(t *testing.T, s *Store, f monitorFixture, at time.Time) string {
+	t.Helper()
+	evidence, err := readUsageMonitorEvidence(t.Context(), s.db, MonitorJob{UsageMonitor: getMonitor(t, s, f), OwnerID: f.owner}, at)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return evidence.disposition()
+}
+
+// A session shows the used-up allowance first: the provider's own older
+// answer, which the account view prefers for a while, does not hide it. Only a
+// later answer refills it.
+func TestUsageMonitorKeepsANewerExhaustion(t *testing.T) {
+	for _, after := range []time.Duration{time.Minute, 10 * time.Minute, 31 * time.Minute} {
+		s := openTest(t)
+		now := time.Now().UTC().Truncate(time.Millisecond)
+		f := seedMonitor(t, s, "monitor-exhausted", 1, now)
+		markMonitor(t, s, f, now)
+		quota := func(used float64) ops.UsageWindow {
+			return insightReportWindow("general", 5*time.Hour, now.Add(4*time.Hour), used)
+		}
+		at := now.Add(time.Minute)
+		monitorQuota(t, s, f, at, true, quota(99))
+		at = at.Add(after)
+		monitorQuota(t, s, f, at, false, quota(100))
+		if got := monitorDisposition(t, s, f, at.Add(40*time.Minute)); got != "exhausted" {
+			t.Errorf("used up %s after the answer: %q", after, got)
+		}
+		at = at.Add(time.Minute)
+		monitorQuota(t, s, f, at, true, quota(5))
+		if got := monitorDisposition(t, s, f, at.Add(time.Minute)); got != "fresh" {
+			t.Errorf("refilled by a later answer: %q", got)
+		}
+	}
+}
+
+// The reset of a short allowance does not age the reading of another one.
+func TestUsageMonitorCountsEachAllowance(t *testing.T) {
+	s := openTest(t)
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	f := seedMonitor(t, s, "monitor-allowances", 1, now)
+	markMonitor(t, s, f, now)
+	weekly := now.Add(time.Minute)
+	monitorQuota(t, s, f, weekly, true, insightReportWindow("general", 7*24*time.Hour, now.Add(90*time.Hour), 21))
+	monitorQuota(t, s, f, now.Add(7*time.Minute), true, insightReportWindow("general", 5*time.Hour, now.Add(8*time.Minute), 22))
+	if got := monitorDisposition(t, s, f, now.Add(10*time.Minute)); got != "fresh" {
+		t.Errorf("the weekly reading is %s old: %q", 9*time.Minute, got)
+	}
+	if got := monitorDisposition(t, s, f, weekly.Add(ops.UsageMeterMaxAge+time.Minute)); got != "" {
+		t.Errorf("every reading is old: %q", got)
+	}
+}

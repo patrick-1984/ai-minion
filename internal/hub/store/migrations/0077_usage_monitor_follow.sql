@@ -29,4 +29,10 @@ ALTER TABLE usage_monitor_readings ADD COLUMN windows TEXT NOT NULL DEFAULT '[]'
 ALTER TABLE usage_monitor_readings ADD COLUMN dated_at INTEGER NOT NULL DEFAULT 0;
 UPDATE usage_monitor_readings SET windows=coalesce((SELECT json_extract(a.body,'$.windows') FROM usage_accounts a
 WHERE a.worker_id=usage_monitor_readings.worker_id AND a.account_id=usage_monitor_readings.account_id),'[]');
+-- An account view with another chosen source does not show the used-up
+-- allowance: only its reset is known. It ends there by itself.
+UPDATE usage_monitor_readings SET windows=json_insert(windows,'$[#]',json_object('scope','before-upgrade','period','',
+'used_percent',100,'duration_ms',1,'resets_at',exhausted_until,'measured_at',observed_at,'basis','account'))
+WHERE exhausted_until>observed_at AND NOT EXISTS(SELECT 1 FROM json_each(windows) w
+WHERE json_extract(w.value,'$.used_percent')>=100 AND json_extract(w.value,'$.resets_at')>=exhausted_until);
 ALTER TABLE usage_monitor_readings DROP COLUMN exhausted_until;
