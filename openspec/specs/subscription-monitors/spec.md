@@ -612,7 +612,7 @@ The Hub SHALL move a selection with its preferences and holds to the process tha
 
 #### Scenario: Continue after the harness was started again
 
-- **WHEN** the harness of a selected session ends, reports its end or is started again in the same terminal, by a person, by an update or by the Worker, also right after an upgrade
+- **WHEN** the harness of a selected session ends, reports its end or is started again in the same terminal, by a person, by an update or by the Worker, also right after an upgrade or when a report in between saw only the shell
 - **THEN** the selection waits, takes the new process once its account is verified, gets a new revision and an audit entry, and keeps the update, context and private refresh choices
 
 [Source](../../../internal/hub/store/usage_monitor_follow.go) · [TestUsageMonitorFollowsARestartInItsPane](../../../internal/hub/store/usage_monitor_follow_test.go)
@@ -630,8 +630,8 @@ The Hub SHALL move a selection with its preferences and holds to the process tha
 
 #### Scenario: Continue after the host restarted
 
-- **WHEN** the terminals of a host were created again and exactly one of them holds the conversation the selected process was last reported with, under the same name and account
-- **THEN** the selection moves to it; a session that only has the name, or a conversation the process had left before, does not get it. A process that was followed without naming its conversation has none
+- **WHEN** the terminals of a host were created again and exactly one of them holds the conversation last reported in the place of the selected process, by it or by the one that replaced it, under the same name and account
+- **THEN** the selection moves to it; a session that only has the name, or a conversation left before, does not get it. A process that was followed without naming its conversation has none
 
 [Source](../../../internal/hub/store/usage_monitor_follow.go) · [TestUsageMonitorFollowsItsConversationAfterAHostRestart](../../../internal/hub/store/usage_monitor_follow_test.go)
 

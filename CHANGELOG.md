@@ -12,7 +12,7 @@
 - Managed Codex sessions are updated when the empty editor shows any of Codex's hints, also after `/new`, `/clear` or `/resume`; the conversation Codex holds now is the one that is resumed, also when its terminal was started for an earlier one. A dedicated Codex reader that stopped answering is started again, a finished process no longer blocks its update, and a start by the shell whose confirmation was lost is confirmed later. Codex typed into a shell other than bash or zsh is not restarted, and Monitor Details say so.
 - The Subscription monitors list shows for every session when its limits were last read and what it waits for.
 - The display name of an account is the same for everyone who can see the account, on every Usage page, in the monitors and in the API. Only the person who set up the account, the owner of the Worker that first reported it, can change it. A name you gave an account before stays visible to you alone until you, as that person, change it or press **Show this name to everyone**. The display order stays your own.
-- For API clients: `usage_account_set` takes the shared name as `description`; `label` no longer changes the name of an individual account.
+- For API clients: `usage_account_set` takes the shared name as `description`; `label` no longer changes the name of an individual account. The command line sends a new name as `label` too, so that an earlier Hub does not clear the private name there.
 - This release updates the Hub image, the Worker archives for Linux, macOS and Windows, and the Linux packages.
 
 ## v0.35.41
