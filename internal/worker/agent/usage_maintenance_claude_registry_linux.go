@@ -223,14 +223,15 @@ func claudeStatusOptions(screen ops.Screen, composerRow int) (claudeStartOptions
 
 // restarting is resuming for a start that must also name the model and the
 // effort of the session (options; zero leaves them as the script has them).
-// When the script's invocation names neither, " --model <alias> --effort
-// <level>" is inserted directly after its resume id and nothing else
-// changes: the words of the invocation are then exactly the earlier ones
-// with those four after the resume argument. When it names exactly these
-// values already, nothing is added. When it names other values, or only one
-// of the two, the start is refused: which of them the person meant is not
-// known. It returns nil when the pane's own start command already does all
-// of it.
+// When the script's invocation names exactly these values already, nothing
+// is added. Otherwise the values it names are taken out (an earlier restart
+// wrote them there, or a launcher's default; the person has chosen others in
+// the session since, which Claude Code's own /restart would keep as well) and
+// " --model <alias> --effort <level>" is inserted directly after its resume
+// id. Nothing else changes: the words of the invocation are then exactly the
+// earlier ones with those four after the resume argument. A model id pinned
+// in the script stays while the session uses its family (claudePinnedModel).
+// It returns nil when the pane's own start command already does all of it.
 func (p paneRespawn) restarting(command, id string, options claudeStartOptions, resumeOf func([]string) (string, bool)) ([]string, bool) {
 	if id == p.id && options == (claudeStartOptions{}) {
 		return nil, true
@@ -279,20 +280,30 @@ func (p paneRespawn) restarting(command, id string, options claudeStartOptions, 
 		if !ok || !parsed || !claudeMaintenanceModel.MatchString(options.model) || !slices.Contains(claudeLaunchEfforts, options.effort) {
 			return nil, false
 		}
-		switch {
-		case launch.model == options.model && launch.effort == options.effort:
-			// The start command names them already.
-		case launch.model != "" || launch.effort != "":
-			return nil, false
-		default:
+		if claudePinnedModel(launch.model, options.model) {
+			// The status row names only the family of a pinned model id.
+			options.model = launch.model
+		}
+		if launch.model != options.model || launch.effort != options.effort {
 			head, rest = script[:len(head)], script[len(head):]
+			kept, ok := before, true
+			for _, old := range [][2]string{{"--model", launch.model}, {"--effort", launch.effort}} {
+				// The person chose another model or effort since: the
+				// session's own values replace the ones of the script.
+				if old[1] == "" {
+					continue
+				}
+				if rest, kept, ok = dropStartOption(rest, kept, old[0], old[1]); !ok {
+					return nil, false
+				}
+			}
 			at := strings.Index(rest, id) + len(id)
 			script = head + rest[:at] + " --model " + options.model + " --effort " + options.effort + rest[at:]
 			// The four words stand right after the resume argument of the
 			// one invocation, which is otherwise word for word the same.
 			after, ok := startInvocation(script, command)
-			i := slices.IndexFunc(before, func(w string) bool { return w == id || strings.HasSuffix(w, "="+id) })
-			if !ok || i < 1 || !slices.Equal(after, slices.Concat(before[:i+1], []string{"--model", options.model, "--effort", options.effort}, before[i+1:])) ||
+			i := slices.IndexFunc(kept, func(w string) bool { return w == id || strings.HasSuffix(w, "="+id) })
+			if !ok || i < 1 || !slices.Equal(after, slices.Concat(kept[:i+1], []string{"--model", options.model, "--effort", options.effort}, kept[i+1:])) ||
 				!startResumesOnly(script, command, id, resumeOf) {
 				return nil, false
 			}
@@ -312,6 +323,28 @@ func (p paneRespawn) restarting(command, id string, options claudeStartOptions, 
 		return nil, false
 	}
 	return words, true
+}
+
+// dropStartOption takes one option with its value out of a start script and
+// out of the words of its invocation. Both forms ("--model x", "--model=x")
+// must stand in the script literally, unquoted, exactly once and as whole
+// words; anything else is refused. The caller compares the invocation of the
+// changed script with the returned words.
+func dropStartOption(script string, words []string, flag, value string) (string, []string, bool) {
+	at := slices.Index(words, flag)
+	drop, text := 2, " "+flag+" "+value
+	if at < 0 {
+		at = slices.Index(words, flag+"="+value)
+		drop, text = 1, " "+flag+"="+value
+	}
+	if at < 0 || drop == 2 && (at+1 >= len(words) || words[at+1] != value) || strings.Count(script, text) != 1 {
+		return "", nil, false
+	}
+	before, after, _ := strings.Cut(script, text)
+	if after != "" && !strings.ContainsAny(after[:1], " \t\n;&|)'\"") {
+		return "", nil, false
+	}
+	return before + after, slices.Concat(words[:at], words[at+drop:]), true
 }
 
 // startCommandMode is the permission mode a Claude Code started again by the

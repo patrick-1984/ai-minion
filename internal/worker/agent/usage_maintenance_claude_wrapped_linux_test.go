@@ -124,8 +124,9 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 		{"no_offer_mode_unknown", "installed", ""},
 		// The status row does not tell the model and effort to keep.
 		{"no_offer_status_unknown", "installed", ""},
-		// The start command names another model than the session uses.
-		{"no_offer_other_model", "installed", ""},
+		// The start command names another model than the session uses (the
+		// person chose it since): the session's own takes its place.
+		{"no_offer_other_model_exits", "resumed", ""},
 		// The start command names the conversation in a second place.
 		{"no_offer_command_fixed", "installed", ""},
 		// The conversation has no transcript: there is nothing to resume.
@@ -215,13 +216,14 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				invocation = launcher + " --resume " + thread
 			case "no_offer_alone_cleared_exits", "no_offer_status_unknown", "no_offer_command_fixed":
 				invocation = launcher + " --resume " + thread
-			case "no_offer_other_model":
+			case "no_offer_other_model_exits":
+				kept = "haiku"
 				maintenanceTestWrite(t, filepath.Join(home, "status-row.fixture"), []byte("  Haiku 5.5 medium · project"), 0o600)
 			}
 			if tc.name == "no_offer_status_unknown" {
 				maintenanceTestWrite(t, filepath.Join(home, "status-row.fixture"), []byte("  Opus 5.5 (1M context) medium · project"), 0o600)
 			}
-			if exits || tc.name == "no_offer_status_unknown" || tc.name == "no_offer_other_model" || tc.name == "no_offer_command_fixed" {
+			if exits || tc.name == "no_offer_status_unknown" || tc.name == "no_offer_command_fixed" {
 				// This layout has the status row and shows "auto mode on".
 				maintenanceTestWrite(t, filepath.Join(home, "layout-2135.fixture"), nil, 0o600)
 			}
@@ -505,8 +507,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				"alone_busy": "wait_activity", "alone_recent": "wait_activity", "alone_young": "wait_activity", "alone_unshared": "wait_shared",
 				"cleared_busy_entry": "wait_activity", "cleared_elsewhere": "wait_conversation",
 				"no_offer_mode_differs": "wait_start_mode", "no_offer_mode_unknown": "wait_start_mode",
-				"no_offer_status_unknown": "wait_status_row", "no_offer_other_model": "wait_start_model",
-				"no_offer_command_fixed": "wait_start_command", "unused": "wait_unused"}[tc.name]; got.Reason != wait {
+				"no_offer_status_unknown": "wait_status_row",
+				"no_offer_command_fixed":  "wait_start_command", "unused": "wait_unused"}[tc.name]; got.Reason != wait {
 				t.Fatalf("waiting reason = %q, want %q", got.Reason, wait)
 			}
 			if tc.name == "busy_shell" {
@@ -535,7 +537,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				if after.pane.PID != before.pane.PID || after.process.pid != before.process.pid || got.Binding == "" {
 					t.Fatalf("a restart in place changed the pane or process: %+v", got)
 				}
-			case "no_offer_exits", "no_offer_mode_equal_exits":
+			case "no_offer_exits", "no_offer_mode_equal_exits", "no_offer_other_model_exits":
 				if after.pane.PID == before.pane.PID || after.pane.ID != before.pane.ID || got.Binding == "" {
 					t.Fatalf("the start command did not run again in the same pane: %+v", got)
 				}

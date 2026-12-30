@@ -171,15 +171,17 @@ func TestClaudeFreshStartLine(t *testing.T) {
 		"claude --permission-mode auto":        "claude --permission-mode auto --resume " + id + " --model haiku --effort medium",
 		"claude --model haiku --effort medium": "claude --model haiku --effort medium --resume " + id,
 		"/opt/example/bin/claude --effort=medium --model=haiku": "/opt/example/bin/claude '--effort=medium' '--model=haiku' --resume " + id,
+		// The person chose another model or effort since.
+		"claude --model opus --effort medium": "claude --model haiku --effort medium --resume " + id,
+		"claude --model haiku --effort high":  "claude --model haiku --effort medium --resume " + id,
+		"claude --model haiku":                "claude --model haiku --resume " + id + " --effort medium",
 	} {
 		if line, wait := (claudeFreshStart{invocation: invocation}).line(id, keeps); wait != "" || line != want {
 			t.Errorf("%q: line %q, waits for %q; want %q", invocation, line, wait, want)
 		}
 	}
 	for invocation, want := range map[string]string{
-		"claude --model opus --effort medium":   "wait_start_model",
-		"claude --model haiku --effort high":    "wait_start_model",
-		"claude --model haiku":                  "wait_start_model",
+		"claude --resume " + id:                 "wait_start_command",
 		"claude --dangerously-skip-permissions": "wait_start_command",
 		"":                                      "wait_start_command",
 	} {
@@ -216,7 +218,7 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 		{"offer", "resumed", "", "/restart\n"},
 		{"unused", "installed", "wait_unused", ""},
 		{"unshared", "installed", "wait_shared", ""},
-		{"other_model", "installed", "wait_start_model", ""},
+		{"other_model", "resumed", "", "/exit\n"},
 		{"unregistered", "installed", "wait_conversation", ""},
 		{"twice", "installed", "wait_start_shape", ""},
 		// The shell is reached only when Claude Code failed.
@@ -448,6 +450,10 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 			// The login shell of the same pane process started it, once,
 			// with the conversation, the model and the effort.
 			want := "--resume " + thread + " --model haiku --effort medium @" + maintenanceClaudeNew
+			if tc.name == "other_model" {
+				// The script's own options, with the values the person chose.
+				want = "--model haiku --effort medium --resume " + thread + " @" + maintenanceClaudeNew
+			}
 			if lines := starts(); len(lines) != 1 || lines[0] != want || after.pane.PID != before.pane.PID || after.process.pid == before.process.pid {
 				t.Fatalf("starts on the new release = %q, want %q; pane process %d, before %d", lines, want, after.pane.PID, before.pane.PID)
 			}
@@ -467,8 +473,8 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 			if !ok || again.shell.PID != before.pane.PID {
 				t.Fatalf("the restarted pane is not recognised: %+v", again)
 			}
-			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", effort: "medium"}); wait != "" ||
-				line != launcher+" --resume "+thread+" --model haiku --effort medium" {
+			next := launcher + " " + strings.TrimSuffix(want, " @"+maintenanceClaudeNew)
+			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", effort: "medium"}); wait != "" || line != next {
 				t.Fatalf("the next line = %q, %q", line, wait)
 			}
 			if _, detail := readClaudeMaintenance(t.Context(), after); detail != "" {

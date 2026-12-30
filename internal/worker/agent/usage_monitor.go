@@ -132,21 +132,13 @@ func (e *Executor) inspectMonitor(ctx context.Context, workerID string, target o
 	if status == "signed_out" || status == "changed" {
 		return status, false
 	}
-	if target.Harness == "claude" {
-		if reason := e.monitorAuthReason(ctx, current); reason != "" {
-			return reason, false
-		}
+	if target.Harness == "claude" && e.monitorAuthReason(ctx, current) == "signed_out" {
+		return "signed_out", false
 	}
 	if status != "ready" {
 		return status, status == "native"
 	}
-	if reason = e.monitorLocalReady(ctx, current, target.PrivatePrompt); reason != "" {
-		return reason, true
-	}
-	if _, reason := e.monitorComposer(ctx, current, ""); reason != "" {
-		return reason, true
-	}
-	return "ready", true
+	return e.monitorAllowed(ctx, current, target.PrivatePrompt), true
 }
 
 func (e *Executor) monitorAuthReason(ctx context.Context, current monitorSession) string {
@@ -168,28 +160,20 @@ func (e *Executor) monitorAuthReason(ctx context.Context, current monitorSession
 	}
 }
 
-func (e *Executor) monitorLocalReady(ctx context.Context, current monitorSession, private bool) string {
+// monitorAllowed is the local authority for the refresh message: "ready", or
+// "not_shared" for a session that takes no ordinary input and that the owner
+// did not select privately. The message is sent by a process of its own
+// (runClaudeMonitor) and never enters the console, so what the console shows,
+// who is attached to it and when it last worked say nothing about it.
+func (e *Executor) monitorAllowed(ctx context.Context, current monitorSession, private bool) string {
 	if e.checkPolicy(ctx, ops.Target{SessionName: current.session.Name}, !private) != nil {
 		return "not_shared"
 	}
-	return e.monitorIdle(ctx, current)
+	return "ready"
 }
 
-// monitorIdle checks the local activity and editor evidence after the caller
-// has verified its own authority. It does not grant access to the console.
-func (e *Executor) monitorIdle(ctx context.Context, current monitorSession) string {
-	if reason := e.monitorIdleHost(ctx, current); reason != "" {
-		return reason
-	}
-	reader := e.state.(monitorStateReader)
-	now := time.Now()
-	s, found, err := reader.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), now)
-	if err != nil {
-		return "unavailable"
-	}
-	return monitorIdleEvidence(current, s, found, now)
-}
-
+// monitorIdleHost checks what a write into the console needs of its host and
+// process. It does not grant access to the console.
 func (e *Executor) monitorIdleHost(ctx context.Context, current monitorSession) string {
 	if !e.monitorUnattended(ctx, current) {
 		return "busy"
@@ -347,6 +331,9 @@ func claudeMonitorComposer(screen ops.Screen, text string) (monitorComposer, ops
 	if !closed {
 		return monitorComposer{}, ops.Screen{}, "editor_unavailable"
 	}
+	if text == "" && start == paintedClaudePrompt && claudePromptSuggestion(screen, start) {
+		content = strings.TrimRight(start, " ")
+	}
 	if content != strings.TrimRight(start+text, " ") {
 		if strings.HasPrefix(content, start) {
 			return monitorComposer{}, ops.Screen{}, "busy"
@@ -374,6 +361,26 @@ func claudeMonitorComposer(screen ops.Screen, text string) (monitorComposer, ops
 		scrubbed.Lines[modeRow] = strings.TrimSuffix(strings.TrimRight(scrubbed.Lines[modeRow], " "), " · ← for agents")
 	}
 	return monitorComposer{cursor: *c, digest: ops.UsageID("usage-monitor-composer", scrubbed.Lines...), row: line}, scrubbed, ""
+}
+
+// claudePromptSuggestion reports that the editor is empty and shows only
+// Claude Code's own suggestion for the next prompt: the hardware caret stands
+// right after the prompt and every character behind it is dimmed. Claude Code
+// draws one in most sessions left at rest, and the first typed character
+// replaces it. Text a person typed is never dimmed, wherever the caret is.
+func claudePromptSuggestion(screen ops.Screen, start string) bool {
+	c, col := screen.Cursor, utf8.RuneCountInString(start)
+	if c == nil || c.Col != col {
+		return false
+	}
+	end := utf8.RuneCountInString(strings.TrimRight(screen.Lines[c.Row], " "))
+	covered := col
+	for _, span := range screen.Spans {
+		if span.Line == c.Row && span.Dim && !span.Inverse && span.Start <= covered && span.End > covered {
+			covered = span.End
+		}
+	}
+	return end > col && covered >= end
 }
 
 // labelledMonitorRule: newer releases write the session name into the
@@ -491,10 +498,16 @@ func (e *Executor) runUsageMonitor(ctx context.Context, rq Request, op ops.Op, d
 			// pane field fluctuated without establishing a replacement.
 			return monitorSession{}, "busy"
 		}
-		if reason := e.monitorAuthReason(ctx, found); reason != "" {
+		// An older failed turn of the console that no later turn resolved
+		// ("needs_turn") does not count: the message's own process proves
+		// the login with the provider before it sends anything.
+		if e.monitorAuthReason(ctx, found) == "signed_out" {
+			return monitorSession{}, "signed_out"
+		}
+		if reason := e.monitorAllowed(ctx, found, target.PrivatePrompt); reason != "ready" {
 			return monitorSession{}, reason
 		}
-		return found, e.monitorLocalReady(ctx, found, target.PrivatePrompt)
+		return found, ""
 	}
 	if _, reason := verify(); reason != "" {
 		return monitorOutcome(ops.OutcomeFailedNotSent, reason)
@@ -506,26 +519,9 @@ func (e *Executor) runUsageMonitor(ctx context.Context, rq Request, op ops.Op, d
 	if reason != "" {
 		return monitorOutcome(ops.OutcomeFailedNotSent, reason)
 	}
-	empty, reason := e.monitorComposer(ctx, current, "")
-	if reason != "" {
-		return monitorOutcome(ops.OutcomeFailedNotSent, reason)
-	}
-	if !host.ConfirmUsageMonitorIdle(ctx, current.pane, current.session.HostID, empty.cursor, empty.row) {
-		return monitorOutcome(ops.OutcomeFailedNotSent, "busy")
-	}
 	recheck := func() string {
-		if _, reason := verify(); reason != "" {
-			return reason
-		}
-		composer, reason := e.monitorComposer(ctx, current, "")
-		if reason != "" {
-			return reason
-		}
-		if composer.digest != empty.digest ||
-			!host.ConfirmUsageMonitorIdle(ctx, current.pane, current.session.HostID, composer.cursor, composer.row) {
-			return "busy"
-		}
-		return checkReady()
+		_, reason := verify()
+		return reason
 	}
 	outcome, reason := runClaudeMonitor(ctx, current.process, target, recheck)
 	return monitorOutcome(outcome, reason)

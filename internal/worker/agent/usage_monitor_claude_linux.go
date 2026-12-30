@@ -377,32 +377,67 @@ func claudeMonitorExchange(ctx context.Context, in io.Writer, out io.Reader, dir
 	return ops.OutcomeDelivered, ""
 }
 
-// A display reader can discard unsupported windows. Absence of display
-// rows cannot authorize a model turn. Require an explicit null, a recognized
-// empty object, or windows whose utilization and elapsed resets can be read.
+// claudeMonitorQuotaUnmeasured reports that the account has no running quota
+// window, the one state a message can change. The display reader drops what it
+// cannot read, so its empty answer is not enough: a window Minion knows must
+// be absent, empty or over, and one it cannot read refuses. The CLI adds members with every other release; they do not
+// refuse, but one that describes a running window counts as a measurement.
 func claudeMonitorQuotaUnmeasured(raw json.RawMessage, now time.Time) bool {
 	var limits claudePlanLimits
-	if jsonv2.Unmarshal(raw, &limits, jsonv2.RejectUnknownMembers(true)) != nil {
+	if jsonv2.Unmarshal(raw, &limits) != nil {
 		return false
 	}
-	elapsed := func(w *claudePlanWindow) bool {
-		if w.Utilization == nil || *w.Utilization < 0 || *w.Utilization > 100 || w.Reset == nil {
+	atRest := func(w *claudePlanWindow) bool {
+		if w.Utilization == nil || w.Reset == nil {
+			return w.Utilization == nil && w.Reset == nil
+		}
+		if *w.Utilization < 0 || *w.Utilization > 100 {
 			return false
 		}
 		reset, err := time.Parse(time.RFC3339Nano, *w.Reset)
 		return err == nil && reset.UnixMilli() > 0 && reset.UnixMilli() <= now.UnixMilli()
 	}
 	for _, window := range []*claudePlanWindow{limits.Five, limits.Week, limits.Apps, limits.Opus, limits.Sonnet} {
-		if window != nil && !elapsed(window) {
+		if window != nil && !atRest(window) {
 			return false
 		}
 	}
 	for _, window := range limits.Models {
-		if window.Title == "" || ops.UsageLabel(window.Title, 64) != window.Title || !elapsed(&window) {
+		if window.Title == "" || ops.UsageLabel(window.Title, 64) != window.Title || !atRest(&window) {
 			return false
 		}
 	}
-	return true
+	var all any
+	return json.Unmarshal(raw, &all) == nil && !claudeRunningWindow(all, now, 0)
+}
+
+// claudeRunningWindow reports whether a decoded value holds, at any depth, an
+// object with a share used and a reset that is still to come.
+func claudeRunningWindow(value any, now time.Time, depth int) bool {
+	if depth > 8 {
+		return true
+	}
+	switch value := value.(type) {
+	case []any:
+		return slices.ContainsFunc(value, func(v any) bool { return claudeRunningWindow(v, now, depth+1) })
+	case map[string]any:
+		used := false
+		for _, name := range []string{"utilization", "utilization_precise", "percent", "percent_precise", "used_percent"} {
+			_, number := value[name].(float64)
+			used = used || number
+		}
+		if text, ok := value["resets_at"].(string); ok && used {
+			if reset, err := time.Parse(time.RFC3339Nano, text); err == nil && reset.UnixMilli() > now.UnixMilli() {
+				return true
+			}
+		}
+		for _, v := range value {
+			if claudeRunningWindow(v, now, depth+1) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func claudeEmptyList[T any](items []T) bool { return items != nil && len(items) == 0 }

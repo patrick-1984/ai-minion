@@ -148,7 +148,7 @@ func claudeShellStart(ctx context.Context, current monitorSession) (claudeFreshS
 // The command line starts the job's program as it was started ("claude",
 // which the person's shell looks up again, or the absolute path of a program
 // of that name) with its options, for the conversation, model and effort the
-// session holds now (plainRestartWords). A wrapper that replaced itself by
+// session holds now (heldRestartWords). A wrapper that replaced itself by
 // the program (exec) leaves the program's path and arguments, its own
 // additions included, and the new process is verified to name the held
 // conversation, model and effort. The options must be ones this maintenance
@@ -239,13 +239,11 @@ func (s claudeFreshStart) words() []string {
 	return words
 }
 
-// line is the command line for the login shell: the script's own invocation
-// with the held conversation and, unless the invocation names exactly these
-// already, the model and effort of the session. The waiting code tells why
-// there is none: the invocation names another model or effort, or only one
-// of the two (wait_start_model), or a conversation, or the line cannot be
-// typed literally (wait_start_command). For a plain shell the line starts
-// the same program for what the session holds now (plainRestartWords).
+// line is the command line for the shell: the same program and options for
+// the conversation, the model and the effort the session holds now
+// (heldRestartWords). There is none (wait_start_command) when a script's
+// invocation names a conversation itself or the line cannot be typed
+// literally.
 func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, string) {
 	words := s.words()
 	if len(words) == 0 || len(id) != 36 || !nativeConversationID(id) ||
@@ -256,33 +254,24 @@ func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, str
 	if !ok {
 		return "", "wait_start_command"
 	}
-	typed := slices.Clone(words)
-	switch {
-	case s.plain:
-		typed = plainRestartWords(words, id, keeps)
-	case launch.continueRecent || launch.resume != "":
+	if !s.plain && (launch.continueRecent || launch.resume != "") {
 		return "", "wait_start_command"
-	case launch.model == keeps.model && launch.effort == keeps.effort:
-		typed = append(typed, "--resume", id)
-	case launch.model != "" || launch.effort != "":
-		return "", "wait_start_model"
-	default:
-		typed = append(typed, "--resume", id, "--model", keeps.model, "--effort", keeps.effort)
 	}
+	typed := heldRestartWords(words, id, keeps)
 	// What the shell starts must read back as exactly this conversation,
 	// model and effort.
 	again, ok := parseClaudeMaintenanceArgs(append([]string{"claude"}, typed[1:]...))
 	line, literal := term.LiteralLine(typed)
-	sameModel := again.model == keeps.model || s.plain && claudePinnedModel(again.model, keeps.model)
+	sameModel := again.model == keeps.model || claudePinnedModel(again.model, keeps.model)
 	if !ok || !literal || again.resume != id || !sameModel || again.effort != keeps.effort {
 		return "", "wait_start_command"
 	}
 	return line, ""
 }
 
-// plainRestartWords is the command line a plain shell gets to start the same
+// heldRestartWords is the command line a shell gets to start the same
 // program again for the conversation, model and effort the session holds
-// now. The options of the job's command line are partly a wrapper's
+// now. The options of the command line are partly a wrapper's or a script's
 // defaults, and the person may have changed model, effort and conversation
 // since (/model, /effort, /clear): the values of --model, --effort and
 // --resume (-r) are replaced by the held ones in place, --continue (-c) is
@@ -291,7 +280,7 @@ func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, str
 // (claudePinnedModel) stays: the status row names only the family. --settings
 // and --permission-mode stay as they are. The words were accepted by
 // parseClaudeMaintenanceArgs, so each option has its value.
-func plainRestartWords(words []string, id string, keeps claudeStartOptions) []string {
+func heldRestartWords(words []string, id string, keeps claudeStartOptions) []string {
 	held := map[string]string{"--model": keeps.model, "--effort": keeps.effort, "--resume": id, "-r": id}
 	typed, named := []string{words[0]}, map[string]bool{}
 	for i := 1; i < len(words); i++ {
