@@ -510,7 +510,11 @@ func codexConsole(home, profile, version string) {
 	paint := func() {
 		screen.Lock()
 		defer screen.Unlock()
-		text := "\x1b[2mAsk Codex to do anything\x1b[0m"
+		text := "Ask Codex to do anything"
+		if raw, err := os.ReadFile(filepath.Join(home, "codex-placeholder.fixture")); err == nil {
+			text = string(raw)
+		}
+		text = "\x1b[2m" + text + "\x1b[0m"
 		lines := strings.Split(string(draft), "\n")
 		if len(draft) > 0 {
 			text = strings.Join(lines, "\r\n  ")

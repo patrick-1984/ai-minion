@@ -493,22 +493,33 @@ func TestCodexMonitorComposerRefusesMultilineDraft(t *testing.T) {
 	if _, ok := codexMonitorComposer(screen("  Local  ^x b cycle", "› ", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")); ok {
 		t.Fatal("an editor without placeholder and without rule was accepted")
 	}
-	// Dimmed text that is not a placeholder of Codex (an unfocused editor
-	// can dim a draft), a row directly under the editor, or no hint: refused.
-	dimmed := screen("  Local  ^x b cycle", "› rm -rf build && make all", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
-	dimmed.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 27, Dim: true}}
-	if _, ok := codexMonitorComposer(dimmed); ok {
-		t.Fatal("a dimmed draft was accepted as a placeholder")
+	// Codex shows another placeholder once the conversation has a turn, and
+	// other releases have others: the dimming counts, over the whole text.
+	for _, footer := range [][]string{
+		{"  GPT low · ~/code · name", "  ← for agents · ? for shortcuts"},
+		{"  model · ~/code", "  Earlier messages available. ? shortcuts"},
+		{"  GPT-6.1 Terra low   ~/code   name", ""},
+	} {
+		follow := screen("  Local  ^x b cycle", "› Ask a follow-up question", "", footer[0], footer[1])
+		follow.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+		if _, ok := codexMonitorComposer(follow); !ok {
+			t.Fatalf("another placeholder above %q was refused", footer)
+		}
+		follow.Spans[0].End = 20
+		if _, ok := codexMonitorComposer(follow); ok {
+			t.Fatal("text that is dimmed only in part was accepted")
+		}
 	}
+	// A row directly under the editor, or no footer of Codex: refused.
 	multi := screen("  Local", "› Ask Codex to do anything", "  and a second row", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
 	multi.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
 	if _, ok := codexMonitorComposer(multi); ok {
 		t.Fatal("a row directly under the editor was accepted")
 	}
-	nohint := screen("  Local", "› Ask Codex to do anything", "", "  GPT low · ~/code · name", "")
+	nohint := screen("  Local", "› Ask Codex to do anything", "", "  some other program", "")
 	nohint.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
 	if _, ok := codexMonitorComposer(nohint); ok {
-		t.Fatal("a layout without the hint was accepted")
+		t.Fatal("a layout without a footer of Codex was accepted")
 	}
 	draft := screen(rule, "› ", "  second line of a draft", rule, "  ? for shortcuts")
 	if _, ok := codexMonitorComposer(draft); ok {
@@ -881,6 +892,8 @@ func codexReopenedQuit(t *testing.T, mode string) {
 	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture", "codex-no-rule.fixture", "codex-paste-quit.fixture"} {
 		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
 	}
+	// The placeholder of a conversation that has had a turn.
+	maintenanceTestWrite(t, filepath.Join(home, "codex-placeholder.fixture"), []byte("Ask a follow-up question"), 0o600)
 	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
 	saved, savedLate := codexRestartQuiet, restartLateAfter
 	codexRestartQuiet = 200 * time.Millisecond

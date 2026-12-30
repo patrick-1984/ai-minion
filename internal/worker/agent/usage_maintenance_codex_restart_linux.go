@@ -607,22 +607,14 @@ func (m *usageMaintenanceRun) waiting(result ops.UsageMaintenanceResult, reason 
 	return result
 }
 
-// codexPlaceholders are the texts Codex shows, dimmed, in an empty editor.
-var codexPlaceholders = []string{
-	"Ask Codex to do anything",
-	"Explain this codebase",
-	"Summarize recent commits",
-	"Implement {feature}",
-	"Find and fix a bug in @filename",
-	"Write tests for @filename",
-	"Improve documentation in @filename",
-	"Run /review on my current changes",
-	"Use /skills to list available skills",
-}
-
 // codexMonitorComposer accepts only Codex's empty editor: the cursor right
 // after the prompt on its row, with nothing after it but a dimmed
-// placeholder. Any draft refuses.
+// placeholder. Any draft refuses. The placeholder's words do not count: they
+// change between releases and within one ("Ask Codex to do anything" becomes
+// "Ask a follow-up question" once the conversation has a turn, in 0.178 and
+// 0.180). Codex dims nothing else in the editor; were it a draft after all,
+// QuitUsageMonitor submits nothing, because the row does not read exactly
+// the exit command.
 func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 	c := screen.Cursor
 	if c == nil || c.Row < 0 || c.Row >= len(screen.Lines) || len(screen.Lines) != screen.Height {
@@ -639,7 +631,7 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 	// can belong to a draft.
 	placeholder := false
 	if text := strings.TrimRight(rest, " "); text != "" {
-		placeholder = slices.Contains(codexPlaceholders, text)
+		placeholder = true
 		end := start + utf8.RuneCountInString(text)
 		covered := start
 		for _, span := range screen.Spans {
@@ -675,11 +667,13 @@ func codexMonitorComposer(screen ops.Screen) (monitorComposer, bool) {
 				placeholder = false
 			}
 		}
-		hint = hint || strings.Contains(row, "? for shortcuts")
+		hint = hint || strings.Contains(row, "? for shortcuts") || strings.HasSuffix(row, "? shortcuts") ||
+			codexStatusRow.MatchString(strings.TrimRight(screen.Lines[i], " "))
 	}
 	// Without the rule (a layout with the status row and the hint only) the
-	// editor qualifies by one of Codex's own placeholders, an empty row
-	// under it and the hint.
+	// editor qualifies by a placeholder, an empty row under it and Codex's
+	// own footer: the status row or the hint, which can be missing or
+	// shortened.
 	if !footer && (!placeholder || !hint) {
 		return monitorComposer{}, false
 	}
