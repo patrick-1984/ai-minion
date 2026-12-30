@@ -306,6 +306,38 @@ func TestHarnessOpenWorkOutlivesTheJournal(t *testing.T) {
 	}
 }
 
+// A busy day holds more events than one replay reads. What the newest report
+// left open must show all the same.
+func TestHarnessOpenWorkShowsAfterABusyDay(t *testing.T) {
+	ctx := t.Context()
+	st, en := limitsStore(t)
+	grant, err := st.UsageGrantID(ctx, en.WorkerID)
+	if err != nil || grant == "" {
+		t.Fatalf("no usage grant: %v", err)
+	}
+	now := time.Now()
+	e := HarnessEvent{Session: "busy", Pane: "%1", Created: now.Add(-20 * time.Hour).Unix(), Harness: "claude", ProcessPID: os.Getpid(),
+		ProcessBirth: agentdetect.ProcessBirth(os.Getpid()), NativeID: ops.UsageID("native"), At: now.Add(-10 * time.Hour), Kind: "batch_end"}
+	if e.ProcessBirth == "" {
+		t.Skip("process lifetime unavailable on this platform")
+	}
+	if err := st.RecordHarnessEvent(ctx, grant, e); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.db.ExecContext(ctx, `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?)
+ INSERT INTO harness_events(session,pane,created,pid,birth,harness,native,kind,entity,registry,at)
+ SELECT session,pane,created,pid,birth,harness,native,kind,entity,registry,at+i FROM harness_events,n`, maxHarnessEvents+100); err != nil {
+		t.Fatal(err)
+	}
+	e.At, e.Kind, e.SchedulesKnown, e.PendingSchedules = now.Add(-2*time.Hour), "turn_succeeded", true, true
+	if err := st.RecordHarnessEvent(ctx, grant, e); err != nil {
+		t.Fatal(err)
+	}
+	if got, ok, err := st.MonitorHarnessStateRetained(ctx, e.Session, e.Pane, e.Harness, e.Created, now); err != nil || !ok || !got.PendingSchedules {
+		t.Fatalf("retained state = %+v, %t, %v; want the pending wake-up", got, ok, err)
+	}
+}
+
 func TestHarnessJournalConsentRestartAndPaneGeneration(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
