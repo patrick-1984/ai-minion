@@ -688,12 +688,43 @@ func TestClaudeEndedSourceSessionFreesTheOtherWorkers(t *testing.T) {
 	}
 }
 
+// The same when the chosen session signs in to another account: it reports the
+// first one no more. A passing change, or one the account still has readings
+// from, keeps the choice.
+func TestClaudeSourceSessionWithAnotherAccountIsGivenUp(t *testing.T) {
+	s := openTest(t)
+	now, a, session := nativeCheckAccountFixture()
+	w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-moved-pin", 1), OwnerID: "usage-moved-pin", Online: true}
+	peer := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-moved-peer", 2), OwnerID: "usage-moved-peer", Online: true}
+	seedNativeCheckAccount(t, s, w, now, a, session)
+	seedNativeCheckAccount(t, s, peer, now, a, session)
+	if _, err := s.SetUsageCollector(t.Context(), []ops.WorkerInfo{w, peer}, ops.UsageCollectorSetArgs{AccountID: a.ID, WorkerID: w.ID, SessionID: ops.UsageID("hub-session", w.ID, session.ID)}); err != nil {
+		t.Fatal(err)
+	}
+	unknown, moved := session, session
+	unknown.AccountID, moved.AccountID = "", ops.UsageID("another-account")
+	for _, c := range []struct {
+		after time.Duration
+		row   ops.UsageSession
+		freed bool
+	}{{time.Minute, moved, false}, {20 * time.Minute, session, false}, {21 * time.Minute, unknown, false}, {22 * time.Minute, moved, true}} {
+		at := now.Add(c.after)
+		saveInsightReport(t, s, w, at, []ops.UsageSession{c.row})
+		lease, err := s.ClaimUsagePollFor(t.Context(), peer.ID, peer.OwnerID, at, true)
+		if err != nil || (lease.ID != "") != c.freed {
+			t.Fatalf("after %s: %+v, %v", c.after, lease, err)
+		}
+	}
+}
+
 // The answer of a provider that gives no time is known to be a repetition by
 // the answer before it, not by what is shown: a session may have reported in
-// between, before or after it on this very check.
+// between, before or after it on this very check. An earlier Hub stored no
+// answer apart: what it showed last is the answer when that came from the
+// provider.
 func TestClaudeRepeatedAnswerIsRecognisedAfterASessionReading(t *testing.T) {
 	const week = 7 * 24 * time.Hour
-	read := func(answerFirst bool, used float64) (float64, int64) {
+	read := func(before string, answerFirst bool, used float64) (float64, int64) {
 		s := openTest(t)
 		now, a, session := nativeCheckAccountFixture()
 		w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-repeated", 1), OwnerID: "usage-repeated", Online: true}
@@ -708,6 +739,11 @@ func TestClaudeRepeatedAnswerIsRecognisedAfterASessionReading(t *testing.T) {
 			}
 		}
 		answer(claimNativeCheck(t, s, w, a.ID, now), 21, now)
+		if before == "upgraded" {
+			if _, err := s.db.ExecContext(t.Context(), `UPDATE usage_accounts SET body=json_remove(body,'$.native_answer','$.windows[0].basis')`); err != nil {
+				t.Fatal(err)
+			}
+		}
 		at := now.Add(time.Hour)
 		lease := claimNativeCheck(t, s, w, a.ID, at)
 		line := a
@@ -724,10 +760,13 @@ func TestClaudeRepeatedAnswerIsRecognisedAfterASessionReading(t *testing.T) {
 		_, shown, in := readInsightWindow(t, s, w, at.Add(time.Second), a.ID, week)
 		return *shown.UsedPercent, in.MeasuredAt - at.UnixMilli()
 	}
-	for _, c := range []struct{ answer, want float64 }{{21, 31}, {22, 22}} {
+	for _, c := range []struct {
+		before       string
+		answer, want float64
+	}{{"kept", 21, 31}, {"kept", 22, 22}, {"upgraded", 21, 31}, {"upgraded", 22, 22}} {
 		for _, first := range []bool{true, false} {
-			if used, age := read(first, c.answer); used != c.want || age != 0 {
-				t.Errorf("answer %v%% (before the session: %v): shown %v%% measured %d ms later, want %v%%", c.answer, first, used, age, c.want)
+			if used, age := read(c.before, first, c.answer); used != c.want || age != 0 {
+				t.Errorf("answer before: %s, answer %v%% (before the session: %v): shown %v%% measured %d ms later, want %v%%", c.before, c.answer, first, used, age, c.want)
 			}
 		}
 	}
@@ -744,17 +783,21 @@ func TestClaudeQuotaOfAWorkerWithAFastClock(t *testing.T) {
 	peer := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-fast-peer", 2), OwnerID: "usage-fast-peer", Online: true}
 	session.MonitorBinding = ops.UsageID("fast clock")
 	reset := now.Add(3 * 24 * time.Hour)
-	line := func(w ops.WorkerInfo, arrived, measured time.Time, used float64) {
+	repeat := func(w ops.WorkerInfo, arrived, reported, measured time.Time, used float64) {
 		t.Helper()
 		b, p := a, session
 		b.Source, b.SourceSessionID, b.TimeSource, b.ObservedAt = "claude-statusline", session.ID, "", measured.UnixMilli()
 		b.Windows = []ops.UsageWindow{limitWindow(week, used, reset)}
 		b.Windows[0].Basis, b.Windows[0].MeasuredAt = ops.UsageBasisSession, measured.UnixMilli()
 		p.ObservedAt = measured.UnixMilli()
-		if err := s.SaveUsage(t.Context(), w.ID, w.OwnerID, ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: measured.UnixMilli(),
+		if err := s.SaveUsage(t.Context(), w.ID, w.OwnerID, ops.UsageReport{Version: ops.UsageVersion, Complete: true, ObservedAt: reported.UnixMilli(),
 			Sessions: []ops.UsageSession{p}, Accounts: []ops.UsageAccount{b}}, arrived); err != nil {
 			t.Fatal(err)
 		}
+	}
+	line := func(w ops.WorkerInfo, arrived, measured time.Time, used float64) {
+		t.Helper()
+		repeat(w, arrived, measured, measured, used)
 	}
 	check := func(at time.Time, used float64, measured time.Time) {
 		t.Helper()
@@ -775,6 +818,15 @@ func TestClaudeQuotaOfAWorkerWithAFastClock(t *testing.T) {
 		at := now.Add(time.Hour + time.Duration(i)*5*time.Second)
 		line(w, at, at.Add(time.Minute), 40+float64(i))
 		check(at, 40+float64(i), at)
+	}
+	// The same reading in every later report arrived only once, also when the
+	// Hub has reached its date.
+	at := now.Add(time.Hour + 14*time.Minute + 30*time.Second)
+	line(w, at, at.Add(time.Minute), 50)
+	line(peer, at.Add(10*time.Second), at.Add(10*time.Second), 60)
+	for _, later := range []time.Duration{20 * time.Second, 40 * time.Second, 5 * time.Minute, 14 * time.Minute} {
+		repeat(w, at.Add(later), at.Add(later+time.Minute), at.Add(time.Minute), 50)
+		check(at.Add(later), 60, at.Add(10*time.Second))
 	}
 	// The provider's own answer, dated or not, on the same clock.
 	for i, dated := range []bool{true, false} {

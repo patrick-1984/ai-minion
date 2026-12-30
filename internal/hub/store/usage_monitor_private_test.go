@@ -180,13 +180,26 @@ func TestUsageMonitorPrivatePromptMigration(t *testing.T) {
 // What an earlier Hub knew keeps suppressing work after the upgrade: the
 // allowance that is used up and the clear that may have run.
 func TestUsageMonitorUpgradeKeepsItsGuards(t *testing.T) {
+	for name, shown := range map[string]ops.UsageAccount{
+		"shown": {Source: "claude-statusline", Windows: []ops.UsageWindow{{UsedPercent: new(100.0)}}},
+		// Another Worker is the chosen source: this reading was never shown.
+		"hidden": {Source: "native-account"},
+	} {
+		t.Run(name, func(t *testing.T) { testMonitorUpgradeGuards(t, shown) })
+	}
+}
+
+func testMonitorUpgradeGuards(t *testing.T, shown ops.UsageAccount) {
 	dir, ctx := t.TempDir(), t.Context()
 	old := openBefore(t, dir, "0077")
 	now := time.Now().UTC().Truncate(time.Millisecond)
 	owner, account := "monitor-upgrade", ops.UsageID("upgrade-account")
 	workerID := monitorWorker(t, old, owner, 1)
-	body, err := json.Marshal(ops.UsageAccount{ID: account, Provider: "Anthropic", AuthMode: "subscription", Source: "claude-statusline",
-		ObservedAt: now.UnixMilli(), Windows: []ops.UsageWindow{insightReportWindow("general", 5*time.Hour, now.Add(4*time.Hour), 100)}})
+	shown.ID, shown.Provider, shown.AuthMode, shown.ObservedAt = account, "Anthropic", "subscription", now.UnixMilli()
+	for i, w := range shown.Windows {
+		shown.Windows[i] = insightReportWindow("general", 5*time.Hour, now.Add(4*time.Hour), *w.UsedPercent)
+	}
+	body, err := json.Marshal(shown)
 	if err != nil {
 		t.Fatal(err)
 	}

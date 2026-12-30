@@ -52,19 +52,19 @@ func saveMonitorReading(ctx context.Context, tx *sql.Tx, workerID string, a ops.
 		// session shows only when the Worker saw it arrive. Any other value
 		// can be a redraw of an old one: it may suppress a message and
 		// never allows another one after a message that may have been sent.
-		if provider || boundSource && w.Basis == ops.UsageBasisSession && w.MeasuredAt > 0 && w.MeasuredAt <= a.ObservedAt {
+		known := provider || boundSource && w.Basis == ops.UsageBasisSession && w.MeasuredAt > 0 && w.MeasuredAt <= a.ObservedAt
+		if known {
 			w.MeasuredAt = w.MeasurementTime(a.ObservedAt)
 			dated = max(dated, w.MeasuredAt)
-			if provider {
-				w.Basis = ops.UsageBasisAccount
-			}
 		} else {
-			w.MeasuredAt, w.Basis = a.ObservedAt, ""
-			if use >= 100 {
-				// Used up counts like a measurement of now: without a
-				// rank an older, lower one would hide it.
-				w.Basis = ops.UsageBasisSession
-			}
+			w.MeasuredAt = a.ObservedAt
+		}
+		// By time alone: the account view prefers the provider's answer to
+		// a later one of a session for a while, which would hide that the
+		// allowance is used up. That counts like a measurement of now also
+		// without a date. Any other value without one refills nothing.
+		if w.Basis = ""; known || use >= 100 {
+			w.Basis = ops.UsageBasisAccount
 		}
 		w.UsedPercent = &use
 		w.Used, w.Limit, w.Remaining = nil, nil, nil
@@ -163,6 +163,10 @@ func readUsageMonitorEvidence(ctx context.Context, db usageQuerier, job MonitorJ
 		var windows []ops.UsageWindow
 		if err := json.Unmarshal([]byte(body), &windows); err != nil {
 			return out, err
+		}
+		for _, w := range windows {
+			// Each allowance has its own age and reset.
+			out.fresh = out.fresh || w.MeasuredAt >= cutoff && (w.ResetsAt == nil || *w.ResetsAt > at)
 		}
 		readings, latest = append(readings, windows), max(latest, observed)
 		out.measured, out.dated = max(out.measured, measured), max(out.dated, dated)

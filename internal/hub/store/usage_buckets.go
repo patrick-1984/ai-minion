@@ -270,8 +270,9 @@ func (s *Store) SetUsageAccount(ctx context.Context, owner string, allowed []ops
 			return err
 		}
 		// Older clients and open pages send the name they last read with every
-		// change of the order. It is never published.
-		if label != "" && label != shared && label != private {
+		// change of the order. It is never published. A client that sends the
+		// description repeats it there for Hubs that know only the label.
+		if a.Description == nil && label != "" && label != shared && label != private {
 			return ops.ErrUsageAccountLabel
 		}
 		if a.Description != nil && (!saved || !a.DescriptionIfUnset) {

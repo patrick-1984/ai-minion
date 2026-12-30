@@ -540,5 +540,11 @@ func validateArgs(op ops.Op, members map[string]json.RawMessage) (json.RawMessag
 			return nil, usagef("%v", err)
 		}
 	}
+	if _, labelled := members["label"]; op.Name == ops.OpUsageAccountSet && !labelled && members["description"] != nil {
+		// A Hub before v0.35.42 knows only the private label and would take
+		// the missing one for an empty name. Newer Hubs ignore it here.
+		members["label"] = members["description"]
+		return json.Marshal(members)
+	}
 	return raw, nil
 }

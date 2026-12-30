@@ -63,7 +63,10 @@ func awaitsReturn(job MonitorJob, ended sql.NullInt64, now time.Time) bool {
 // next check: until then the process can be replaced or its host restart, and
 // an older conversation would be taken for the one it held. The binding is of
 // a process that runs, so it counts beside metrics of any age. A process that
-// names no conversation for a moment keeps the one it proved.
+// names no conversation for a moment keeps the one it proved. Once another
+// process has taken the same seat, only what that one holds counts, or nothing
+// while it names nothing or another account: a later report can show no more
+// than the shell it left.
 func rememberMonitor(ctx context.Context, tx *sql.Tx, workerID, owner string, row ops.UsageSession) error {
 	if row.MonitorBinding == "" || row.MonitorSeat == "" {
 		return nil
@@ -71,6 +74,13 @@ func rememberMonitor(ctx context.Context, tx *sql.Tx, workerID, owner string, ro
 	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET seat=?1,conversation=CASE ?2 WHEN '' THEN conversation ELSE ?2 END
 		WHERE session_id=?3 AND worker_id=?4 AND owner_id=?5 AND binding=?6 AND ?7 IN ('',account_id) AND next_check>0
 		AND (seat<>?1 OR ?2 NOT IN ('',conversation))`,
+		row.MonitorSeat, row.MonitorConversation, row.ID, workerID, owner, row.MonitorBinding, row.AccountID)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `UPDATE usage_monitors SET conversation=CASE WHEN ?7 IN ('',account_id) THEN ?2 ELSE '' END
+		WHERE session_id=?3 AND worker_id=?4 AND owner_id=?5 AND binding NOT IN ('',?6) AND seat=?1 AND next_check>0
+		AND conversation<>CASE WHEN ?7 IN ('',account_id) THEN ?2 ELSE '' END`,
 		row.MonitorSeat, row.MonitorConversation, row.ID, workerID, owner, row.MonitorBinding, row.AccountID)
 	return err
 }

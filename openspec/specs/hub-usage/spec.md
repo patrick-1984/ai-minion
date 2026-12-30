@@ -255,7 +255,7 @@ The Hub SHALL preserve missing observations as unknown, merge comparable windows
 #### Scenario: Count a reading of a fast Worker clock from its arrival
 
 - **WHEN** a Worker whose clock is ahead of the Hub, within the accepted two minutes, dates a session reading or a native answer after its arrival
-- **THEN** the Hub saves it with the time of its arrival, so it replaces older readings at once. An answer the Hub refuses ends its check as unavailable and is logged
+- **THEN** the Hub saves it with the time of its first arrival, also when later reports repeat it, so it replaces older readings at once and no newer ones. An answer the Hub refuses ends its check as unavailable and is logged
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeQuotaOfAWorkerWithAFastClock](../../../internal/hub/store/usage_claude_test.go)
 
@@ -571,7 +571,7 @@ An individual provider account SHALL have one name, the same text for everyone w
 #### Scenario: Refuse a name from anyone else
 
 - **WHEN** a person who did not set up the account sends another name, or an older client sends a new private label for it
-- **THEN** the Hub answers forbidden, or invalid argument for the label, and changes neither the name nor the order. An unchanged text is accepted. A restricted key and an act-as read return the shared name and cannot change it
+- **THEN** the Hub answers forbidden, or invalid argument for a label sent without the shared name, and changes neither the name nor the order. An unchanged text is accepted. A restricted key and an act-as read return the shared name and cannot change it
 
 [Source](../../../internal/hub/server/mod_usage.go) · [TestUsageHTTPPrivateBucketsAndSessionMetadata](../../../internal/hub/server/usage_http_verification_test.go)
 
@@ -891,7 +891,7 @@ The Hub SHALL give the last successful automatic Worker the first fifteen second
 
 #### Scenario: Return to the native readers when the chosen session has ended
 
-- **WHEN** the session chosen as the only source of an account ended more than 15 minutes ago
+- **WHEN** the session chosen as the only source of an account ended, or signed in to another account, more than 15 minutes ago
 - **THEN** the choice of that session and its Worker ends and any eligible Worker with the account can claim the next check. A Worker chosen without a session stays chosen
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeEndedSourceSessionFreesTheOtherWorkers](../../../internal/hub/store/usage_claude_test.go)
