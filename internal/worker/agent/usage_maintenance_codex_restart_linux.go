@@ -64,6 +64,10 @@ type codexRestartPlan struct {
 	respawn  bool
 	start    string
 	startDir string
+	// startAs is the start command tmux runs instead, resuming the held
+	// conversation in place of the one the pane's own start command names;
+	// nil when that is the held one.
+	startAs []string
 	// fresh: the pane's start script started Codex without a conversation;
 	// line is its own invocation with "resume <id>", typed into the shell
 	// the script execs afterwards.
@@ -206,8 +210,8 @@ const restartLater = "later"
 // launch can be repeated, the conversation and the idle lifecycle evidence.
 // Two shapes qualify. An interactive shell that started Codex as its own
 // job types the verified launcher again; a pane whose own start command (a
-// system shell -c string) resumes the same conversation is started again by
-// tmux. A non-empty reason types nothing.
+// system shell -c string) resumes a conversation is started again by tmux,
+// for the conversation Codex holds. A non-empty reason types nothing.
 func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current monitorSession, launcher string) (codexRestartPlan, store.HarnessState, string) {
 	refuse := func(reason string) (codexRestartPlan, store.HarnessState, string) {
 		return codexRestartPlan{}, store.HarnessState{}, reason
@@ -253,15 +257,18 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 	if !ok {
 		return refuse(codexResumeReason(args))
 	}
-	plan.conversation = resumed
+	// The conversation the process holds decides, whatever started Codex and
+	// whatever its command line resumed: the two differ after /new, /clear or
+	// /resume in Codex. The lifecycle evidence is compared with this one
+	// (codexIdleEvidence).
+	plan.conversation = codexOpenConversation(current.process.pid, current.process.profile)
+	if resumed != "" && plan.conversation == "" {
+		// None is open (a new conversation before its first message) or more
+		// than one: the resumed one may be the one the user left.
+		return refuse("wait_conversation")
+	}
 	switch {
 	case len(lineage) == 2 && !paneProc.Foreground() && shellInteractive(paneProc.Args):
-		// The conversation the process holds, not the one its command line
-		// resumed: the two differ after /new, /clear or /resume in Codex.
-		// The lifecycle evidence is compared with this one (codexIdleEvidence).
-		if held := codexOpenConversation(current.process.pid, current.process.profile); held != "" {
-			plan.conversation = held
-		}
 		typed, ok := codexRestartOptions(options)
 		if reason := interactiveRestartReason(options, ok, launcher, procCwd(paneProc.PID) == cwd,
 			func() bool { return shellGivesProfile(paneProc.PID, current.process) }, plan.conversation); reason != "" {
@@ -278,7 +285,7 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		if plan.line, ok = term.LiteralLine(plan.args); !ok {
 			return refuse("launcher")
 		}
-	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && plan.conversation == "":
+	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && resumed == "":
 		// Started fresh by the pane's start script: the user's own shell
 		// runs the script's invocation again, resuming the conversation.
 		start, _, startOK := host.UsageMonitorStart(ctx, current.pane)
@@ -305,8 +312,7 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		if _, ok := term.LiteralLine(invocation); !ok {
 			return refuse("start_not_plain")
 		}
-		plan.conversation = codexOpenConversation(current.process.pid, current.process.profile)
-		if !codexConversationID.MatchString(plan.conversation) {
+		if plan.conversation == "" {
 			return refuse("conversation")
 		}
 		plan.fresh = true
@@ -316,15 +322,29 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		plan.args = append(append([]string{invocation[0]}, invocation[1:]...), "resume", plan.conversation)
 		plan.line, _ = term.LiteralLine(plan.args)
 	case len(paneProc.Args) == 3 && paneProc.Args[1] == "-c" && paneProc.Foreground():
-		if !codexConversationID.MatchString(plan.conversation) {
+		if resumed == "" {
 			return refuse("conversation")
 		}
-		wrapped, reason := wrappedPane(ctx, current, "codex", plan.conversation, codexResumeOf)
+		wrapped, reason := wrappedPane(ctx, current, "codex", resumed, codexResumeOf)
 		if reason != "" {
 			return refuse(reason)
 		}
-		plan.respawn, plan.start, plan.startDir = true, wrapped.start, wrapped.dir
-		plan.args = args
+		// Before Codex is asked to leave: the start command that brings it
+		// back on the held conversation, as the terminal host will take it.
+		startAs, ok := wrapped.resuming("codex", plan.conversation, codexResumeOf)
+		if !ok {
+			return refuse("wait_start_command")
+		}
+		checker, ok := m.host.(paneRespawnChecker)
+		if ok && startAs != nil {
+			_, ok = m.host.(paneReplaceHost)
+		}
+		if !ok || checker.CheckRespawnUsageMonitor(ctx, wrapped.pane, current.session.HostID, current.session.Name, wrapped.start, wrapped.dir, startAs) != nil {
+			return refuse("wait_terminal")
+		}
+		plan.respawn, plan.start, plan.startDir, plan.startAs = true, wrapped.start, wrapped.dir, startAs
+		plan.args = slices.Clone(args)
+		plan.args[slices.Index(args, resumed)] = plan.conversation
 	default:
 		return refuse("lineage")
 	}
@@ -936,7 +956,8 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 			return monitorSession{}, monitorComposer{}, false
 		}
 		again, state, reason := m.planCodexRestart(ctx, current, inst.Launcher)
-		if reason != "" || again.line != plan.line || again.start != plan.start || again.startDir != plan.startDir ||
+		if reason != "" || again.conversation != plan.conversation || again.line != plan.line || again.start != plan.start ||
+			again.startDir != plan.startDir || !slices.Equal(again.startAs, plan.startAs) ||
 			again.shell != plan.shell || !sameEvidence(evidence, state) {
 			return monitorSession{}, monitorComposer{}, false
 		}
@@ -1005,7 +1026,8 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		release()
 		return refused()
 	}
-	if _, wait := m.codexIdleEvidence(ctx, checked, plan.native, plan.conversation); wait != "" || !shared(ctx, checked.session.Name) {
+	if _, wait := m.codexIdleEvidence(ctx, checked, plan.native, plan.conversation); wait != "" || !shared(ctx, checked.session.Name) ||
+		codexOpenConversation(checked.process.pid, checked.process.profile) != plan.conversation {
 		release()
 		return refused()
 	}
@@ -1035,8 +1057,13 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	sent := time.Now()
 	confirm := codexRestartConfirm
 	if plan.respawn {
-		// tmux runs the pane's own start command again in the same pane.
-		err = host.RespawnUsageMonitor(ctx, plan.shell, checked.session.HostID, checked.session.Name, plan.start, plan.startDir)
+		// tmux runs the pane's own start command again in the same pane, or
+		// the same one for the held conversation.
+		if plan.startAs == nil {
+			err = host.RespawnUsageMonitor(ctx, plan.shell, checked.session.HostID, checked.session.Name, plan.start, plan.startDir)
+		} else {
+			err = m.host.(paneReplaceHost).RespawnUsageMonitorAs(ctx, plan.shell, checked.session.HostID, checked.session.Name, plan.start, plan.startDir, plan.startAs)
+		}
 		confirm = respawnConfirmWindow(ctx)
 	} else {
 		err = host.ResumeUsageMonitorShell(ctx, plan.shell, checked.session.HostID, checked.session.Name, plan.line)
