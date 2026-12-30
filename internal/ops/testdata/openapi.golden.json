@@ -6070,6 +6070,12 @@
           "alias": {
             "type": "string"
           },
+          "alias_editable": {
+            "type": "boolean"
+          },
+          "alias_private": {
+            "type": "boolean"
+          },
           "auth_mode": {
             "type": "string"
           },
@@ -6174,6 +6180,12 @@
         "properties": {
           "account_id": {
             "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "description_if_unset": {
+            "type": "boolean"
           },
           "label": {
             "type": "string"
@@ -6989,6 +7001,9 @@
       },
       "UsageMonitor": {
         "properties": {
+          "account_alias": {
+            "type": "string"
+          },
           "account_id": {
             "type": "string"
           },
@@ -7360,6 +7375,9 @@
       },
       "UsageProfileSummary": {
         "properties": {
+          "account_alias": {
+            "type": "string"
+          },
           "harness": {
             "type": "string"
           },
@@ -7665,6 +7683,9 @@
       },
       "UsageSessionRow": {
         "properties": {
+          "account_alias": {
+            "type": "string"
+          },
           "account_id": {
             "type": "string"
           },
@@ -20089,7 +20110,7 @@
             "$ref": "#/components/responses/Error503"
           }
         },
-        "summary": "Set your private display name and order for a provider account.",
+        "summary": "Set the name of a provider account you set up, for everyone who can see the account, and your own order.",
         "x-minion-actions": [
           "operate"
         ],

@@ -1292,6 +1292,7 @@ internal/hub/store/migrations/0073_rdp_desktop_workers.sql	migration	rdp-desktop
 internal/hub/store/migrations/0074_worker_harness_updates.sql	migration	harness-updates
 internal/hub/store/migrations/0075_usage_update_reason.sql	migration	subscription-monitors
 internal/hub/store/migrations/0076_usage_update_hold.sql	migration	subscription-monitors
+internal/hub/store/migrations/0077_usage_account_descriptions.sql	migration	hub-usage
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
 internal/hub/store/oidc_refresh.go	runtime	hub-federation
@@ -1351,6 +1352,7 @@ internal/hub/store/tx.go	runtime	hub-storage
 internal/hub/store/tx_test.go	test	hub-storage
 internal/hub/store/upgrade_v0220_test.go	test	hub-storage
 internal/hub/store/usage.go	runtime	hub-usage
+internal/hub/store/usage_account_descriptions_test.go	test	hub-usage
 internal/hub/store/usage_buckets.go	runtime	hub-usage
 internal/hub/store/usage_claude.go	runtime	hub-usage
 internal/hub/store/usage_claude_test.go	test	hub-usage

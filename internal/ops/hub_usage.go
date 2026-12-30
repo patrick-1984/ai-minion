@@ -67,8 +67,11 @@ type UsageSessionRow struct {
 	UsageSession
 	WorkerID    string `json:"worker_id"`
 	NativeLabel string `json:"native_label,omitempty"`
-	LastSeen    int64  `json:"last_seen"` // successful full enumeration on this Worker for a live session
-	BucketID    string `json:"bucket_id,omitempty"`
+	// AccountAlias is the name of the session's account, the same text as
+	// UsageAccountRow.Alias of that account.
+	AccountAlias string `json:"account_alias,omitempty"`
+	LastSeen     int64  `json:"last_seen"` // successful full enumeration on this Worker for a live session
+	BucketID     string `json:"bucket_id,omitempty"`
 }
 
 type UsageSource struct {
@@ -167,10 +170,21 @@ type UsageAccountRow struct {
 	WindowInsights []UsageWindowInsight `json:"window_insights,omitempty"`
 	PlanLabel      string               `json:"plan_label,omitempty"`
 	PlanDetail     string               `json:"plan_detail,omitempty"`
-	Alias          string               `json:"alias,omitempty"`
-	Position       int                  `json:"position"`
-	Sources        []UsageSource        `json:"sources,omitempty"`
-	Collector      *UsageCollector      `json:"collector,omitempty"`
+	// Alias is the name of the account. An individual account has one name for
+	// everyone who can see it, set by the person who set up the account.
+	Alias string `json:"alias,omitempty"`
+	// AliasEditable: the caller set up this account and may change its name
+	// (usage_account_set with description).
+	AliasEditable bool `json:"alias_editable,omitempty"`
+	// AliasPrivate: the name is, or would be, the caller's own and nobody else
+	// sees it. That is the label of a row that groups the API-key or
+	// custom-endpoint sessions of several people, and, together with
+	// AliasEditable, the account owner's old private label until they save a
+	// name for everyone.
+	AliasPrivate bool            `json:"alias_private,omitempty"`
+	Position     int             `json:"position"`
+	Sources      []UsageSource   `json:"sources,omitempty"`
+	Collector    *UsageCollector `json:"collector,omitempty"`
 	UsageAccount
 	WorkerID string `json:"worker_id"` // origin of the most recent authorized observation
 	BucketID string `json:"bucket_id,omitempty"`
@@ -201,9 +215,10 @@ type UsageAccountTotals struct {
 // UsageProfileSummary counts current subscription sessions of one harness
 // and account on a single authorized Worker. An unverified name stays empty.
 type UsageProfileSummary struct {
-	Harness     string `json:"harness"`
-	NativeLabel string `json:"native_label,omitempty"`
-	Sessions    int    `json:"sessions"`
+	Harness      string `json:"harness"`
+	NativeLabel  string `json:"native_label,omitempty"`
+	AccountAlias string `json:"account_alias,omitempty"` // the name of the account, as in UsageAccountRow.Alias
+	Sessions     int    `json:"sessions"`
 }
 
 type UsageWorkerRow struct {
@@ -421,20 +436,47 @@ func init() {
 
 const OpUsageAccountSet = "usage_account_set"
 
+// UsageAccountSetArgs changes the name of an account for everyone who can see
+// it and the caller's own order.
 type UsageAccountSetArgs struct {
 	AccountID string `json:"account_id"`
-	Label     string `json:"label"`
-	Position  int    `json:"position"`
+	// Description is the name everyone sees who can see this account; nil
+	// keeps it and an empty text removes it. Only the person who set up the
+	// account may change it.
+	Description *string `json:"description,omitempty"`
+	// DescriptionIfUnset applies Description only while no name was saved for
+	// everyone. A form that was opened before the first save uses it, so it
+	// cannot replace a newer name.
+	DescriptionIfUnset bool `json:"description_if_unset,omitempty"`
+	// Label is the caller's private name for a row that groups the API-key or
+	// custom-endpoint sessions of several people. It never changes the name of
+	// any other account: a text that is not in use there is refused.
+	Label    string `json:"label"`
+	Position int    `json:"position"` // the caller's own order, 0 is automatic
 }
 
 func (a UsageAccountSetArgs) Validate() error {
-	if !usageIDValid(a.AccountID) || !usageText(a.Label, 80) || a.Position < 0 || a.Position > 1000000 {
-		return invalid("account", "invalid personal account name, identity or position")
+	if !usageIDValid(a.AccountID) || !usageText(a.Label, 80) || a.Description != nil && !usageText(*a.Description, 80) || a.Position < 0 || a.Position > 1000000 {
+		return invalid("account", "invalid account name, identity or position")
 	}
 	return nil
 }
+
+// ErrUsageAccountLabel refuses a private name for an account whose name is
+// shared, ErrUsageAccountGroup a shared name for a row that is not one account.
+var (
+	ErrUsageAccountLabel = invalid("label", "everyone who can see this account sees the same name: send it as description (on an open Usage page, reload first)")
+	ErrUsageAccountGroup = invalid("description", "this row groups the sessions of several people: send your own private name as label")
+)
+
 func init() {
-	Register(Op{Name: OpUsageAccountSet, Summary: "Set your private display name and order for a provider account.", Scope: ScopeHub, Actions: MustActionSet(ActionOperate), Mutates: true, Args: reflect.TypeFor[UsageAccountSetArgs](), Result: reflect.TypeFor[UsageAccountSetArgs]()})
+	addMemberDocs(map[string]map[string]string{OpUsageAccountSet: {
+		"description":          "The name of the account for everyone who can see it, at most 80 bytes. Only the person who set up the account can change it. Leave it out to keep the name, or send an empty text to remove it.",
+		"description_if_unset": "Use the description only when no name was saved for everyone before.",
+		"label":                "Your private name for a row that groups the API-key or custom-endpoint sessions of several people. For any other account use the description.",
+		"position":             "Your own order: 1 to 1000000, lower first. 0, also when you leave it out, is automatic.",
+	}})
+	Register(Op{Name: OpUsageAccountSet, Summary: "Set the name of a provider account you set up, for everyone who can see the account, and your own order.", Scope: ScopeHub, Actions: MustActionSet(ActionOperate), Mutates: true, Args: reflect.TypeFor[UsageAccountSetArgs](), Result: reflect.TypeFor[UsageAccountSetArgs]()})
 }
 
 const (

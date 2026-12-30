@@ -29,7 +29,7 @@ type MonitorJob struct {
 	AccountVerified bool
 }
 
-const monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,m.harness,m.auth_mode,m.binding,
+var monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,m.harness,m.auth_mode,m.binding,
 	m.revision,coalesce((SELECT CASE
 	 WHEN t.ended_at IS NULL THEN m.status
 	 WHEN m.next_check>0 AND json_extract(t.body,'$.started_at') IS NOT NULL
@@ -40,7 +40,9 @@ const monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,
 	m.keep_small,m.clear_status,m.last_clear,m.last_clear_check,m.next_clear,
 	coalesce((SELECT json_extract(a.body,'$.native_label') FROM usage_accounts a
 		WHERE a.worker_id=m.worker_id AND a.account_id=m.account_id
-		AND json_extract(a.body,'$.provider')=m.provider AND json_extract(a.body,'$.auth_mode')='subscription'),'')`
+		AND json_extract(a.body,'$.provider')=m.provider AND json_extract(a.body,'$.auth_mode')='subscription'),''),
+	CASE WHEN EXISTS(SELECT 1 FROM usage_accounts a WHERE a.worker_id=m.worker_id AND a.account_id=m.account_id)
+	 THEN ` + usageAccountName("m.account_id", "m.owner_id") + ` ELSE '' END`
 
 const monitorOwnerEligible = `EXISTS(SELECT 1 FROM users u WHERE u.id=m.owner_id AND u.active=1
 	AND u.must_change_password=0 AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id))`
@@ -51,7 +53,7 @@ func scanMonitor(row interface{ Scan(...any) error }) (MonitorJob, error) {
 		&m.AuthMode, &m.Binding, &m.Revision, &m.Status, &m.LoginRequired, &m.LastCheck,
 		&m.LastEvidence, &m.LastPrompt, &m.NextCheck, &m.OwnerID, &m.AttemptID,
 		&m.PrivatePrompt, &m.AutoUpdate, &m.UpdateStatus, &m.UpdateReason, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NextUpdate,
-		&m.KeepSmall, &m.ClearStatus, &m.LastClear, &m.LastClearCheck, &m.NextClear, &m.NativeLabel)
+		&m.KeepSmall, &m.ClearStatus, &m.LastClear, &m.LastClearCheck, &m.NextClear, &m.NativeLabel, &m.AccountAlias)
 	return m, err
 }
 

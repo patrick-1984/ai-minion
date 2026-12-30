@@ -306,6 +306,8 @@ func initUsage(ctx context.Context, env *Env) error {
 		invalidate()
 		if errors.Is(err, store.ErrNotFound) {
 			err = api.NewError(proto.CodeNotFound, "account not available")
+		} else if errors.Is(err, store.ErrUsageAccountNotOwner) {
+			err = api.NewError(proto.CodeForbidden, err.Error())
 		}
 		return a, err
 	}, api.WithResource(usageUserResource)); err != nil {

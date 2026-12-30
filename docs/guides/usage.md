@@ -8,7 +8,7 @@ Back to the [README](../../README.md).
 
 Open **Usage** in the Hub. Its tables use the available width. On smaller screens, open a row's details to inspect the remaining fields. You can compare subscription limits, accounts, session counters, Worker inventory and personal token buckets. Sort by a column heading or narrow the list by Worker. For the reporting policy, open **About usage**.
 
-A Worker owner can see their own registered Workers. Administrators can see usage across the Hub. The harness account comes from its own profile. A Hub owner identifies who owns the Worker. A display name is your private alias. **Account unknown** means the Worker could not verify a display identity. An older Worker label may still appear in Details. Private names, ordering and bucket membership stay separate from the [shared bucket meters](#show-a-bucket-to-everyone-on-this-hub-shared-buckets).
+A Worker owner can see their own registered Workers. Administrators can see usage across the Hub. The harness account comes from its own profile. A Hub owner identifies who owns the Worker. A display name is set by the person who set up the account, and everyone who can see the account sees the same one. **Account unknown** means the Worker could not verify a display identity. An older Worker label may still appear in Details. Names, ordering and bucket membership stay separate from the [shared bucket meters](#show-a-bucket-to-everyone-on-this-hub-shared-buckets).
 
 ## Read your budget at a glance
 
@@ -30,7 +30,11 @@ Halfway through a week the even budget is 50%. If you have used 57.5%, you are *
 
 When several Workers see the same subscription, an automatic check gives the last successful Worker the first 15 seconds after the next check is due. Another eligible Worker can take over after that. A manual refresh keeps the usual minimum interval and provider cooldown. You can still select a specific source in **Accounts → Details → Collector**. Each source builds its own comparisons. After a handoff, an interval can stay blank until that Worker has comparable readings.
 
-Use the pencil beside the account name on either list to save your private display name and order. After you save a name, only that name appears in the Account column. Open **Details** or the pencil to see the verified login. Clear the name to restore the provider and login. A successful save returns both account lists to your numeric order. Positions 1 through 1,000,000 sort numerically with ties resolved by account ID. Blank or 0 goes after the numbered accounts. **Use saved order** clears a temporary column sort. Hover over the short Worker ID or focus it with the keyboard for the full name.
+Use the pencil beside the account name on either list to change its display name and your own order. The name belongs to the account: it appears in Subscriptions, Accounts, Sessions, Workers and Subscription monitors for everyone who can see the account. Only the person who set up the account can change it, that is the owner of the Worker that first reported it to this Hub. When that person has no Worker with the account any more, the owner of the earliest registered Worker that still has it can change the name. The name stays until then. After a name is saved, only that name appears in the Account column. Open **Details** or the pencil to see the verified login. Clear the name to restore the provider and login. The order is yours only.
+
+A name you saved before names were shared stays private: nobody else sees it. If you set up the account, you still see that name until you save the display name once. The form offers the old name and says that saving shows it to everyone who can see the account. The rows **API key (not told apart)** and **custom endpoint (not told apart)** group the sessions of several people. Their name stays private to each person.
+
+A successful save returns both account lists to your numeric order. Positions 1 through 1,000,000 sort numerically with ties resolved by account ID. Blank or 0 goes after the numbered accounts. **Use saved order** clears a temporary column sort. Hover over the short Worker ID or focus it with the keyboard for the full name.
 
 In **Details → How points and pace work**, compare the used percentage with the budget at the measurement or matching recheck. The even budget is 100 × elapsed time divided by the duration. Subtract this budget from the used share to get the signed gap in percentage points. Divide that gap by the budget and multiply by 100 for the relative rate. A positive gap means ahead and a negative gap means behind. Calculations use unrounded inputs. In a previous-hour comparison, use the change in the used share and the elapsed time between the two available readings.
 
@@ -57,10 +61,11 @@ Use the normal authenticated [Hub API](../api/openapi.json). The same Worker and
 | Request | What to read |
 | --- | --- |
 | `GET /api/v1/ops/usage_list?section=overview` | `overview.budget`, `overview.tokens`, and per-group `mean_used_percent` or `latest_known` with coverage and observation dates |
-| `GET /api/v1/ops/usage_list?section=accounts&subscription_only=true` | `worker_id`, `worker_short_id`, `worker_name`, `native_label`, private `alias`, `position`, original `plan`, optional `plan_label` and `plan_detail`, and `window_insights` on each account. Follow `next` with `after` to read more |
-| `POST /api/v1/ops/usage_account_set` | Send `account_id`, `label` and `position` together to set your own display preferences |
+| `GET /api/v1/ops/usage_list?section=accounts&subscription_only=true` | `worker_id`, `worker_short_id`, `worker_name`, `native_label`, the shared `alias` with `alias_editable` (you may change it) and `alias_private` (only you see it), your `position`, original `plan`, optional `plan_label` and `plan_detail`, and `window_insights` on each account. Follow `next` with `after` to read more |
+| `POST /api/v1/ops/usage_account_set` | Send `account_id` and your own `position`. Add `description` to change the name everyone sees; only the person who set up the account can, others get `forbidden`. Without `description` the name stays. `description_if_unset` applies it only when no name was saved before. `label` is your private name for a row that groups several people's sessions. For any other account it changes nothing, and a new text is refused |
+| `GET /api/v1/ops/usage_list?section=sessions` or `section=workers` | `account_alias` beside `native_label`: the same name on sessions, Worker profiles and monitors |
 
-With an API key restricted to one Worker, include `worker_id` on both requests. In the CLI, add `--worker-id` followed by the full Worker ID. Restricted readers can still see the authorized pace and comparison data. Private display names, sort positions and bucket settings require the owner's own scope.
+With an API key restricted to one Worker, include `worker_id` on both requests. In the CLI, add `--worker-id` followed by the full Worker ID. Restricted readers can still see the authorized pace and comparison data. They read the same account names. Your own order, private names and bucket settings require your own scope.
 
 Match `window_insights[i]` to `windows[i]`. Use the full account ID, Worker ID and allowance identity when comparing responses. A short ID, a label or the array index alone can change between requests.
 

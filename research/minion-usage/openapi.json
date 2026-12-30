@@ -26,6 +26,15 @@
           "account_id": {
             "type": "string"
           },
+          "description": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "description_if_unset": {
+            "type": "boolean"
+          },
           "label": {
             "type": "string"
           },
@@ -285,6 +294,9 @@
                   "type": "boolean"
                 },
                 "native_label": {
+                  "type": "string"
+                },
+                "account_alias": {
                   "type": "string"
                 },
                 "auto_update": {
@@ -1285,6 +1297,9 @@
                 "native_label": {
                   "type": "string"
                 },
+                "account_alias": {
+                  "type": "string"
+                },
                 "last_seen": {
                   "type": "integer"
                 },
@@ -1729,6 +1744,12 @@
                 "alias": {
                   "type": "string"
                 },
+                "alias_editable": {
+                  "type": "boolean"
+                },
+                "alias_private": {
+                  "type": "boolean"
+                },
                 "position": {
                   "type": "integer"
                 },
@@ -2033,6 +2054,9 @@
                         "type": "string"
                       },
                       "native_label": {
+                        "type": "string"
+                      },
+                      "account_alias": {
                         "type": "string"
                       },
                       "sessions": {
@@ -3492,7 +3516,7 @@
             "description": "Hub API error"
           }
         },
-        "summary": "Set your private display name and order for a provider account."
+        "summary": "Set the name of a provider account you set up, for everyone who can see the account, and your own order."
       }
     },
     "/api/v1/ops/usage_bucket_list": {

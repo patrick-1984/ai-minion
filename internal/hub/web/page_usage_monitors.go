@@ -116,7 +116,7 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 			UsageMonitor: ops.UsageMonitor{
 				WorkerID: row.WorkerID, SessionID: row.ID, Name: row.Name,
 				AccountID: row.AccountID, Binding: row.MonitorBinding, Harness: row.Harness,
-				AuthMode: row.AuthMode, Provider: row.Provider,
+				AuthMode: row.AuthMode, Provider: row.Provider, AccountAlias: row.AccountAlias,
 			},
 			WorkerName: worker.Name, NativeLabel: row.NativeLabel, CanMark: true,
 			hasStart: row.StartedAt != nil, recent: freshMonitorRow(row, rows.AsOf),
@@ -143,7 +143,7 @@ func newUsageMonitors(private bool, owner string, workers []ops.WorkerInfo, rows
 			view.ResumeBinding = current.Binding
 			view.FirstAccount = monitor.AccountID == ""
 			view.AccountID = current.AccountID
-			view.NativeLabel = current.NativeLabel
+			view.NativeLabel, view.AccountAlias = current.NativeLabel, current.AccountAlias
 			view.OfferPrivate = current.OfferPrivate
 		}
 		view.ProcessHint = monitorProcessHint(view, current, worker)

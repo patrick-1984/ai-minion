@@ -59,12 +59,49 @@ func TestUsageTablesSeparateNativeAccountsAndBucketActions(t *testing.T) {
 			mustHave(t, body, `id="usage-batch-open" aria-expanded="false" aria-controls="usage-batch" hidden>`)
 			mustNotHave(t, body, "Start monitoring", `/usage/monitor"`, `data-usage-choice hidden`)
 		case "accounts":
-			mustHave(t, body, "Display name Work alias", `<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="`+accountID+`" form="usage-selected"`, `Destination bucket`, `Move to bucket`, "Move in bulk")
+			mustHave(t, body, "Display name</dt><dd>Work alias<", `<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="`+accountID+`" form="usage-selected"`, `Destination bucket`, `Move to bucket`, "Move in bulk")
 			mustHave(t, body, `id="usage-batch-open" aria-expanded="false" aria-controls="usage-batch" hidden>`)
 			mustNotHave(t, body, `class="usage-identity">Work alias`, `data-usage-choice hidden`)
 		case "monitors":
 			mustHave(t, body, `id="usage-saved-monitors"`, `data-control="start-monitor">Manage`, "Claude Code", "Account unknown")
 			mustNotHave(t, body, "Move to bucket", `type="checkbox"`)
+		}
+	}
+}
+
+// The name of an account comes first wherever the account is listed, and its
+// login stays in the details of the row.
+func TestUsageAccountNameOnEveryList(t *testing.T) {
+	const name, login = "Team plan", "team-login@example.test"
+	account, binding := ops.UsageID("account", "named"), ops.UsageID("binding", "named")
+	session := func(id string) ops.UsageSessionRow {
+		return ops.UsageSessionRow{WorkerID: onbWorkerID, NativeLabel: login, AccountAlias: name, UsageSession: ops.UsageSession{
+			ID: ops.UsageID("session", id), Name: id, Harness: "claude", Provider: "Anthropic", AuthMode: "subscription", AccountID: account, MonitorBinding: binding}}
+	}
+	saved := ops.UsageMonitor{WorkerID: onbWorkerID, SessionID: ops.UsageID("session", "managed"), Name: "managed", NativeLabel: login, AccountAlias: name,
+		AccountID: account, Binding: binding, Revision: onbInviteID, Harness: "claude", Provider: "Anthropic", AuthMode: "subscription"}
+	f := usagePageFixtures().reply(ops.OpWorkersList, ops.WorkersListResult{Workers: []ops.WorkerInfo{
+		{ID: onbWorkerID, Name: "Build Worker", OwnerID: onbUserID, Online: true, Features: []string{proto.FeatureUsageMonitorV1}},
+	}}).on(ops.OpUsageList, func(args map[string]any) (any, error) {
+		if args["section"] == "workers" {
+			return ops.UsageListResult{Workers: []ops.UsageWorkerRow{{ID: onbWorkerID, Name: "Build Worker", Online: true, Status: "ready",
+				Profiles: []ops.UsageProfileSummary{{Harness: "claude", NativeLabel: login, AccountAlias: name, Sessions: 2}}}}}, nil
+		}
+		return ops.UsageListResult{Sessions: []ops.UsageSessionRow{session("managed"), session("candidate")}, Monitors: []ops.UsageMonitor{saved}}, nil
+	})
+	connect(t, f)
+	srv := onbUser(t)
+	for view, want := range map[string][]string{
+		"sessions": {`<span class="usage-identity">` + name + `</span>`, `<dt>Account name</dt><dd>` + name + `</dd>`, `<dt>Native account</dt><dd>` + login + `</dd>`},
+		"workers":  {`<strong>Claude Code</strong> · ` + name + `</div>`, `<span>` + name + ` · ` + login + `</span>`},
+		"monitors": {`<td class="usage-monitor-account"><span class="usage-identity">` + name + `</span>`, `<span>` + name + ` · ` + login + `</span>`,
+			`data-usage-candidate="candidate Build Worker Claude Code ` + name + ` ` + login + `"`},
+	} {
+		body := mainOf(t, onbGet(t, srv, "/usage?view="+view).Body.String())
+		mustHave(t, body, want...)
+		mustNotHave(t, body, `class="usage-identity">`+login)
+		if rows := strings.Count(body, `<td class="usage-monitor-account"><span class="usage-identity">`+name+`<`); view == "monitors" && rows != 2 {
+			t.Fatalf("the name is on %d of 2 monitor rows", rows)
 		}
 	}
 }
@@ -84,7 +121,7 @@ func TestUsageSubscriptionsRowsMoveToProviderBucket(t *testing.T) {
 		mustHave(t, body, `<tr data-key="subscription-`+id+`" tabindex="-1">
   <td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="`+id+`" form="usage-selected"`)
 	}
-	mustHave(t, body, `aria-label="Select OpenAI Account unknown"`, `id="usage-select-all" data-usage-select-all`,
+	mustHave(t, body, `aria-label="Select OpenAI Personal subscription"`, `id="usage-select-all" data-usage-select-all`,
 		`<form id="usage-selected"`, `<input type="hidden" name="kind" value="provider">`, `<input type="hidden" name="view" value="overview">`,
 		`<option value="b">Personal accounts</option>`, `id="usage-batch" hidden`)
 	mustHave(t, body, `id="usage-batch-open" aria-expanded="false" aria-controls="usage-batch" hidden>`)

@@ -125,7 +125,7 @@ func TestUsageHTTPPrivateBucketsAndSessionMetadata(t *testing.T) {
 	} {
 		report := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: sample, Complete: true}
 		report.Sessions = []ops.UsageSession{{
-			ID: ops.UsageID("session", fixture.worker, fixture.session), Name: fixture.session, AuthMode: "subscription", AccountID: sharedAccount,
+			ID: ops.UsageID("session", fixture.worker, fixture.session), Name: fixture.session, Provider: "OpenAI", AuthMode: "subscription", AccountID: sharedAccount,
 			StartedAt: &sample, ObservedAt: sample, Source: "test-usage",
 		}}
 		report.Accounts = []ops.UsageAccount{{
@@ -189,19 +189,39 @@ func TestUsageHTTPPrivateBucketsAndSessionMetadata(t *testing.T) {
 	call(root, ops.OpUsageCollectorSet, ops.UsageCollectorSetArgs{AccountID: sharedAccount, WorkerID: rootWorker}, http.StatusOK, nil)
 	call(bob, ops.OpUsageCollectorSet, ops.UsageCollectorSetArgs{AccountID: sharedAccount}, http.StatusNotFound, nil)
 
-	privateAccount := ops.UsageAccountSetArgs{AccountID: sharedAccount, Label: "Bob private label", Position: 7}
-	call(bob, ops.OpUsageAccountSet, privateAccount, http.StatusOK, nil)
-	result = ops.UsageListResult{}
-	call(bob, ops.OpUsageList, ops.UsageListArgs{Section: "accounts"}, http.StatusOK, &result)
-	if len(result.Accounts) != 1 || result.Accounts[0].Alias != privateAccount.Label || result.Accounts[0].Position != 7 {
-		t.Fatalf("private account presentation: %+v", result.Accounts)
+	// The root Worker reported the account first, so root names it for both.
+	// A label Bob saved before names were shared is his own and stays unseen.
+	const oldLabel, sharedName = "Bob private label", "Research team plan"
+	if _, err := d.st.DB().Exec(`INSERT INTO usage_account_prefs(owner_id,account_id,label,position) VALUES(?,?,?,0)`, bobID, sharedAccount, oldLabel); err != nil {
+		t.Fatal(err)
 	}
-	if c := result.Accounts[0].Collector; c != nil && (c.LastSuccess != nil || c.NextDue != nil || c.PreferredWorker != "" || c.ActiveWorker != "") {
+	account := func(headers map[string]string, name string, editable bool, position int) ops.UsageAccountRow {
+		t.Helper()
+		result = ops.UsageListResult{}
+		body := call(headers, ops.OpUsageList, ops.UsageListArgs{Section: "accounts"}, http.StatusOK, &result)
+		if len(result.Accounts) != 1 || result.Accounts[0].Alias != name || result.Accounts[0].AliasEditable != editable ||
+			result.Accounts[0].AliasPrivate || result.Accounts[0].Position != position || strings.Contains(body, oldLabel) {
+			t.Fatalf("account presentation, want %q / %v / %d: %s", name, editable, position, body)
+		}
+		return result.Accounts[0]
+	}
+	oldClient := ops.UsageAccountSetArgs{AccountID: sharedAccount, Label: oldLabel, Position: 7}
+	call(bob, ops.OpUsageAccountSet, oldClient, http.StatusOK, nil)
+	row := account(bob, "", false, 7)
+	if c := row.Collector; c != nil && (c.LastSuccess != nil || c.NextDue != nil || c.PreferredWorker != "" || c.ActiveWorker != "") {
 		t.Fatal("account viewer saw scheduler details from outside the viewer's scope")
 	}
-	if body := call(root, ops.OpUsageList, ops.UsageListArgs{Section: "accounts"}, http.StatusOK, nil); strings.Contains(body, privateAccount.Label) {
-		t.Fatal("an administrator saw another user's private account label")
+	account(root, "", true, 0)
+	if body := call(bob, ops.OpUsageAccountSet, ops.UsageAccountSetArgs{AccountID: sharedAccount, Label: "Renamed by an old client"}, http.StatusBadRequest, nil); !strings.Contains(body, "description") {
+		t.Fatalf("the refusal does not name the new field: %s", body)
 	}
+	if body := call(bob, ops.OpUsageAccountSet, ops.UsageAccountSetArgs{AccountID: sharedAccount, Description: new("Bob's name")}, http.StatusForbidden, nil); !strings.Contains(body, "only the person who set up this account can change its name") {
+		t.Fatalf("refusal for a person who did not set up the account: %s", body)
+	}
+	call(root, ops.OpUsageAccountSet, ops.UsageAccountSetArgs{AccountID: sharedAccount, Description: new(sharedName), Position: 3}, http.StatusOK, nil)
+	account(root, sharedName, true, 3)
+	account(bob, sharedName, false, 7)
+	call(bob, ops.OpUsageAccountSet, ops.UsageAccountSetArgs{AccountID: sharedAccount, Description: new(sharedName), Position: 7}, http.StatusOK, nil)
 
 	keys.mu.Lock()
 	keys.known["mn_usage_scoped_fixture"] = api.KeyIdentity{
@@ -212,9 +232,10 @@ func TestUsageHTTPPrivateBucketsAndSessionMetadata(t *testing.T) {
 	key := asKey("mn_usage_scoped_fixture")
 	result = ops.UsageListResult{}
 	call(key, ops.OpUsageList, ops.UsageListArgs{Section: "sessions"}, http.StatusOK, &result)
-	if len(result.Sessions) != 1 || result.Sessions[0].ID != bobSession || result.Sessions[0].BucketID != "" {
+	if len(result.Sessions) != 1 || result.Sessions[0].ID != bobSession || result.Sessions[0].BucketID != "" || result.Sessions[0].AccountAlias != sharedName {
 		t.Fatalf("restricted key metadata scope: %+v", result.Sessions)
 	}
+	account(key, sharedName, false, 0)
 	call(key, ops.OpUsageBucketList, ops.UsageBucketListArgs{}, http.StatusForbidden, nil)
 
 	// Act-as changes the metadata audience but does not open the target's
@@ -222,15 +243,13 @@ func TestUsageHTTPPrivateBucketsAndSessionMetadata(t *testing.T) {
 	call(root, ops.OpActAsStart, map[string]any{"request_id": ops.NewUUIDv7(), "user_id": bobID, "duration_minutes": 5}, http.StatusOK, nil)
 	result = ops.UsageListResult{}
 	call(root, ops.OpUsageList, ops.UsageListArgs{Section: "sessions"}, http.StatusOK, &result)
-	if len(result.Sessions) != 1 || result.Sessions[0].ID != bobSession || result.Sessions[0].BucketID != "" {
+	if len(result.Sessions) != 1 || result.Sessions[0].ID != bobSession || result.Sessions[0].BucketID != "" || result.Sessions[0].AccountAlias != sharedName {
 		t.Fatalf("act-as metadata and membership: %+v", result.Sessions)
 	}
 	call(root, ops.OpUsageBucketList, ops.UsageBucketListArgs{}, http.StatusForbidden, nil)
 	call(root, ops.OpUsageList, ops.UsageListArgs{Section: "sessions", BucketID: private.ID}, http.StatusForbidden, nil)
-	call(root, ops.OpUsageAccountSet, privateAccount, http.StatusForbidden, nil)
-	if body := call(root, ops.OpUsageList, ops.UsageListArgs{Section: "accounts"}, http.StatusOK, nil); strings.Contains(body, privateAccount.Label) {
-		t.Fatal("act-as exposed another user's private account label")
-	}
+	call(root, ops.OpUsageAccountSet, oldClient, http.StatusForbidden, nil)
+	account(root, sharedName, false, 0)
 }
 
 func TestUsageHTTPMetadataDoesNotRouteOfflineConsole(t *testing.T) {
@@ -619,8 +638,8 @@ func TestUsageHTTPPlanDisplay(t *testing.T) {
 	}
 	pro := save(rootWorker, rootID, "OpenAI", "pro")
 	ultra := save(bobWorker, bobID, "Anthropic", "ultra")
-	const alias = "Private research subscription"
-	code, body, _ := d.hc.do(http.MethodPost, ops.RESTPrefix+ops.OpUsageAccountSet, ops.UsageAccountSetArgs{AccountID: ultra, Label: alias}, bob)
+	const alias = "Research subscription"
+	code, body, _ := d.hc.do(http.MethodPost, ops.RESTPrefix+ops.OpUsageAccountSet, ops.UsageAccountSetArgs{AccountID: ultra, Description: new(alias)}, bob)
 	if code != http.StatusOK {
 		t.Fatalf("save alias: %d %s", code, body)
 	}
@@ -653,7 +672,7 @@ func TestUsageHTTPPlanDisplay(t *testing.T) {
 	}
 	check(read(root, rootWorker), pro, "pro", "Pro 200", "Codex subscription tier", "")
 	check(read(bob, ""), ultra, "ultra", "Ultra 10×", "20×", alias)
-	check(read(root, bobWorker), ultra, "ultra", "Ultra 10×", "20×", "")
+	check(read(root, bobWorker), ultra, "ultra", "Ultra 10×", "20×", alias)
 	if rows := read(bob, rootWorker); len(rows) != 0 {
 		t.Fatalf("member's account query exposed another owner's plan: %+v", rows)
 	}
