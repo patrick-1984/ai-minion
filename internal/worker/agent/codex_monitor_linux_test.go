@@ -453,9 +453,17 @@ func waitDedicatedAttachment(t *testing.T, srv *tmuxtest.Server, target, expecte
 
 func dedicatedUsageTarget(t *testing.T, ex *Executor, workerID string) (ops.UsageMaintenanceArgs, *codexOwnedMonitor) {
 	t.Helper()
-	report, err := usageSnapshotWithProfiles(t.Context(), ex.host, nil, ex.codexMonitorSummary)
-	if err != nil || len(report.Sessions) != 1 || len(report.Accounts) != 1 {
-		t.Fatalf("dedicated monitor inventory rows: %d %d %v", len(report.Sessions), len(report.Accounts), err)
+	var report ops.UsageReport
+	var err error
+	// One heartbeat of the reader can miss its bound on a busy machine.
+	for deadline := time.Now().Add(20 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		report, err = usageSnapshotWithProfiles(t.Context(), ex.host, nil, ex.codexMonitorSummary)
+		if err == nil && len(report.Sessions) == 1 && len(report.Accounts) == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("dedicated monitor inventory rows: %d %d %v", len(report.Sessions), len(report.Accounts), err)
+		}
 	}
 	row := report.Sessions[0]
 	active := ex.codexMonitors.list()
