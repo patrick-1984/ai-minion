@@ -58,22 +58,21 @@ func awaitsReturn(job MonitorJob, ended sql.NullInt64, now time.Time) bool {
 	return ended.Valid && job.Seat != "" && job.AccountID != "" && now.Before(time.UnixMilli(ended.Int64).Add(usageFollowWindow))
 }
 
-// rememberMonitor keeps the seat and the conversation of the selected
-// process while the Worker reports exactly that process.
-func rememberMonitor(ctx context.Context, tx *sql.Tx, job *MonitorJob, row ops.UsageSession) error {
-	if row.MonitorBinding == "" || row.MonitorBinding != job.Binding || row.MonitorSeat == "" {
+// rememberMonitor keeps the seat and the conversation of a selected process
+// with every accepted report that shows exactly this process, not only at the
+// next check: until then the process can be replaced or its host restart, and
+// an older conversation would be taken for the one it held. The binding is of
+// a process that runs, so it counts beside metrics of any age. A process that
+// names no conversation for a moment keeps the one it proved.
+func rememberMonitor(ctx context.Context, tx *sql.Tx, workerID, owner string, row ops.UsageSession) error {
+	if row.MonitorBinding == "" || row.MonitorSeat == "" {
 		return nil
 	}
-	conversation := row.MonitorConversation
-	if conversation == "" {
-		conversation = job.Conversation
-	}
-	if row.MonitorSeat == job.Seat && conversation == job.Conversation {
-		return nil
-	}
-	job.Seat, job.Conversation = row.MonitorSeat, conversation
-	return confirmMonitorUpdate(tx.ExecContext(ctx, `UPDATE usage_monitors SET seat=?,conversation=? WHERE session_id=? AND revision=?`,
-		job.Seat, job.Conversation, job.SessionID, job.Revision))
+	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET seat=?1,conversation=CASE ?2 WHEN '' THEN conversation ELSE ?2 END
+		WHERE session_id=?3 AND worker_id=?4 AND owner_id=?5 AND binding=?6 AND ?7 IN ('',account_id) AND next_check>0
+		AND (seat<>?1 OR ?2 NOT IN ('',conversation))`,
+		row.MonitorSeat, row.MonitorConversation, row.ID, workerID, owner, row.MonitorBinding, row.AccountID)
+	return err
 }
 
 // followMonitor moves a selection to the process that took the place of the
@@ -102,6 +101,14 @@ func followMonitor(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Tim
 			return job, false, err
 		}
 	} else {
+		if row.MonitorBinding != "" && row.MonitorBinding != job.Binding {
+			// Another process had taken the place before the session ended:
+			// what that one held counts, not what the selected one had left.
+			if replacedMonitor(job, row) != "unavailable" {
+				return job, false, nil
+			}
+			job.Conversation = row.MonitorConversation
+		}
 		if job.Conversation == "" || !awaitsReturn(job, ended, now) {
 			return job, false, nil
 		}
@@ -111,10 +118,6 @@ func followMonitor(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Tim
 	}
 	if row.MonitorBinding == "" || row.MonitorSeat == "" || row.MonitorBinding == job.Binding || !sameMaintenanceSession(job, row) {
 		return job, false, nil
-	}
-	conversation := row.MonitorConversation
-	if conversation == "" {
-		conversation = job.Conversation
 	}
 	revision := NewID()
 	due := contextClearFirstDue(job.Harness, job.Provider, now)
@@ -130,7 +133,9 @@ func followMonitor(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Tim
 		next_clear=CASE WHEN keep_small=0 THEN 0 WHEN next_clear>0 THEN next_clear ELSE ? END
 		WHERE session_id=? AND worker_id=? AND owner_id=? AND revision=? AND next_check>0
 		AND attempt_until<=? AND update_attempt='' AND clear_attempt=''`,
-		session, row.MonitorBinding, row.MonitorSeat, conversation, revision, now.UnixMilli(), due,
+		// Without a proof of its own the new process has no conversation yet:
+		// the one of the process before it is no evidence.
+		session, row.MonitorBinding, row.MonitorSeat, row.MonitorConversation, revision, now.UnixMilli(), due,
 		job.SessionID, job.WorkerID, job.OwnerID, job.Revision, now.UnixMilli())); err != nil {
 		return job, false, err
 	}

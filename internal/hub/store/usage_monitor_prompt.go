@@ -234,7 +234,7 @@ func (s *Store) ReserveUsagePrompt(ctx context.Context, job MonitorJob, now time
 			// A repeated reservation must not finish the original reservation.
 			return err
 		}
-		row, status, err := usageMonitorState(ctx, tx, job, now)
+		row, status, err := usageMonitorState(ctx, tx, &job, now)
 		if err != nil {
 			return err
 		}
@@ -288,7 +288,7 @@ func (s *Store) MonitorCurrent(ctx context.Context, job MonitorJob, now time.Tim
 		if err != nil || !active {
 			return err
 		}
-		row, status, err := usageMonitorState(ctx, tx, job, now)
+		row, status, err := usageMonitorState(ctx, tx, &job, now)
 		if err != nil {
 			return err
 		}
@@ -351,7 +351,7 @@ func (s *Store) FinishUsageMonitor(ctx context.Context, job MonitorJob, status s
 		if err != nil || !current {
 			return err
 		}
-		_, identity, err := usageMonitorState(ctx, tx, job, now)
+		_, identity, err := usageMonitorState(ctx, tx, &job, now)
 		if err != nil {
 			return err
 		}

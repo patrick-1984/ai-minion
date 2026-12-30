@@ -612,7 +612,7 @@ The Hub SHALL move a selection with its preferences and holds to the process tha
 
 #### Scenario: Continue after the harness was started again
 
-- **WHEN** the harness of a selected session ends, reports its end or is started again in the same terminal, by a person, by an update or by the Worker
+- **WHEN** the harness of a selected session ends, reports its end or is started again in the same terminal, by a person, by an update or by the Worker, also right after an upgrade
 - **THEN** the selection waits, takes the new process once its account is verified, gets a new revision and an audit entry, and keeps the update, context and private refresh choices
 
 [Source](../../../internal/hub/store/usage_monitor_follow.go) · [TestUsageMonitorFollowsARestartInItsPane](../../../internal/hub/store/usage_monitor_follow_test.go)
@@ -630,8 +630,8 @@ The Hub SHALL move a selection with its preferences and holds to the process tha
 
 #### Scenario: Continue after the host restarted
 
-- **WHEN** the terminals of a host were created again and exactly one of them holds the conversation the selected process held, under the same name and account
-- **THEN** the selection moves to it; a session that only has the name does not get it
+- **WHEN** the terminals of a host were created again and exactly one of them holds the conversation the selected process was last reported with, under the same name and account
+- **THEN** the selection moves to it; a session that only has the name, or a conversation the process had left before, does not get it. A process that was followed without naming its conversation has none
 
 [Source](../../../internal/hub/store/usage_monitor_follow.go) · [TestUsageMonitorFollowsItsConversationAfterAHostRestart](../../../internal/hub/store/usage_monitor_follow_test.go)
 
@@ -653,7 +653,7 @@ The Hub SHALL suspend operations during temporary loss of a session or its proce
 #### Scenario: Defer a monitor during a brief omission
 
 - **WHEN** a complete scan omits a session with a verified start time but no explicit stop
-- **THEN** the Hub blocks input and maintenance for up to two monitor intervals while awaiting the identical incarnation. A sustained absence or confirmed end retires a selection without an attested seat; one with a seat waits as described for a restart
+- **THEN** the Hub blocks input and maintenance for up to two monitor intervals while awaiting the identical incarnation, which counts as live again whatever the age of its metrics. A sustained absence or confirmed end retires a selection without an attested seat; one with a seat waits as described for a restart
 
 [Source](../../../internal/hub/store/usage_monitor.go) · [TestUsageMonitorInferredSessionAbsence](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -889,8 +889,8 @@ The Hub MUST pause both jobs during an acknowledged restart until the expected s
 
 #### Scenario: Retire incompatible or expired handoffs
 
-- **WHEN** the prior binding persists to the deadline, another process or account appears, or the selection is withdrawn or restored
-- **THEN** no unexpected process can obtain the prior permissions. Disabling maintenance alone cannot authorize a second update
+- **WHEN** the prior binding persists to the deadline, another process or account appears, the successor is gone again, or the selection is withdrawn or restored
+- **THEN** no unexpected process can obtain the prior permissions, and a selection whose successor is gone waits like any other whose session ended. Disabling maintenance alone cannot authorize a second update
 
 [Source](../../../internal/hub/store/usage_maintenance.go) · [TestUsageMaintenanceWaitsForVerifiedHandoffInventory](../../../internal/hub/store/usage_maintenance_test.go)
 

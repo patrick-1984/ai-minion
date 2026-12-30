@@ -67,7 +67,7 @@ func setMonitorMaintenance(ctx context.Context, tx *sql.Tx, job MonitorJob, a op
 // (a context clear, the owner switching updates on) needs the exact live
 // process binding.
 func maintenanceSelection(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Time, followUp bool) (bool, error) {
-	row, status, err := usageMonitorState(ctx, tx, job, now)
+	row, status, err := usageMonitorState(ctx, tx, &job, now)
 	if err != nil {
 		return false, err
 	}

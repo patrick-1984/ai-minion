@@ -66,7 +66,10 @@ func (s *Store) SaveUsage(ctx context.Context, workerID, expectedOwner string, r
 			}
 			row.ID = ops.UsageID("hub-session", workerID, row.ID)
 			ids = append(ids, row.ID)
-			if err := saveUsageSession(ctx, tx, workerID, row); err != nil {
+			if err := saveUsageSession(ctx, tx, workerID, row, report.ObservedAt); err != nil {
+				return err
+			}
+			if err := rememberMonitor(ctx, tx, workerID, owner, row); err != nil {
 				return err
 			}
 		}
@@ -165,8 +168,10 @@ func revokeMissingClaudePollers(ctx context.Context, tx *sql.Tx, workerID string
 
 // saveUsageSession never reopens (or rewrites) an ended row unless the report
 // proves it is the same host session (the same start time): a replayed or
-// reused ID cannot revive an ended session.
-func saveUsageSession(ctx context.Context, tx *sql.Tx, workerID string, row ops.UsageSession) error {
+// reused ID cannot revive an ended session. That it runs is what the Worker saw
+// when it made the report (snapshot). Its metrics keep their own time, which can
+// be from before a scan that missed the session.
+func saveUsageSession(ctx context.Context, tx *sql.Tx, workerID string, row ops.UsageSession, snapshot int64) error {
 	row.Provider = ops.UsageProvider(row.Provider)
 	row.DropEndpoint()
 	at := row.ObservedAt
@@ -181,10 +186,11 @@ func saveUsageSession(ctx context.Context, tx *sql.Tx, workerID string, row ops.
 	_, err = tx.ExecContext(ctx, `INSERT INTO usage_sessions(id,worker_id,observed_at,ended_at,body,monitor_seat,monitor_conversation) VALUES(?,?,?,?,?,?,?)
 		ON CONFLICT(id) DO UPDATE SET observed_at=excluded.observed_at,ended_at=excluded.ended_at,body=excluded.body,
 		 monitor_seat=excluded.monitor_seat,monitor_conversation=excluded.monitor_conversation
-		WHERE excluded.observed_at>=coalesce(usage_sessions.ended_at,usage_sessions.observed_at) AND (excluded.body<>usage_sessions.body OR usage_sessions.ended_at IS NOT excluded.ended_at
+		WHERE CASE WHEN usage_sessions.ended_at IS NOT NULL AND excluded.ended_at IS NULL THEN ?>=usage_sessions.ended_at
+		  ELSE excluded.observed_at>=coalesce(usage_sessions.ended_at,usage_sessions.observed_at) END AND (excluded.body<>usage_sessions.body OR usage_sessions.ended_at IS NOT excluded.ended_at
 		  OR excluded.monitor_seat<>usage_sessions.monitor_seat OR excluded.monitor_conversation<>usage_sessions.monitor_conversation)
 		 AND NOT (usage_sessions.ended_at IS NOT NULL AND excluded.ended_at IS NULL
-		  AND coalesce(json_extract(excluded.body,'$.started_at')=json_extract(usage_sessions.body,'$.started_at'),0)=0)`, row.ID, workerID, at, row.StoppedAt, string(body), seat, conversation)
+		  AND coalesce(json_extract(excluded.body,'$.started_at')=json_extract(usage_sessions.body,'$.started_at'),0)=0)`, row.ID, workerID, at, row.StoppedAt, string(body), seat, conversation, snapshot)
 	if err != nil {
 		return err
 	}
