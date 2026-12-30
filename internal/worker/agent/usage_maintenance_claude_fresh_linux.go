@@ -135,11 +135,13 @@ func claudeFreshPane(ctx context.Context, current monitorSession) (claudeFreshSt
 // Code again after its exit command: a fresh-start pane (claudeFreshPane) or
 // a plain shell (claudePlainPane). The waiting code tells why there is none.
 func claudeShellStart(ctx context.Context, current monitorSession) (claudeFreshStart, string) {
-	start, wait := claudeFreshStart{}, ""
-	if fresh, ok := claudeFreshPane(ctx, current); ok {
-		start = fresh
-	} else if start, wait = claudePlainPane(ctx, current); wait != "" {
-		return claudeFreshStart{}, wait
+	start, ok := claudeFreshPane(ctx, current)
+	if !ok {
+		plain, wait := claudePlainPane(ctx, current)
+		if wait != "" {
+			return claudeFreshStart{}, wait
+		}
+		start = plain
 	}
 	if shellRunsMore(maintenanceForegroundLineage(ctx, current)) {
 		return claudeFreshStart{}, "wait_activity"
