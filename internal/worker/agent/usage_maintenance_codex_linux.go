@@ -579,8 +579,11 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 			return result
 		}
 		workerID, owner, grant, e, state := m.args.Target.WorkerID, m.executor.policy.OwnerID(), m.grant, m.executor, m.state
+		monitor := m.args.Monitor
 		allowed := func(ctx context.Context) bool {
-			if e.policy.WorkerID() != workerID || e.policy.OwnerID() != owner || e.usageRestricted.Load() != nil {
+			// The Hub's word that the monitor is selected ends with its
+			// lease; the version probe before the updater takes time.
+			if !monitor.Live(time.Now()) || e.policy.WorkerID() != workerID || e.policy.OwnerID() != owner || e.usageRestricted.Load() != nil {
 				return false
 			}
 			current, err := state.UsageMonitorGrantID(ctx, workerID, owner)
