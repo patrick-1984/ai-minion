@@ -171,15 +171,17 @@ func TestClaudeFreshStartLine(t *testing.T) {
 		"claude --permission-mode auto":        "claude --permission-mode auto --resume " + id + " --model haiku --effort medium",
 		"claude --model haiku --effort medium": "claude --model haiku --effort medium --resume " + id,
 		"/opt/example/bin/claude --effort=medium --model=haiku": "/opt/example/bin/claude '--effort=medium' '--model=haiku' --resume " + id,
+		// The person chose another model or effort since.
+		"claude --model opus --effort medium": "claude --model haiku --effort medium --resume " + id,
+		"claude --model haiku --effort high":  "claude --model haiku --effort medium --resume " + id,
+		"claude --model haiku":                "claude --model haiku --resume " + id + " --effort medium",
 	} {
 		if line, wait := (claudeFreshStart{invocation: invocation}).line(id, keeps); wait != "" || line != want {
 			t.Errorf("%q: line %q, waits for %q; want %q", invocation, line, wait, want)
 		}
 	}
 	for invocation, want := range map[string]string{
-		"claude --model opus --effort medium":   "wait_start_model",
-		"claude --model haiku --effort high":    "wait_start_model",
-		"claude --model haiku":                  "wait_start_model",
+		"claude --resume " + id:                 "wait_start_command",
 		"claude --dangerously-skip-permissions": "wait_start_command",
 		"":                                      "wait_start_command",
 	} {
@@ -216,7 +218,7 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 		{"offer", "resumed", "", "/restart\n"},
 		{"unused", "installed", "wait_unused", ""},
 		{"unshared", "installed", "wait_shared", ""},
-		{"other_model", "installed", "wait_start_model", ""},
+		{"other_model", "resumed", "", "/exit\n"},
 		{"unregistered", "installed", "wait_conversation", ""},
 		{"twice", "installed", "wait_start_shape", ""},
 		// The shell is reached only when Claude Code failed.
@@ -448,6 +450,10 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 			// The login shell of the same pane process started it, once,
 			// with the conversation, the model and the effort.
 			want := "--resume " + thread + " --model haiku --effort medium @" + maintenanceClaudeNew
+			if tc.name == "other_model" {
+				// The script's own options, with the values the person chose.
+				want = "--model haiku --effort medium --resume " + thread + " @" + maintenanceClaudeNew
+			}
 			if lines := starts(); len(lines) != 1 || lines[0] != want || after.pane.PID != before.pane.PID || after.process.pid == before.process.pid {
 				t.Fatalf("starts on the new release = %q, want %q; pane process %d, before %d", lines, want, after.pane.PID, before.pane.PID)
 			}
@@ -463,12 +469,12 @@ func TestUsageMaintenanceClaudeFreshStartPane(t *testing.T) {
 			if _, wrapped := claudeWrappedPane(t.Context(), after); wrapped {
 				t.Fatal("a fresh-start pane is taken for one whose start command resumes")
 			}
-			again, ok := claudeFreshPane(t.Context(), after)
+			again, ok := claudeFreshPane(t.Context(), after, launcher)
 			if !ok || again.shell.PID != before.pane.PID {
 				t.Fatalf("the restarted pane is not recognised: %+v", again)
 			}
-			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", effort: "medium"}); wait != "" ||
-				line != launcher+" --resume "+thread+" --model haiku --effort medium" {
+			next := launcher + " " + strings.TrimSuffix(want, " @"+maintenanceClaudeNew)
+			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", effort: "medium"}); wait != "" || line != next {
 				t.Fatalf("the next line = %q, %q", line, wait)
 			}
 			if _, detail := readClaudeMaintenance(t.Context(), after); detail != "" {
@@ -547,11 +553,23 @@ func TestPlainShellInvocation(t *testing.T) {
 			t.Errorf("%q: line %q, waits for %q", start.invocation, line, wait)
 		}
 	}
-	for model, want := range map[string]bool{"claude-haiku-5-5": true, "claude-haiku-5": true, "claude-opus-5-5": false, "haiku": false,
-		"claude-haikus-5": false, "opus": false} {
-		if got := claudePinnedModel(model, "haiku"); got != want {
-			t.Errorf("%q pins haiku = %v, want %v", model, got, want)
+	// The line names the model the session uses: an alias follows its family,
+	// an explicit id stays while the session uses exactly that model.
+	for _, tc := range []struct{ named, shown, want string }{
+		{"claude-haiku-5-5", "5.5", "claude-haiku-5-5"}, {"claude-haiku-5-5-20261001", "5.5", "claude-haiku-5-5-20261001"},
+		{"claude-haiku-5", "5", "claude-haiku-5"}, {"claude-haiku-4-5", "5.5", "claude-haiku-5-5"}, {"claude-haiku-5", "5.5", "claude-haiku-5-5"},
+		{"claude-haiku-5-5", "5", "claude-haiku-5"}, {"claude-haiku-5-5", "", "claude-haiku-5-5"},
+		{"haiku", "5.5", "haiku"}, {"", "5.5", "haiku"}, {"opus", "5.5", "haiku"}, {"claude-opus-5-5", "5.5", "haiku"}, {"claude-haikus-5", "5", "haiku"},
+	} {
+		if got := (claudeStartOptions{model: "haiku", version: tc.shown, effort: "medium"}).modelFor(tc.named); got != tc.want {
+			t.Errorf("a line naming %q while Haiku %s is used names %q next, want %q", tc.named, tc.shown, got, tc.want)
 		}
+	}
+	// The profile a person gave that one command is named again.
+	alt := plain("/abs/claude")
+	alt.environment = "env 'CLAUDE_CONFIG_DIR=/srv/alt' /abs/claude"
+	if line, wait := alt.line(id, keeps); wait != "" || line != "env 'CLAUDE_CONFIG_DIR=/srv/alt' /abs/claude --resume "+id+" --model haiku --effort medium" || !term.LiteralLineValid(line) {
+		t.Errorf("line with a profile = %q, waits for %q", line, wait)
 	}
 	// A fresh-start script names no conversation and keeps its own model.
 	for _, invocation := range []string{"claude --resume " + other, "claude --continue"} {
@@ -591,6 +609,26 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 		{"continue", "claude --continue", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
 		// A pinned id of the family the status row shows stays.
 		{"pinned", "claude --model claude-haiku-5-5 --effort high", "resumed", "", "--model claude-haiku-5-5 --effort medium --resume " + thread},
+		// The session moved to another version of the family since.
+		{"pinned_other", "claude --model claude-haiku-4-5 --effort high", "resumed", "", "--model claude-haiku-5-5 --effort medium --resume " + thread},
+		// The profile was given to that one command.
+		{"one_shot_profile", `CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// Only the person's own alias finds the program.
+		{"alias_profile", `CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// The alias would name another profile than the person gave.
+		{"other_alias_profile", `env CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// The shell runs another program than the path finds, or another env.
+		{"hash_profile", `CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		{"env_function_profile", `CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// bash's Ctrl-O runs a line of the history and puts the next one into
+		// the editor: that one must not run with the start command.
+		{"next_history_line", "", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// A question that reads one key takes the first one.
+		{"key_question", "claude; read -rsn1 answer", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// Another job of the shell would be in the way after the exit.
+		{"background_job", "sleep 90 & claude", "installed", "wait_activity", ""},
+		// Claude Code shows its own suggestion for the next prompt.
+		{"suggested", "claude", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
 		{"other_dir", `cd / && (cd "$HOME" && exec claude)`, "installed", "wait_start_shape", ""},
 		{"sh_shell", "claude", "installed", "wait_start_shape", ""},
 		{"read_after", "claude; read answer", "uncertain", "", ""},
@@ -619,6 +657,13 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 			workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
 			home := maintenanceFixtureHome(t, "")
 			profile := filepath.Join(home, ".claude")
+			if strings.HasSuffix(tc.name, "_profile") {
+				profile = filepath.Join(home, "alt")
+				maintenanceTestWrite(t, filepath.Join(home, "claude-profile.fixture"), []byte(profile), 0o600)
+			}
+			if tc.name == "suggested" {
+				maintenanceTestWrite(t, filepath.Join(home, "suggestion.fixture"), []byte("next fixture prompt"), 0o600)
+			}
 			launcher := filepath.Join(home, ".local", "bin", "claude")
 			versions := filepath.Join(home, ".local", "share", "claude", "versions")
 			maintenanceTestWrite(t, filepath.Join(profile, "settings.json"), []byte(`{"statusLine":{"command":"minion _claude-export"}}`), 0o600)
@@ -650,6 +695,23 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 					"exec \""+launcher+"\" \"${d[@]}\" \"$@\"\n"), 0o700)
 				path = filepath.Dir(wrapper) + ":" + path
 			}
+			if tc.name == "alias_profile" {
+				maintenanceTestWrite(t, filepath.Join(home, ".bashrc"), []byte("alias claude='PATH=\"$HOME/.local/bin:$PATH\" claude'\n"), 0o600)
+				path = "/usr/bin:/bin"
+			}
+			if tc.name == "other_alias_profile" {
+				maintenanceTestWrite(t, filepath.Join(home, ".bashrc"), []byte("alias claude='CLAUDE_CONFIG_DIR=\"$HOME/.claude\" claude'\n"), 0o600)
+			}
+			if tc.name == "hash_profile" {
+				other := filepath.Join(home, "other", "claude")
+				maintenanceTestWrite(t, other, []byte("#!/bin/bash\necho another program\n"), 0o700)
+				path = filepath.Dir(other) + ":" + path
+				maintenanceTestWrite(t, filepath.Join(home, ".bashrc"), []byte("hash -p "+launcher+" claude\n"), 0o600)
+			}
+			if tc.name == "env_function_profile" {
+				maintenanceTestWrite(t, filepath.Join(home, ".bashrc"), []byte("env() { echo another program; }\n"), 0o600)
+			}
+			maintenanceTestWrite(t, filepath.Join(home, ".bash_history"), []byte("claude\ntouch from-history\n"), 0o600)
 			// tmux starts its default shell, a login shell, which replaces
 			// itself once by an interactive shell in a clean environment:
 			// the pane process stays, and its start command stays empty.
@@ -677,7 +739,11 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 				raw, _ := os.ReadFile(filepath.Join(procRoot, strings.TrimSpace(out), "cmdline"))
 				return string(raw) == shell+"\x00-i\x00" && strings.Contains(srv.Capture(pane), "$")
 			})
-			srv.SendKeys(pane, tc.typed, "Enter")
+			if tc.name == "next_history_line" {
+				srv.SendKeys(pane, "Up", "Up", "C-o")
+			} else {
+				srv.SendKeys(pane, tc.typed, "Enter")
+			}
 			srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
 			// The scheduled claude update installed the newer release.
 			maintenanceTestWrite(t, filepath.Join(versions, maintenanceClaudeNew), newer, 0o700)
@@ -786,13 +852,13 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 				t.Fatalf("starts on the new release = %q, want %q; pane process %d, before %d", lines, tc.start, after.pane.PID, before.pane.PID)
 			}
 			receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
-			if err != nil || receipt.Phase != "resumed" || receipt.Model != map[bool]string{true: "claude-haiku-5-5", false: "haiku"}[tc.name == "pinned"] || receipt.Effort != "medium" {
+			if err != nil || receipt.Phase != "resumed" || receipt.Model != map[bool]string{true: "claude-haiku-5-5", false: "haiku"}[strings.HasPrefix(tc.name, "pinned")] || receipt.Effort != "medium" {
 				t.Fatalf("receipt = %+v, %v", receipt, err)
 			}
 			// The next update finds the same kind of pane, and its shell
 			// would get the line it ran this time, unchanged.
 			after.starts = host
-			again, wait := claudeShellStart(t.Context(), after)
+			again, wait := claudeShellStart(t.Context(), after, launcher)
 			if wait != "" || again.shell.PID != before.pane.PID || again.start != "" {
 				t.Fatalf("the restarted pane is not recognised: %+v, %q", again, wait)
 			}
@@ -801,7 +867,14 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 				// The wrapper replaced itself by the program: its path is typed.
 				command = launcher
 			}
-			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", effort: "medium"}); wait != "" || line != command+" "+tc.start {
+			if strings.HasSuffix(tc.name, "_profile") {
+				// The program by its path: the alias counts no more.
+				command = "/usr/bin/env 'CLAUDE_CONFIG_DIR=" + profile + "' " + launcher
+			}
+			if _, err := os.Stat(filepath.Join(home, "from-history")); err == nil {
+				t.Fatal("the next line of the history was run")
+			}
+			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", version: "5.5", effort: "medium"}); wait != "" || line != command+" "+tc.start {
 				t.Fatalf("the next line = %q, %q", line, wait)
 			}
 			if _, detail := readClaudeMaintenance(t.Context(), after); detail != "" {

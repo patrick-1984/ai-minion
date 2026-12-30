@@ -144,21 +144,84 @@ func TestUsageContextClearHoldsAnUnansweredDispatch(t *testing.T) {
 	later := due.Add(usageContextClearLease + time.Second)
 	noContextClear(t, s, later, "expired dispatch")
 	m := getMonitor(t, s, f)
-	if m.ClearStatus != "uncertain" || m.NextClear != 0 {
-		t.Fatalf("an unanswered dispatch was not held: %+v", m)
+	if m.ClearStatus != "uncertain" || m.NextClear != later.Add(ops.UsageContextClearInterval).UnixMilli() {
+		t.Fatalf("an unanswered dispatch is not looked at again a whole interval later: %+v", m)
 	}
-	noContextClear(t, s, later.Add(48*time.Hour), "held selection")
+	noContextClear(t, s, later.Add(ops.UsageContextClearInterval-time.Minute), "an unanswered clear")
 
 	// A lease that expires before dispatch is only retried later.
 	g := seedMonitor(t, s, "context-undispatched", 2, now)
 	markMonitor(t, s, g, now)
 	undispatched := claimContextClear(t, s, due)
 	if undispatched.SessionID == job.SessionID {
-		t.Fatal("claimed the held selection")
+		t.Fatal("claimed the unanswered selection")
 	}
 	noContextClear(t, s, later, "retry delay after an undispatched lease")
 	if m := getMonitor(t, s, g); m.ClearStatus != "unavailable" || m.NextClear != later.Add(30*time.Minute).UnixMilli() {
 		t.Fatalf("undispatched lease: %+v", m)
+	}
+}
+
+// An update that waits for a used conversation brings the clear forward, but
+// never to less than an interval after one that may have run.
+func TestUsageContextClearIsNotBroughtForwardAfterAnUnconfirmedOne(t *testing.T) {
+	for name, tc := range map[string]struct {
+		outcome string
+		toggle  bool
+		early   bool
+	}{
+		"uncertain":                    {outcome: "uncertain"},
+		"no answer":                    {},
+		"uncertain and switched again": {outcome: "uncertain", toggle: true},
+		"cleared":                      {outcome: "cleared"},
+		"nothing typed":                {outcome: "busy", early: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			f, m := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+			at := time.UnixMilli(m.NextClear)
+			job := claimContextClear(t, s, at)
+			if ok, err := s.DispatchContextClear(ctx, job, at); err != nil || !ok {
+				t.Fatalf("dispatch: %t, %v", ok, err)
+			}
+			if tc.outcome != "" {
+				if err := s.FinishUsageContextClear(ctx, job, tc.outcome, at); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				noContextClear(t, s, at.Add(usageContextClearLease), "expired dispatch")
+			}
+			for _, on := range []bool{false, true} {
+				if tc.toggle {
+					if err := s.SetUsageMonitor(ctx, f.owner, keepSmallArgs(f, getMonitor(t, s, f).Revision, on), at); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			wait := func(at time.Time) {
+				t.Helper()
+				update := claimMaintenance(t, s, at)
+				if ok, err := s.DispatchMaintenance(ctx, update, at); err != nil || !ok {
+					t.Fatalf("maintenance dispatch: %t, %v", ok, err)
+				}
+				if err := s.FinishUsageMaintenance(ctx, update, ops.UsageMaintenanceResult{Status: "installed", Reason: "wait_unused",
+					RunningVersion: "2.1.353", AvailableVersion: "2.1.354"}, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			later := at.Add(5 * time.Minute)
+			wait(later)
+			if tc.early {
+				claimContextClear(t, s, later)
+				return
+			}
+			noContextClear(t, s, later, "a clear that may have run")
+			later = at.Add(ops.UsageContextClearInterval - time.Minute)
+			wait(later)
+			noContextClear(t, s, later, "a clear that may have run less than an interval ago")
+			claimContextClear(t, s, at.Add(ops.UsageContextClearInterval+usageContextClearLease))
+		})
 	}
 }
 

@@ -189,6 +189,10 @@ type claudeEntry struct {
 	ProcStart json.RawMessage `json:"procStart"`
 	Version   string          `json:"version"`
 	Status    string          `json:"status"`
+	// Times in milliseconds. Another form of them refuses no entry.
+	StartedAt  json.RawMessage `json:"startedAt"`
+	StatusAt   json.RawMessage `json:"statusUpdatedAt"`
+	PromptedAt json.RawMessage `json:"promptedAt"`
 }
 
 // ClaudeSession is one entry of Claude Code's session registry
@@ -205,7 +209,15 @@ type ClaudeSession struct {
 	// Version is the Claude Code release that wrote the entry and Status its
 	// own view of the session ("idle", "busy"); both may be empty.
 	Version, Status string
+	// Untouched: the status has not changed since Claude Code set it at its
+	// start, and no prompt is recorded, so nothing was said in this process.
+	// False when the entry does not tell.
+	Untouched bool
 }
+
+// claudeStartStatus bounds the time from the start of a Claude Code to the
+// first status it records itself (measured: up to two seconds).
+const claudeStartStatus = 3000
 
 // ParseClaudeSession reads one registry file. It refuses an entry without a
 // pid, without a process start time or whose conversation is not a canonical
@@ -219,7 +231,15 @@ func ParseClaudeSession(raw []byte) (ClaudeSession, bool) {
 	if _, err := strconv.ParseUint(e.start(), 10, 64); err != nil {
 		return ClaudeSession{}, false
 	}
-	return ClaudeSession{PID: e.PID, ProcStart: e.start(), SessionID: e.SessionID, Version: e.Version, Status: e.Status}, true
+	return ClaudeSession{PID: e.PID, ProcStart: e.start(), SessionID: e.SessionID, Version: e.Version, Status: e.Status, Untouched: e.untouched()}, true
+}
+
+func (e claudeEntry) untouched() bool {
+	var started, status int64
+	if e.Status != "idle" || e.PromptedAt != nil || json.Unmarshal(e.StartedAt, &started) != nil || json.Unmarshal(e.StatusAt, &status) != nil {
+		return false
+	}
+	return started > 0 && status >= started-claudeStartStatus && status <= started+claudeStartStatus
 }
 
 func (e claudeEntry) start() string {

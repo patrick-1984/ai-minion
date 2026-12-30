@@ -82,7 +82,7 @@ func (s *Store) ReadUsageTelemetry(ctx context.Context, now time.Time) ([]ops.Us
 	_ = rows.Close()
 	// Retain the original value across a reset. The insight classifies it
 	// as expired and the exporter omits it without creating a zero reading.
-	if err := mergeWorkerLimits(ctx, tx, usageTelemetryWorkers, nil, accounts, time.Time{}); err != nil {
+	if err := mergeWorkerLimits(ctx, tx, usageTelemetryWorkers, nil, accounts, now, ops.LatestUsageWindows); err != nil {
 		return nil, err
 	}
 	native, err := readUsageNativeChecks(ctx, tx, usageTelemetryWorkers, nil, accounts, asOf)

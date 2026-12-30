@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"math"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -289,7 +288,8 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 		return err
 	}
 	known := map[string]string{}
-	runs := map[string]int{}              // native run shown for each requested session
+	runs := map[string]int{}              // native run of each requested session
+	live := map[int]ops.UsageSession{}    // sessions whose harness process this report attests, as reported
 	sessionAccount := map[string]string{} // the account each native session finally has
 	accountRows := map[string]ops.UsageAccount{}
 	for _, a := range report.Accounts {
@@ -379,8 +379,12 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 		n.ID = base.ID
 		n.StartedAt = base.StartedAt
 		n.MonitorBinding = base.MonitorBinding
+		n.MonitorSeat, n.MonitorConversation = base.MonitorSeat, base.MonitorConversation
 		report.Sessions[idx] = n
 		runs[n.NativeID] = idx
+		if base.MonitorBinding != "" {
+			live[idx] = base
+		}
 		known[n.NativeID] = base.ID
 		sessionAccount[n.NativeID] = n.AccountID
 		if account.Valid && !conflict {
@@ -418,7 +422,7 @@ func (s *Store) NativeUsageWith(ctx context.Context, report *ops.UsageReport, af
 	if err != nil {
 		return err
 	}
-	if err := s.markStoppedRuns(ctx, report, runs); err != nil {
+	if err := s.markStoppedRuns(ctx, report, runs, live); err != nil {
 		return err
 	}
 	mergeSessionLimits(accountRows, time.UnixMilli(report.ObservedAt))
@@ -495,7 +499,12 @@ func contradicted(runs []ops.UsageSession, n, base ops.UsageSession, now int64) 
 // markStoppedRuns ends the Claude run of a session whose SessionEnd hook was
 // observed after its last status line, and that no later SessionStart (a
 // resume) reopened. The pane can outlive the run; the run is still over.
-func (s *Store) markStoppedRuns(ctx context.Context, report *ops.UsageReport, runs map[string]int) error {
+//
+// A harness process attested in this very report (live) is not that run: it
+// was started after it, or began another conversation, and has not drawn a
+// status line of its own yet. Its row is the one of the process, without the
+// metrics, the identity and the time of the run before it.
+func (s *Store) markStoppedRuns(ctx context.Context, report *ops.UsageReport, runs map[string]int, live map[int]ops.UsageSession) error {
 	if len(runs) == 0 {
 		return nil
 	}
@@ -531,6 +540,10 @@ func (s *Store) markStoppedRuns(ctx context.Context, report *ops.UsageReport, ru
 		if row.StartedAt == nil || stopped.Int64 < *row.StartedAt || row.ObservedAt > stopped.Int64+5000 {
 			continue
 		}
+		if process, ok := live[idx]; ok {
+			*row = process
+			continue
+		}
 		at := stopped.Int64
 		row.StoppedAt = &at
 		row.ObservedAt = max(row.ObservedAt, at)
@@ -546,6 +559,11 @@ func mergeSessionLimits(rows map[string]ops.UsageAccount, now time.Time) {
 	groups := map[string][]string{}
 	for key, a := range rows {
 		if a.AuthMode == "subscription" && a.Source == "claude-statusline" {
+			// A window carried from another session can be the newer one.
+			for _, w := range a.Windows {
+				a.ObservedAt = max(a.ObservedAt, w.MeasuredAt)
+			}
+			rows[key] = a
 			groups[a.ID+"\x00"+a.Plan] = append(groups[a.ID+"\x00"+a.Plan], key)
 		}
 	}
@@ -557,7 +575,7 @@ func mergeSessionLimits(rows map[string]ops.UsageAccount, now time.Time) {
 		readings := make([][]ops.UsageWindow, 0, len(keys))
 		var latest int64
 		for _, k := range keys {
-			readings = append(readings, rows[k].Windows)
+			readings = append(readings, rows[k].DatedWindows())
 			latest = max(latest, rows[k].ObservedAt)
 		}
 		merged := ops.MergeUsageWindows(now, readings...)
@@ -622,40 +640,78 @@ func keepLimitsTime(ctx context.Context, tx *sql.Tx, row ops.UsageSession, a *op
 		len(a.Windows) == 0 || len(previous.Windows) == 0 || previous.ClaudeScope != scope {
 		return nil
 	}
-	activity, ok := apiActivity(row)
-	before, known := apiActivity(old)
-	if ok && known {
-		if activity != before {
-			return nil
+	// A new API response of a session the Worker already follows dates its
+	// limits. The first sight of a session does not: it may have been idle.
+	active, counted := apiActivity(old, row)
+	if active {
+		for i := range a.Windows {
+			a.Windows[i].MeasuredAt, a.Windows[i].Basis = a.ObservedAt, ops.UsageBasisSession
 		}
-	} else {
-		// A missing counter cannot attest a new response. A newly measured
-		// window still can. Compare the same set of windows at the same time
-		// to avoid treating expiry or a subset of old data as a measurement.
-		at := time.UnixMilli(a.ObservedAt)
-		if !reflect.DeepEqual(ops.MergeUsageWindows(at, previous.Windows), ops.MergeUsageWindows(at, previous.Windows, a.Windows)) {
-			return nil
+		return nil
+	}
+	// A missing counter cannot attest a new response. A window that says
+	// more than the stored ones still can, for itself alone: every other
+	// window keeps the age it had. Compare what the merged windows say, at
+	// one time: expiry, a subset of old data or a reset reported a second
+	// apart is no measurement.
+	at := time.UnixMilli(a.ObservedAt)
+	prior := ops.UndatedUsageWindows(previous.Windows)
+	shown := ops.MergeUsageWindows(at, prior)
+	saysMore := func(w ops.UsageWindow) bool {
+		for _, p := range prior {
+			if ops.SameUsageCycle(p, w) {
+				w.ResetsAt = p.ResetsAt
+			}
+		}
+		return slices.ContainsFunc(ops.MergeUsageWindows(at, prior, ops.UndatedUsageWindows([]ops.UsageWindow{w})), func(merged ops.UsageWindow) bool {
+			return merged.UsedPercent != nil &&
+				!slices.ContainsFunc(shown, func(s ops.UsageWindow) bool { return ops.SameUsageValue(s, merged) })
+		})
+	}
+	measured := false
+	for i := range a.Windows {
+		w := &a.Windows[i]
+		if !counted && saysMore(*w) {
+			w.MeasuredAt, w.Basis, measured = a.ObservedAt, ops.UsageBasisSession, true
+			continue
+		}
+		if previous.ObservedAt <= a.ObservedAt {
+			w.MeasuredAt = previous.ObservedAt
+		}
+		for _, p := range previous.Windows {
+			if p.MeasuredAt > 0 && p.MeasuredAt <= a.ObservedAt && ops.SameUsageValue(p, *w) {
+				w.MeasuredAt, w.Basis = p.MeasuredAt, p.Basis
+			}
 		}
 	}
-	if previous.ObservedAt > 0 && previous.ObservedAt < a.ObservedAt {
+	if !measured && previous.ObservedAt > 0 && previous.ObservedAt < a.ObservedAt {
 		a.ObservedAt = previous.ObservedAt
 	}
 	return nil
 }
 
-// apiActivity is what changes only when a session receives an API response.
+// apiActivity compares what changes only when a session receives an API
+// response, in two of its status lines: active when one of these counters
+// moved, counted when both lines have one of them. A counter that only one
+// line has says nothing: Claude Code leaves out the last response at times.
 // The wall-clock duration grows while idle and is not part of it.
-func apiActivity(s ops.UsageSession) (string, bool) {
-	if s.APIDurationMS == nil && s.EstimatedCostUSD == nil && s.CostUSD == nil && s.LastResponseUsage == nil {
-		return "", false
+func apiActivity(old, now ops.UsageSession) (active, counted bool) {
+	compare := func(known, same bool) {
+		counted = counted || known
+		active = active || known && !same
 	}
-	b, err := json.Marshal(struct {
-		API      *int64                   `json:"a"`
-		Cost     *float64                 `json:"c"`
-		Reported *float64                 `json:"r"`
-		Last     *ops.UsageResponseTokens `json:"l"`
-	}{s.APIDurationMS, s.EstimatedCostUSD, s.CostUSD, s.LastResponseUsage})
-	return string(b), err == nil
+	tokens := func(a, b *int64) { compare(a != nil && b != nil, a != nil && b != nil && *a == *b) }
+	cost := func(a, b *float64) { compare(a != nil && b != nil, a != nil && b != nil && *a == *b) }
+	tokens(old.APIDurationMS, now.APIDurationMS)
+	cost(old.EstimatedCostUSD, now.EstimatedCostUSD)
+	cost(old.CostUSD, now.CostUSD)
+	if a, b := old.LastResponseUsage, now.LastResponseUsage; a != nil && b != nil {
+		tokens(a.InputTokens, b.InputTokens)
+		tokens(a.OutputTokens, b.OutputTokens)
+		tokens(a.CacheReadTokens, b.CacheReadTokens)
+		tokens(a.CacheWriteTokens, b.CacheWriteTokens)
+	}
+	return active, counted
 }
 
 // keepClaudeWindows merges the account windows that the newest status lines
@@ -696,8 +752,8 @@ func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now
 	if err != nil {
 		return nil, err
 	}
-	readings := [][]ops.UsageWindow{a.Windows}
-	marked := [][]ops.UsageWindow{a.Windows}
+	readings := [][]ops.UsageWindow{a.DatedWindows()}
+	marked := [][]ops.UsageWindow{a.DatedWindows()}
 	carrying := len(a.Windows) == 0
 	var carriedAt int64
 	for _, text := range previous {
@@ -706,9 +762,9 @@ func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now
 			continue // another plan: its limits no longer apply
 		}
 		if old.Explicit && len(old.ExplicitWindows) > 0 {
-			marked = append(marked, old.ExplicitWindows)
+			marked = append(marked, ops.DateUsageWindows(old.ExplicitWindows, old.ObservedAt))
 		}
-		readings = append(readings, old.Windows)
+		readings = append(readings, old.DatedWindows())
 		carriedAt = max(carriedAt, old.ObservedAt)
 	}
 	explicit = a.Windows

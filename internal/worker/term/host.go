@@ -69,6 +69,12 @@ type Pane struct {
 // attached for hours without typing therefore does not block it.
 const MonitorUnattendedAfter = 10 * time.Minute
 
+// MonitorSuggestedRow stands for the row of an editor that shows nothing but
+// the harness's own dimmed suggestion. A suggestion is made from the
+// conversation, so its text stays in the Worker's memory: guarded monitor
+// input takes this value in place of the row and checks the editor without it.
+const MonitorSuggestedRow = "❯\u00a0\x00"
+
 // Session describes one session as the host reports it. Kind and state of the
 // panes come from agentdetect and are added by the executor, not by the host.
 type Session struct {

@@ -33,6 +33,52 @@ func nativeWindowsFromPoll(ctx context.Context, tx *sql.Tx, lease UsageLease, a 
 	return quota.RecordNative(previous, *a, a.ObservedAt), nil
 }
 
+// earlierNativeAnswer is what the provider said last to an earlier Hub, which
+// kept it only as the receipts of its checks. The account it showed (old) can
+// hold the values of a session written later: it counts for an allowance
+// without a receipt, and only when the provider's answer came last. Every
+// receipt of a repeated answer has the time of its check, so an answer counts
+// from its first receipt.
+func earlierNativeAnswer(ctx context.Context, tx *sql.Tx, workerID string, old ops.UsageAccount) (*nativeAnswer, error) {
+	var plan, body string
+	err := tx.QueryRowContext(ctx, `SELECT plan,windows FROM usage_native_checks WHERE worker_id=? AND account_id=?`, workerID, old.ID).Scan(&plan, &body)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return nil, err
+	}
+	answer := nativeAnswer{Plan: plan}
+	if err == nil {
+		var receipts []quota.NativeWindow
+		if err := json.Unmarshal([]byte(body), &receipts); err != nil {
+			return nil, err
+		}
+		for _, r := range receipts {
+			if len(r.Points) == 0 {
+				continue
+			}
+			w := ops.UsageWindow{Scope: r.Scope, Unit: r.Unit, Period: r.Period, UsedPercent: &r.Points[len(r.Points)-1].Used,
+				DurationMS: &r.Duration, ResetsAt: &r.Reset, MeasuredAt: r.FirstAnswered(), Basis: ops.UsageBasisAccount}
+			for _, shown := range old.DatedWindows() {
+				if ops.SameUsageValue(shown, w) {
+					w.MeasuredAt = min(w.MeasuredAt, shown.MeasuredAt)
+				}
+			}
+			answer.Windows = append(answer.Windows, w)
+		}
+	}
+	if old.Source == "claude-usage" && (len(answer.Windows) == 0 || plan == old.Plan) {
+		answer.Plan = old.Plan
+		for _, w := range old.DatedWindows() {
+			if !slices.ContainsFunc(answer.Windows, func(r ops.UsageWindow) bool { return ops.SameUsageCycle(r, w) }) {
+				answer.Windows = append(answer.Windows, w)
+			}
+		}
+	}
+	if len(answer.Windows) == 0 {
+		return nil, nil
+	}
+	return &answer, nil
+}
+
 func writeUsageNativeCheck(ctx context.Context, tx *sql.Tx, lease UsageLease, a *ops.UsageAccount, probeAt int64, windows []quota.NativeWindow) error {
 	if len(windows) == 0 {
 		_, err := tx.ExecContext(ctx, `DELETE FROM usage_native_checks WHERE worker_id=? AND account_id=?`, lease.WorkerID, lease.AccountID)

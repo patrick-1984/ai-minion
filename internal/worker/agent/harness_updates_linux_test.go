@@ -506,6 +506,56 @@ func TestHarnessUpdatesPinnedQueuedInterruptedOutcomes(t *testing.T) {
 		t.Fatal("a check queued before the switch went off still ran the updater")
 	}
 
+	// A monitor's request does not wait behind the running updater, where
+	// it would start after the owner withdrew the monitor: it starts nothing
+	// and says that an updater runs. The next request, which only a current
+	// selection makes, runs at once.
+	on.Store(true)
+	inst := queued.find(t.Context())[0]
+	selected := atomic.Bool{}
+	selected.Store(true)
+	settled := func() bool {
+		for deadline := time.Now().Add(5 * time.Second); !queued.idle("k"); time.Sleep(5 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				return false
+			}
+		}
+		return true
+	}
+	allowed := func(context.Context) bool { return selected.Load() }
+	queued.sem <- struct{}{} // another updater is running
+	if !queued.Request(inst, false, func(context.Context) bool { return true }) {
+		t.Fatal("a request behind a running updater did not say that one runs")
+	}
+	<-queued.sem // the owner withdrew the monitor meanwhile; no pass follows
+	time.Sleep(100 * time.Millisecond)
+	if !settled() || runs.Load() != 0 {
+		t.Fatalf("a request behind another updater ran it %d times afterwards", runs.Load())
+	}
+	// Withdrawn between the request and the updater: nothing runs, and the
+	// selection's return does not wait for the gap between two runs.
+	selected.Store(false)
+	if !queued.Request(inst, false, allowed) || !settled() || runs.Load() != 0 {
+		t.Fatalf("a withdrawn request ran the updater %d times", runs.Load())
+	}
+	selected.Store(true)
+	if !queued.Request(inst, false, allowed) || !settled() || runs.Load() != 1 {
+		t.Fatalf("the request of a current selection ran the updater %d times", runs.Load())
+	}
+	if queued.Request(inst, false, allowed) || runs.Load() != 1 {
+		t.Fatal("a second request within the gap ran the updater")
+	}
+	// The scheduled check, enabled by itself, still waits for its turn.
+	queued.sem <- struct{}{}
+	done = make(chan struct{})
+	go func() { defer close(done); queued.CheckAll(t.Context()) }()
+	time.Sleep(50 * time.Millisecond)
+	<-queued.sem
+	<-done
+	if runs.Load() != 2 {
+		t.Fatalf("the scheduled check behind another updater ran it %d times", runs.Load()-1)
+	}
+
 	// An interrupted sweep: canceled between two harnesses.
 	st := &memHarnessStore{}
 	sweep := testHarnessUpdater(st, func() bool { return true })

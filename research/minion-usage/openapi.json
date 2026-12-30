@@ -26,6 +26,15 @@
           "account_id": {
             "type": "string"
           },
+          "description": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "description_if_unset": {
+            "type": "boolean"
+          },
           "label": {
             "type": "string"
           },
@@ -285,6 +294,9 @@
                   "type": "boolean"
                 },
                 "native_label": {
+                  "type": "string"
+                },
+                "account_alias": {
                   "type": "string"
                 },
                 "auto_update": {
@@ -811,6 +823,12 @@
                 "monitor_binding": {
                   "type": "string"
                 },
+                "monitor_seat": {
+                  "type": "string"
+                },
+                "monitor_conversation": {
+                  "type": "string"
+                },
                 "gateway_spend": {
                   "type": [
                     "null",
@@ -910,6 +928,9 @@
                     "properties": {
                       "measured_at": {
                         "type": "integer"
+                      },
+                      "basis": {
+                        "type": "string"
                       },
                       "used": {
                         "type": [
@@ -1283,6 +1304,9 @@
                   "type": "string"
                 },
                 "native_label": {
+                  "type": "string"
+                },
+                "account_alias": {
                   "type": "string"
                 },
                 "last_seen": {
@@ -1729,6 +1753,12 @@
                 "alias": {
                   "type": "string"
                 },
+                "alias_editable": {
+                  "type": "boolean"
+                },
+                "alias_private": {
+                  "type": "boolean"
+                },
                 "position": {
                   "type": "integer"
                 },
@@ -1858,6 +1888,9 @@
                     "properties": {
                       "measured_at": {
                         "type": "integer"
+                      },
+                      "basis": {
+                        "type": "string"
                       },
                       "used": {
                         "type": [
@@ -2033,6 +2066,9 @@
                         "type": "string"
                       },
                       "native_label": {
+                        "type": "string"
+                      },
+                      "account_alias": {
                         "type": "string"
                       },
                       "sessions": {
@@ -2598,6 +2634,12 @@
                 "monitor_binding": {
                   "type": "string"
                 },
+                "monitor_seat": {
+                  "type": "string"
+                },
+                "monitor_conversation": {
+                  "type": "string"
+                },
                 "gateway_spend": {
                   "type": [
                     "null",
@@ -2697,6 +2739,9 @@
                     "properties": {
                       "measured_at": {
                         "type": "integer"
+                      },
+                      "basis": {
+                        "type": "string"
                       },
                       "used": {
                         "type": [
@@ -3155,6 +3200,9 @@
                       "measured_at": {
                         "type": "integer"
                       },
+                      "basis": {
+                        "type": "string"
+                      },
                       "used": {
                         "type": [
                           "null",
@@ -3492,7 +3540,7 @@
             "description": "Hub API error"
           }
         },
-        "summary": "Set your private display name and order for a provider account."
+        "summary": "Set the name of a provider account you set up, for everyone who can see the account, and your own order."
       }
     },
     "/api/v1/ops/usage_bucket_list": {

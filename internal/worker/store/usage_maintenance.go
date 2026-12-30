@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
 // UsageMaintenanceReceipt records only the evidence needed to reconcile a
@@ -39,22 +41,47 @@ type UsageMaintenanceReceipt struct {
 	// It is carried on while the receipt names that process. Omitted when
 	// empty, so earlier receipts compare equal.
 	Reopened string `json:",omitempty"`
+	// Cleared is the digest of the conversation a confirmed context clear
+	// began (Conversation is the one it ended). It is kept in a row of its
+	// own (usageClearEvidence): a Worker before v0.35.42 compares the exact
+	// body of a receipt and could not go on from one with a field it does
+	// not know.
+	Cleared string `json:"-"`
+}
+
+// usageClearEvidence belongs to the receipt of the same attempt only: an
+// older Worker that made a later clear left the row as it was.
+type usageClearEvidence struct{ Revision, Attempt, Cleared string }
+
+// usageClearEvidenceKey is the row of the evidence in the receipts' table,
+// which ends with the grant like the receipt itself.
+func usageClearEvidenceKey(session string) string {
+	return ops.UsageID("usage-clear-evidence", session)
 }
 
 func (s *Store) UsageMaintenanceReceipt(ctx context.Context, grant, session string) (UsageMaintenanceReceipt, error) {
 	var receipt UsageMaintenanceReceipt
 	var encoded string
-	err := s.db.QueryRowContext(ctx, `SELECT body FROM usage_maintenance_receipts
- WHERE grant_id=? AND session_id=? AND EXISTS (SELECT 1 FROM effective_usage_enrollment WHERE id=1 AND grant_id=?)`,
-		grant, session, grant).Scan(&encoded)
+	var evidence sql.NullString
+	err := s.db.QueryRowContext(ctx, `SELECT body, (SELECT body FROM usage_maintenance_receipts WHERE grant_id=?1 AND session_id=?3)
+ FROM usage_maintenance_receipts
+ WHERE grant_id=?1 AND session_id=?2 AND EXISTS (SELECT 1 FROM effective_usage_enrollment WHERE id=1 AND grant_id=?1)`,
+		grant, session, usageClearEvidenceKey(session)).Scan(&encoded, &evidence)
 	if errors.Is(err, sql.ErrNoRows) {
 		return receipt, nil
 	}
 	if err != nil {
 		return receipt, err
 	}
-	err = json.Unmarshal([]byte(encoded), &receipt)
-	return receipt, err
+	if err := json.Unmarshal([]byte(encoded), &receipt); err != nil {
+		return receipt, err
+	}
+	var clear usageClearEvidence
+	if evidence.Valid && json.Unmarshal([]byte(evidence.String), &clear) == nil &&
+		clear.Revision == receipt.Revision && clear.Attempt == receipt.Attempt {
+		receipt.Cleared = clear.Cleared
+	}
+	return receipt, nil
 }
 
 // AdvanceUsageMaintenance reserves an effect or replaces its receipt only
@@ -64,16 +91,21 @@ func (s *Store) AdvanceUsageMaintenance(ctx context.Context, grant, session stri
 	if err != nil {
 		return false, err
 	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
 	var res sql.Result
 	if before == (UsageMaintenanceReceipt{}) {
-		res, err = s.db.ExecContext(ctx, `INSERT INTO usage_maintenance_receipts (grant_id, session_id, body)
+		res, err = tx.ExecContext(ctx, `INSERT INTO usage_maintenance_receipts (grant_id, session_id, body)
  SELECT ?,?,? FROM effective_usage_enrollment WHERE id=1 AND grant_id=? ON CONFLICT DO NOTHING`, grant, session, string(encoded), grant)
 	} else {
 		previous, err := json.Marshal(before)
 		if err != nil {
 			return false, err
 		}
-		res, err = s.db.ExecContext(ctx, `UPDATE usage_maintenance_receipts SET body=?
+		res, err = tx.ExecContext(ctx, `UPDATE usage_maintenance_receipts SET body=?
  WHERE grant_id=? AND session_id=? AND body=? AND EXISTS (SELECT 1 FROM effective_usage_enrollment WHERE id=1 AND grant_id=?)`,
 			string(encoded), grant, session, string(previous), grant)
 		if err != nil {
@@ -83,8 +115,20 @@ func (s *Store) AdvanceUsageMaintenance(ctx context.Context, grant, session stri
 	if err != nil {
 		return false, err
 	}
-	n, err := res.RowsAffected()
-	return n == 1, err
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return false, err
+	}
+	if after.Cleared != "" {
+		evidence, err := json.Marshal(usageClearEvidence{after.Revision, after.Attempt, after.Cleared})
+		if err != nil {
+			return false, err
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO usage_maintenance_receipts (grant_id, session_id, body) VALUES (?,?,?)
+ ON CONFLICT (grant_id, session_id) DO UPDATE SET body=excluded.body`, grant, usageClearEvidenceKey(session), string(evidence)); err != nil {
+			return false, err
+		}
+	}
+	return true, tx.Commit()
 }
 
 // HoldWrites begins an immediate write transaction (the store opens every

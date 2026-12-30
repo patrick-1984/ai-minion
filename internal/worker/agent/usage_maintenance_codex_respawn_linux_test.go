@@ -89,9 +89,10 @@ func TestUsageMaintenanceCodexRespawnsWrappedPane(t *testing.T) {
 	// The script cleans its environment once and runs the same string
 	// again, so the pane process is "bash -c <script>" with a known
 	// environment, like a workbench pane.
+	job := ""
 	script := func(body string) string {
 		return `test -n "$CLEAN" || exec env -i CLEAN=1 HOME=` + home + ` PATH=` + binDir + `:/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; ` +
-			`: restored codex ` + id + `; ( cd ` + home + ` && { ` + body + `; } ); exec /bin/bash -i`
+			job + `: restored codex ` + id + `; ( cd ` + home + ` && { ` + body + `; } ); exec /bin/bash -i`
 	}
 	start := func(name, body string) monitorSession {
 		t.Helper()
@@ -135,7 +136,19 @@ func TestUsageMaintenanceCodexRespawnsWrappedPane(t *testing.T) {
 	}
 	stubborn := start("codex-stubborn", resumeLine)
 	before := start("codex-wrapped", resumeLine)
+	job = "sleep 90 & "
+	start("codex-job", resumeLine)
+	job = ""
+	start("codex-nested-job", "sleep 90 & "+resumeLine)
 
+	// A background job of the start command outlives Codex: tmux would not
+	// start it again. One below its nested shell would end with the pane.
+	for _, name := range []string{"codex-job", "codex-nested-job"} {
+		a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "installed" || got.Reason != "wait_activity" || quits() != 0 {
+			t.Fatalf("%s = %+v (quits %d)", name, got, quits())
+		}
+	}
 	// Two resumes in the start command: the shape cannot be repeated.
 	if got := call("codex-twice"); got != withReason(manual, "start_invocations") || quits() != 0 {
 		t.Fatalf("two resumes = %+v (quits %d)", got, quits())
@@ -196,5 +209,87 @@ func TestUsageMaintenanceCodexRespawnsWrappedPane(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(string(raw)), "\n")
 	if last := lines[len(lines)-1]; last != "resume -c sandbox_mode=workspace-write "+id+" @"+available {
 		t.Fatalf("the respawn started %q", last)
+	}
+}
+
+// A Codex that its pane's start command resumed and that moved to another
+// conversation since (/new, /clear, /resume): tmux runs the start command
+// for the conversation Codex holds. While the lifecycle evidence names
+// another one, while Codex holds none open, or while the start command names
+// the old one in a place Minion does not change, nothing is typed.
+func TestUsageMaintenanceCodexRespawnsHeldConversation(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+	const left, held = codexRestartConversation, codexOtherConversation
+	// The shape of a restored workbench pane: the marker, the preparation,
+	// Codex and a shell. extra stands between the marker and Codex.
+	start := func(name, extra, fixture string) monitorSession {
+		t.Helper()
+		maintenanceTestWrite(t, filepath.Join(home, fixture), []byte(held), 0o600)
+		pane := srv.NewSession(name, "/bin/bash", "-c", `: restored codex `+left+`; test -n "$CLEAN" || exec env -i CLEAN=1 HOME=`+home+
+			` PATH=`+binDir+`:/usr/bin:/bin TERM=xterm-256color /bin/bash -c "$BASH_EXECUTION_STRING"; `+extra+
+			`( cd `+home+` && { `+launcher+` resume -c sandbox_mode=workspace-write `+left+`; } ); exec /bin/bash -i`)
+		srv.WaitFor(pane, "Codex fixture "+running, 5*time.Second)
+		if err := os.Remove(filepath.Join(home, fixture)); err != nil {
+			t.Fatal(err)
+		}
+		_, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		return before
+	}
+	call := func(name, evidence string) ops.UsageMaintenanceResult {
+		t.Helper()
+		a, now := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		a.InstalledDetail = true
+		if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: now.process.pid, ProcessBirth: now.process.birth, Session: name,
+			Pane: now.pane.ID, Harness: "codex", NativeID: ops.UsageID("codex-thread", grant, evidence), Kind: "session_start",
+			Created: now.session.Created.Unix(), At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		return maintenanceAfterInstall(t, ex, owner, a)
+	}
+	starts := func() []string {
+		raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+		return strings.Split(strings.TrimSpace(string(raw)), "\n")
+	}
+	before := start("codex-moved", "", "codex-held.fixture")
+	start("codex-named", ": again "+left+"; ", "codex-held.fixture")
+	start("codex-empty", "", "codex-no-rollout.fixture")
+	if got := codexOpenConversation(before.process.pid, before.process.profile); got != held {
+		t.Fatalf("the fixture holds %q", got)
+	}
+	for _, tc := range []struct{ name, evidence, reason string }{
+		{"codex-moved", left, "wait_conversation"},
+		{"codex-named", held, "wait_start_command"},
+		{"codex-empty", left, "wait_conversation"},
+	} {
+		if got := call(tc.name, tc.evidence); got.Status != "installed" || got.Reason != tc.reason || got.Detail != "" || len(starts()) != 3 {
+			t.Fatalf("%s with evidence of %s = %+v, starts %q", tc.name, tc.evidence, got, starts())
+		}
+	}
+	const resumed = "resume -c sandbox_mode=workspace-write " + held + " @" + available
+	got := call("codex-moved", held)
+	if lines := starts(); got.Status != "resumed" || got.RunningVersion != available || len(lines) != 4 || lines[3] != resumed {
+		t.Fatalf("restart of the held conversation = %+v, starts %q", got, lines)
+	}
+	// The new start command is the pane's own from now on.
+	_, after := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-moved")
+	host, _ := ex.monitorHost()
+	command, _, _ := host.(codexRestartHost).UsageMonitorStart(t.Context(), after.pane)
+	if after.pane.ID != before.pane.ID || strings.Contains(command, left) || strings.Count(command, held) != 2 {
+		t.Fatalf("start command after the restart: %q", command)
 	}
 }

@@ -229,13 +229,13 @@ The Worker SHALL reserve the request ID before effects, bind it to the admitted 
 
 <!-- transition {"id":"worker-session-operations.inspect-access-map","from":"worker.ready","to":"worker.ready","actor":"operator","event":"read-local-worker-access","outcome":"reported","stay":"Use the currently reported revision to inspect access.","expect":{"localMapReported":true},"source":["code:internal/worker/agent/access_view.go","op:worker_access_get","cli:worker_access_get"],"test":"internal/worker/agent/access_view_test.go::TestAccessViewLocal","via":["test"],"logs":[],"noLog":"The local Worker status path reads the applied access map."} -->
 
-### Requirement: Restrict automatic quota prompts to the designated idle agent
+### Requirement: Restrict automatic quota messages to the designated session
 
-The Worker SHALL prefer native reads. An optional Claude turn MUST use the verified subscription, isolated Haiku and one fixed message without tools or interactive input. The Worker SHALL recheck the selected account, idle session, live request, executable and policy before sending. Private checks require explicit permission. Withdrawal blocks unsent turns. Uncertain delivery stays held. A reply is not a quota reading.
+The Worker SHALL prefer native reads. An optional Claude turn MUST use the verified subscription, isolated Haiku and one fixed message without tools, in a process of its own outside the console. The Worker SHALL recheck the selected process, account, live request, executable and policy before sending. The console state is no condition. Private checks require explicit permission. Withdrawal blocks unsent turns. Uncertain delivery stays held. A reply is not a quota reading.
 
 #### Scenario: Refresh a stale monitored subscription
 
-- **WHEN** the Hub has an authorized stale account and the Worker confirms the selected shared Claude session is eligible, signed in and idle
+- **WHEN** the Hub has an authorized account without a current reading and the Worker confirms that the selected shared Claude session is running, eligible and signed in
 - **THEN** the Hub can dispatch the fixed guarded request only when the Worker advertises isolated model checks. The request names the same selected session
 
 [Source](../../../internal/hub/workers/usage_monitor.go) · [TestLinuxUsageMonitorStaleClaude](../../../test/e2e/usage_monitor_linux_test.go)
@@ -244,8 +244,8 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 
 #### Scenario: Preserve the user’s work
 
-- **WHEN** a draft, a dialog, an attached interactive client, active work, a replaced process, a missing integration or an unverified session is observed
-- **THEN** the Worker withholds the detached turn, preserves the pane and returns a bounded reason
+- **WHEN** the console holds a draft, a dialog, active work or an attached client, or the process, login, permission or model of the selected session cannot be verified
+- **THEN** the detached turn neither waits for the console nor changes it. Without that verification the Worker withholds the turn and returns a bounded reason
 
 [Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
 
@@ -295,6 +295,15 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 [Source](../../../internal/worker/store/harness_state.go) · [TestUsageMonitorSchedulesDoNotChangeOrdinaryState](../../../internal/worker/store/harness_state_test.go)
 
 <!-- transition {"id":"subscription-monitors.scheduled","from":"monitor.checking","to":"monitor.marked","actor":"worker","event":"check-activity","outcome":"defer","expect":{"ordinaryStateUnchanged":true,"scheduleBlocksInput":true},"source":["code:internal/worker/store/harness_state.go","op:worker_usage","feature:usage.monitor.v1"],"test":"internal/worker/store/harness_state_test.go::TestUsageMonitorSchedulesDoNotChangeOrdinaryState","via":["test"],"logs":[],"paths":["internal/cli/harness_claude.go","internal/worker/agent/usage_monitor.go"],"noLog":"The monitor stores a closed disposition. No terminal text or provider diagnostic is part of the monitor result."} -->
+
+#### Scenario: Keep evidence of open work until it is over
+
+- **WHEN** the last report of a conversation named a wake-up still to come or work running in the background, and the events of that day are removed
+- **THEN** the Worker keeps that report, and shows the open work to its idle checks, until a later report, another conversation or another process in the pane ends it. An open turn, dialog or planning item is not kept
+
+[Source](../../../internal/worker/store/harness_state.go) · [TestHarnessOpenWorkOutlivesTheJournal](../../../internal/worker/store/harness_state_test.go)
+
+<!-- transition {"id":"subscription-monitors.open-work-kept","from":"monitor.checking","to":"monitor.checking","actor":"worker","event":"prune-lifecycle-events","outcome":"open-work-kept","expect":{"pendingScheduleKept":true,"backgroundWorkKept":true,"resolvedWorkKept":false,"openTurnKept":false},"source":["code:internal/worker/store/harness_state.go","op:worker_usage","feature:usage.monitor.v1"],"test":"internal/worker/store/harness_state_test.go::TestHarnessOpenWorkOutlivesTheJournal","via":["test"],"logs":[],"paths":["internal/cli/harness_claude.go"],"noLog":"The fixture reads the projected state and the journal rows.","stay":"The next check reads the same evidence until a later report resolves it."} -->
 
 #### Scenario: Accept a silent but corroborated session
 
@@ -388,7 +397,7 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 
 #### Scenario: Honor a Worker pause before submission
 
-- **WHEN** work pauses during the private preflight before the detached user frame
+- **WHEN** work pauses during the private preflight, its last check included, before the detached user frame
 - **THEN** the Worker withholds the turn, retains a failed_not_sent receipt and preserves the private editor
 
 [Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
@@ -415,7 +424,7 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 
 #### Scenario: Withhold inference when native quota evidence is unreadable
 
-- **WHEN** the rate-limit report is missing or malformed, or unreadable or unfamiliar windows leave no usable native reading
+- **WHEN** the rate-limit report is missing or malformed, unreadable or unfamiliar windows leave no usable native reading, or any member holds a used percentage above zero that nothing shows to be over
 - **THEN** the Worker reports monitor_unavailable without treating the malformed report as permission to spend
 
 [Source](../../../internal/worker/agent/usage_monitor_claude_linux.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
@@ -478,7 +487,7 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 
 #### Scenario: Honor a Worker pause before shared submission
 
-- **WHEN** work pauses during the shared preflight before the detached user frame
+- **WHEN** work pauses during the shared preflight, its last check included, before the detached user frame
 - **THEN** the Worker withholds the turn under the changed local authority and leaves the interactive editor intact
 
 [Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
@@ -555,7 +564,7 @@ The Worker MUST recheck the selected enrollment, process, account and safe pane 
 #### Scenario: Keep one durable maintenance effect across restart and ownership changes
 
 - **WHEN** overlapping attempts present one prior Worker receipt, or the enrollment that owned it is withdrawn
-- **THEN** one valid receipt transition wins and the old owner cannot recreate or reuse a receipt after transfer
+- **THEN** one valid receipt transition wins and the old owner cannot recreate or reuse a receipt after transfer. A Worker of the previous release can go on from every receipt, evidence it does not know is kept apart
 
 [Source](../../../internal/worker/store/usage_maintenance.go) · [TestUsageMaintenanceReceiptSurvivesRestartAndFencesConcurrentChanges](../../../internal/worker/store/usage_maintenance_test.go)
 
@@ -658,11 +667,11 @@ The Linux Worker SHALL bind a dedicated Codex account reader to a verified same-
 #### Scenario: Finish only a committed dedicated reader handoff under the local lease
 
 - **WHEN** the old dedicated reader has started graceful shutdown after final admission and the Hub caller is lost
-- **THEN** the Worker finishes the already verified account-bound replacement under the current foreground lease, or returns the foreground to the shell when it cannot verify a replacement. It performs no second installation and does not report an unverified resume
+- **THEN** the Worker finishes the already verified account-bound replacement under the current foreground lease. A replacement that misses an answer keeps the lease, whose heartbeat starts the reader again for a later attempt to confirm; a replacement of another account returns the foreground to the shell. It performs no second installation and does not report an unverified resume
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_linux.go) · [TestDedicatedCodexMonitorLease](../../../internal/worker/agent/codex_monitor_linux_test.go)
 
-<!-- transition {"id":"worker-session-operations.dedicated-committed-handoff","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"replace-dedicated-reader","outcome":"committed-local-handoff","expect":{"localLeaseCompletesReplacement":true,"packageInstallations":1,"failedReplacementReleasesShell":true},"source":["code:internal/worker/agent/usage_maintenance_codex_linux.go","scheduler:usage_maintenance","local:worker_codex_monitor","cli:worker codex-monitor","migration:worker/0021_usage_maintenance"],"test":"internal/worker/agent/codex_monitor_linux_test.go::TestDedicatedCodexMonitorLease","via":["test","worker"],"logs":[],"paths":["internal/worker/agent/codex_monitor_linux.go","internal/worker/store/usage_maintenance.go","internal/hub/server/usage_maintenance.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+<!-- transition {"id":"worker-session-operations.dedicated-committed-handoff","from":"maintenance.claimed","to":"maintenance.claimed","actor":"worker","event":"replace-dedicated-reader","outcome":"committed-local-handoff","expect":{"localLeaseCompletesReplacement":true,"packageInstallations":1,"missedAnswerKeepsLease":true,"otherAccountReleasesShell":true},"source":["code:internal/worker/agent/usage_maintenance_codex_linux.go","scheduler:usage_maintenance","local:worker_codex_monitor","cli:worker codex-monitor","migration:worker/0021_usage_maintenance"],"test":"internal/worker/agent/codex_monitor_linux_test.go::TestDedicatedCodexMonitorLease","via":["test","worker"],"logs":[],"paths":["internal/worker/agent/codex_monitor_linux.go","internal/worker/store/usage_maintenance.go","internal/hub/server/usage_maintenance.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
 
 #### Scenario: Release the local foreground lease on cancellation
 
@@ -799,8 +808,8 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 
 #### Scenario: Clear an idle conversation once
 
-- **WHEN** a due clear reaches the managed Claude session, which has been idle for the minimum time with an empty editor
-- **THEN** the Worker types `/clear` once in the same tmux command queue as the final check of the editor and the session name, confirms the conversation start that the harness reports as its clear in the same process, keeps a local record and answers a repeated attempt from that record
+- **WHEN** a due clear reaches the managed Claude session, which has been idle for the minimum time with an empty editor, also one that shows only Claude Code's own dimmed suggestion
+- **THEN** the Worker types `/clear` once in the same tmux command queue as the final check of the editor and the session name (behind a suggestion it types the command first and sends Enter only when the editor shows exactly that command), confirms the conversation start that the harness reports as its clear in the same process, keeps a local record and answers a repeated attempt from that record
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)
 
@@ -808,8 +817,8 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 
 #### Scenario: Refuse a busy, private or different session without typing
 
-- **WHEN** the editor has a draft, a turn is running or begins while the receipt is written, a wakeup is pending, a client is attached, the session is unshared, preview-only or renamed to an unshared name before the keys, the profile is signed out or reports another login, or the request names another session or binding
-- **THEN** the Worker types nothing and answers busy, not shared, signed out or changed. A share change or hook event that arrives during the final checks waits for the store's write lock and lands after the keys
+- **WHEN** the editor has a draft, also one a person made of the suggestion right before the keys, a turn is running or begins while the receipt is written, a wakeup is pending, a client is attached, the session is unshared, preview-only or renamed to an unshared name before the keys, the profile is signed out or reports another login, or the request names another session or binding
+- **THEN** the Worker submits nothing, leaves the draft as it was and answers busy, not shared, signed out or changed. A share change or hook event that arrives during the final checks waits for the store's write lock and lands after the keys
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)
 
@@ -817,8 +826,8 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 
 #### Scenario: Leave a new or recently active conversation alone
 
-- **WHEN** the conversation has had no turn since it started, or its last lifecycle event is younger than the idle minimum
-- **THEN** the Worker answers fresh or recent without typing
+- **WHEN** the conversation has had no turn since it started, its last lifecycle event is younger than the idle minimum, Claude Code's own record of the process is missing, or its transcript cannot be read, or is missing without evidence that the conversation was never used
+- **THEN** the Worker answers fresh, recent or that a turn is needed first, without typing
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)
 

@@ -1024,11 +1024,24 @@ func (c *mapCall) decideAgain(m *policymap.Map) {
 // legacy model and for a local caller.
 func decideWriteAgain(ctx context.Context) error {
 	c := mapCallOf(ctx)
+	if c != nil && (c.link != nil && c.link.Err() != nil || closed(c.done)) {
+		c.withdrawn.Store(true)
+		return errAccessWithdrawn()
+	}
+	return decideWriteByLastMap(ctx)
+}
+
+// decideWriteByLastMap is decideWriteAgain by the last access map of the
+// connection, also when the connection has ended. It is only for the last
+// steps of a restart that already made a harness leave
+// (usageMaintenanceRun.finishing).
+func decideWriteByLastMap(ctx context.Context) error {
+	c := mapCallOf(ctx)
 	if c == nil {
 		return nil
 	}
 	d, err := policymap.Evaluate(c.maps.cur.Load(), c.rq)
-	if err != nil || c.link != nil && c.link.Err() != nil || closed(c.done) || c.shellOK && !d.ShellOK || !holdsAll(d.Actions, c.actions) {
+	if err != nil || c.shellOK && !d.ShellOK || !holdsAll(d.Actions, c.actions) {
 		c.withdrawn.Store(true)
 		return errAccessWithdrawn()
 	}

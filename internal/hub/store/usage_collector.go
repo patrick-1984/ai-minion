@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"math/rand/v2"
+	"slices"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/hub/quota"
@@ -19,9 +20,55 @@ var ErrUsageNoNativeReader = errors.New("this account has no supported native ba
 type storedUsageAccount struct {
 	ops.UsageAccount
 	Trends           []quota.Trend `json:"quota_trends,omitempty"`
+	Native           *nativeAnswer `json:"native_answer,omitempty"`
+	Arrivals         []arrival     `json:"arrivals,omitempty"`
 	LoginLabel       string        `json:"login_label,omitempty"`
 	UltraRetryAt     int64         `json:"ultra_retry_at,omitempty"`
 	UltraInventoryAt int64         `json:"ultra_inventory_at,omitempty"`
+}
+
+// nativeAnswer is what the provider itself said last about each window. The
+// windows of the account can come from a session instead, and an answer
+// without a date must be recognised as a repetition of the one before it,
+// whatever sessions reported in between.
+type nativeAnswer struct {
+	Plan    string            `json:"plan,omitempty"`
+	Windows []ops.UsageWindow `json:"windows"`
+}
+
+// arrival is when a measurement arrived first whose own date (source) was
+// still to come: its Worker has a clock ahead of the Hub. Every report of that
+// Worker repeats the measurement, but it was made only once.
+type arrival struct {
+	Source int64 `json:"source"`
+	At     int64 `json:"at"`
+}
+
+// arrivedBy is [ops.UsageAccount.ArrivedBy] for an account of which some
+// measurements arrived before. It returns the arrivals to keep: every one this
+// report still carries, and the latest of the others.
+func arrivedBy(a ops.UsageAccount, before []arrival, now time.Time) (ops.UsageAccount, []arrival) {
+	const kept = 16
+	out, arrivals := a.ArrivedBy(now), slices.Clone(before)
+	var carried []arrival
+	out.Windows = slices.Clone(out.Windows)
+	for i, w := range a.Windows {
+		if w.MeasuredAt <= 0 || w.MeasuredAt > a.ObservedAt {
+			continue
+		}
+		known := slices.IndexFunc(arrivals, func(b arrival) bool { return b.Source == w.MeasuredAt })
+		if known < 0 && w.MeasuredAt > now.UnixMilli() {
+			known, arrivals = len(arrivals), append(arrivals, arrival{w.MeasuredAt, now.UnixMilli()})
+		}
+		if known >= 0 {
+			out.Windows[i].MeasuredAt = arrivals[known].At
+			if !slices.Contains(carried, arrivals[known]) {
+				carried = append(carried, arrivals[known])
+			}
+		}
+	}
+	arrivals = slices.DeleteFunc(arrivals, func(b arrival) bool { return slices.Contains(carried, b) })
+	return out, append(arrivals[max(0, len(arrivals)-kept):], carried...)
 }
 
 // A positive UltraRetryAt dates an explicit native profile. UltraInventoryAt
@@ -80,6 +127,7 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 			login = old.Label
 		}
 	}
+	a, arrivals := arrivedBy(a, old.Arrivals, now)
 	ultraRetryAt, ultraInventoryAt := old.UltraRetryAt, old.UltraInventoryAt
 	if claudeProfile && ultraRetryAt != ultraRetryConsumed {
 		ultraRetryAt, ultraInventoryAt = 0, 0
@@ -106,24 +154,39 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	}
 	// Date each returned window before combining it with older ones.
 	// An unrelated or repeated reading cannot restore a carried limit.
-	incoming := a
-	ops.DateClaudeWindows(&a, &old.UsageAccount, boundSource)
+	incoming, prior, native := a, old.UsageAccount, old.Native
+	if native == nil && len(old.Windows) > 0 && a.Provider == "Anthropic" && a.AuthMode == "subscription" {
+		// Stored by an earlier Hub, which kept no answer apart. This report,
+		// whoever made it, can replace the last trace of that answer.
+		if native, err = earlierNativeAnswer(ctx, tx, workerID, old.UsageAccount); err != nil {
+			return err
+		}
+	}
+	if a.Source == "claude-usage" && native != nil {
+		prior.Source, prior.Plan, prior.Windows = a.Source, native.Plan, native.Windows
+	}
+	ops.DateClaudeWindows(&a, &prior, boundSource)
 	if a.Source == "claude-usage" {
 		measurement = a
+		answer := nativeAnswer{Plan: a.Plan, Windows: a.Windows}
+		if native != nil && native.Plan == a.Plan {
+			answer.Windows = ops.LatestUsageWindows(now, native.Windows, a.Windows)
+		}
+		native = &answer
 	}
-	// Status-line limits merge per window with the stored reading of this
-	// Worker (the later reset wins, then the higher percentage) instead of
-	// the latest write replacing it: sessions re-send old readings.
+	// The limits merge per window with the stored reading of this Worker,
+	// by the time each was measured, instead of the latest write replacing
+	// it: sessions re-send old readings.
 	merged := false
 	if stored != "" && ops.MergeableUsageAccounts(old.UsageAccount, a) {
-		a.Windows = ops.MergeUsageWindows(now, a.Windows, old.Windows)
+		a.Windows = ops.MergeUsageWindows(now, a.Windows, old.DatedWindows())
 		a.ObservedAt = max(a.ObservedAt, old.ObservedAt)
 		merged = true
 	}
 	// Keep bounded checkpoints and a smoothed rate for each cycle under the
 	// same ownership, source selection and retention as the account itself.
 	trends := quota.Record(old.UsageAccount, old.Trends, incoming, a, now.UnixMilli())
-	b, err := json.Marshal(storedUsageAccount{UsageAccount: a, LoginLabel: login, Trends: trends, UltraRetryAt: ultraRetryAt, UltraInventoryAt: ultraInventoryAt})
+	b, err := json.Marshal(storedUsageAccount{UsageAccount: a, LoginLabel: login, Trends: trends, Native: native, Arrivals: arrivals, UltraRetryAt: ultraRetryAt, UltraInventoryAt: ultraInventoryAt})
 	if err != nil {
 		return err
 	}
@@ -195,6 +258,28 @@ const automaticReaderGrace = 15 * time.Second
 // Its fallback paths never ask an older Worker to probe an unknown profile.
 func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, now time.Time, claude bool) (lease UsageLease, err error) {
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
+		// A session chosen as the only source that has ended, that shows only
+		// its shell, or that has signed in to another account, reports
+		// nothing any more. After a while the account returns to its native
+		// readers, unless it names the account again: a report that leaves the
+		// account out proves neither. The Worker was part of that choice and may have no login
+		// or session left to read it with, so it does not stay chosen on its
+		// own.
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors AS c SET source_lost_at=CASE source_lost_at WHEN 0 THEN ?1 ELSE 0 END
+			WHERE preferred_session<>'' AND EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=c.preferred_session
+				AND CASE source_lost_at WHEN 0 THEN s.ended_at IS NOT NULL OR coalesce(json_extract(s.body,'$.harness'),'')=''
+				  OR coalesce(json_extract(s.body,'$.account_id'),'') NOT IN ('',c.account_id)
+				 ELSE s.ended_at IS NULL AND coalesce(json_extract(s.body,'$.account_id'),'')=c.account_id END)`, now.UnixMilli()); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors AS c SET preferred_session='',preferred_worker=NULL,status='waiting',source_lost_at=0
+			WHERE preferred_session<>'' AND lease_id=''
+			AND EXISTS(SELECT 1 FROM usage_accounts a WHERE a.worker_id=?1 AND a.account_id=c.account_id AND a.can_poll=1)
+			AND (source_lost_at BETWEEN 1 AND ?2 OR NOT EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=c.preferred_session
+				AND (s.ended_at>?2 OR s.ended_at IS NULL)))`,
+			workerID, now.Add(-ops.UsageMeterMaxAge).UnixMilli()); err != nil {
+			return err
+		}
 		var account, provider string
 		// The early retry applies only to the same Worker's rejected profile.
 		// Keep the shared deadline intact for every other source.
@@ -238,13 +323,15 @@ func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, n
 }
 
 // CompleteUsagePoll never revives a replaced lease or writes a report from
-// an enrollment that changed owner. Retry-After is a lower bound.
+// an enrollment that changed owner. Retry-After is a lower bound. The Worker's
+// clock may be ahead of the Hub as far as in any other report.
 func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.UsageAccount, status string, retryAfter time.Duration, now time.Time) error {
 	if a != nil {
-		r := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: now.UnixMilli(), Accounts: []ops.UsageAccount{*a}}
+		r := ops.UsageReport{Version: ops.UsageVersion, ObservedAt: max(now.UnixMilli(), a.ObservedAt), Accounts: []ops.UsageAccount{*a}}
 		if err := r.Check(now); err != nil {
 			return err
 		}
+		a = new(a.ArrivedBy(now))
 		if a.ID != lease.AccountID || a.Provider != lease.Provider {
 			return ErrNotFound
 		}
@@ -260,14 +347,21 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 	return s.Tx(ctx, func(tx *sql.Tx) error {
 		var failures int
 		var probeAt, leaseUntil int64
-		err := tx.QueryRowContext(ctx, `SELECT failures,last_probe,lease_until FROM usage_collectors c JOIN workers w ON w.id=c.active_worker
-			WHERE c.account_id=? AND lease_id=? AND w.id=? AND w.owner_id=? AND w.approval='approved'`,
-			lease.AccountID, lease.ID, lease.WorkerID, lease.OwnerID).Scan(&failures, &probeAt, &leaseUntil)
+		var reader bool
+		err := tx.QueryRowContext(ctx, `SELECT failures,last_probe,lease_until,
+			EXISTS(SELECT 1 FROM usage_accounts a WHERE a.worker_id=w.id AND a.account_id=c.account_id AND a.can_poll=1)
+			FROM usage_collectors c JOIN workers w ON w.id=c.active_worker
+			WHERE c.account_id=? AND lease_id=? AND lease_until>? AND w.id=? AND w.owner_id=? AND w.approval='approved'`,
+			lease.AccountID, lease.ID, now.UnixMilli(), lease.WorkerID, lease.OwnerID).Scan(&failures, &probeAt, &leaseUntil, &reader)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if a != nil && !reader {
+			// A newer inventory found this login gone from the Worker.
+			a, status = nil, "unavailable"
 		}
 		// The receipt dates only what the provider returned in this check.
 		// Account saving may carry an omitted window or retain an old date.
@@ -387,7 +481,7 @@ func (s *Store) SetUsageCollector(ctx context.Context, workers []ops.WorkerInfo,
 		}
 		r, err := tx.ExecContext(ctx, `WITH target(w,s,start,native,now) AS (VALUES(?,?,?,?,?))
 		 UPDATE usage_collectors SET
-		 preferred_worker=nullif(target.w,''),preferred_session=target.s,
+		 preferred_worker=nullif(target.w,''),preferred_session=target.s,source_lost_at=0,
 		 lease_id=CASE WHEN coalesce(preferred_worker,'')=target.w AND preferred_session=target.s THEN lease_id ELSE '' END,
 		 lease_until=CASE WHEN coalesce(preferred_worker,'')=target.w AND preferred_session=target.s THEN lease_until ELSE 0 END,
 		 requested=max(requested,target.start),

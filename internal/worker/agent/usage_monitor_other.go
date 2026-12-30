@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
@@ -16,14 +17,17 @@ type monitorProcess struct {
 }
 
 func (monitorProcess) binding(term.Session, term.PaneRef, string) string { return "" }
+func (monitorProcess) seat(term.Session, term.PaneRef, string) string    { return "" }
+func (monitorProcess) conversation(string) string                        { return "" }
 
 func readMonitorProcess(string, int) (monitorProcess, string) { return monitorProcess{}, "unsupported" }
-func monitorExporterEnabled(monitorProcess) bool              { return false }
 
 func nativeMonitorStatus(context.Context, ops.UsageMonitorTarget, monitorProcess) string {
 	return "unsupported"
 }
 
-func runClaudeMonitor(context.Context, monitorProcess, ops.UsageMonitorTarget, func() string) (ops.Outcome, string) {
+func (monitorProcess) loginWritten() time.Time { return time.Time{} }
+
+func runClaudeMonitor(context.Context, monitorProcess, ops.UsageMonitorTarget, func() string, func() string) (ops.Outcome, string) {
 	return ops.OutcomeFailedNotSent, "unsupported"
 }

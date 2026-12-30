@@ -156,11 +156,11 @@ func TestClaudeStartCommandKeepsModelAndEffort(t *testing.T) {
 		return ops.Screen{Lines: []string{"header", "", "──── wb-5 ─", "❯\u00a0", "─────", status, "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents"}}
 	}
 	for status, want := range map[string]claudeStartOptions{
-		"  Haiku 5.5 medium · wb-5": {model: "haiku", effort: "medium"},
-		"  Opus 5.5 medium · wb-5":  {model: "opus", effort: "medium"},
-		"  Haiku 5.5 medium · nh":   {model: "haiku", effort: "medium"},
-		"  Sonnet 5 xhigh · a b":    {model: "sonnet", effort: "xhigh"},
-		"  Fable 5.2 max · x":       {model: "fable", effort: "max"},
+		"  Haiku 5.5 medium · wb-5": {model: "haiku", version: "5.5", effort: "medium"},
+		"  Opus 5.5 medium · wb-5":  {model: "opus", version: "5.5", effort: "medium"},
+		"  Haiku 5.5 medium · nh":   {model: "haiku", version: "5.5", effort: "medium"},
+		"  Sonnet 5 xhigh · a b":    {model: "sonnet", version: "5", effort: "xhigh"},
+		"  Fable 5.2 max · x":       {model: "fable", version: "5.2", effort: "max"},
 	} {
 		if got, ok := claudeStatusOptions(screen(status), 3); !ok || got != want {
 			t.Errorf("status row %q = %+v, %v", status, got, ok)
@@ -206,9 +206,7 @@ func TestClaudeStartCommandKeepsModelAndEffort(t *testing.T) {
 		script string
 		keeps  claudeStartOptions
 	}{
-		"another model":      {strings.Replace(script, "--resume", "--model opus --effort medium --resume", 1), keeps},
-		"another effort":     {strings.Replace(script, "--resume", "--model haiku --effort high --resume", 1), keeps},
-		"only the model":     {strings.Replace(script, "--resume", "--model haiku --resume", 1), keeps},
+		"a quoted model":     {strings.Replace(script, "--resume", "--model \"opus\" --effort medium --resume", 1), keeps},
 		"unknown model":      {script, claudeStartOptions{model: "nova;id", effort: "medium"}},
 		"unknown effort":     {script, claudeStartOptions{model: "haiku", effort: "extreme"}},
 		"model without both": {script, claudeStartOptions{model: "haiku"}},
@@ -217,6 +215,30 @@ func TestClaudeStartCommandKeepsModelAndEffort(t *testing.T) {
 		if words, ok := (paneRespawn{id: named, argv0: "bash", script: tc.script}).restarting("claude", named, tc.keeps, claudeResumeOf); ok {
 			t.Errorf("%s: accepted as %q", name, words)
 		}
+	}
+	// The person chose another model or effort since the start command was
+	// written (by a launcher or by an earlier restart): the session's own
+	// values take their place, wherever they stood, and nothing else changes.
+	for name, old := range map[string]string{
+		"another model before":  "--model opus --effort medium --resume " + named,
+		"another effort before": "--model haiku --effort high --resume " + named,
+		"only the model":        "--model haiku --resume " + named,
+		"only the effort":       "--effort=high --resume " + named,
+		"another model after":   "--resume " + named + " --model opus --effort medium",
+		"with equals signs":     "--effort=max --resume " + named + " --model=claude-opus-5-5",
+	} {
+		stale := paneRespawn{id: named, argv0: "bash", script: strings.Replace(script, "--resume "+named, old, 1)}
+		if words, ok := stale.restarting("claude", named, keeps, claudeResumeOf); !ok || len(words) != 1 || words[0] != want {
+			t.Errorf("%s: start command = %q, %v; want %q", name, words, ok, want)
+		}
+		if words, ok := stale.restarting("claude", held, keeps, claudeResumeOf); !ok || len(words) != 1 || words[0] != strings.ReplaceAll(want, named, held) {
+			t.Errorf("%s, another conversation: start command = %q, %v", name, words, ok)
+		}
+	}
+	// A pinned id of the family the session uses stays as it is.
+	pinned := strings.Replace(want, "--model haiku", "--model claude-haiku-5-5", 1)
+	if words, ok := (paneRespawn{id: named, argv0: "bash", script: pinned}).restarting("claude", named, keeps, claudeResumeOf); !ok || words != nil {
+		t.Errorf("a pinned model of the same family = %q, %v", words, ok)
 	}
 	// The resume id written with "=": the words still follow it.
 	equals := paneRespawn{id: named, argv0: "bash", script: "claude --resume=" + named + "; exec bash -l"}

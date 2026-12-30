@@ -147,12 +147,32 @@ func monitorPredicate(pane term.PaneRef, sid string, cursor ops.Cursor, row, una
 // cursor's row: row is the text of screen row at (zero-based), the cursor
 // stands where cursor says.
 func monitorPredicateAt(pane term.PaneRef, sid string, cursor ops.Cursor, row string, at int, unattended string) string {
+	return monitorPredicateText(pane, sid, cursor, row, at, unattended, false)
+}
+
+// monitorPredicateText is monitorPredicateAt; with start the editor row only
+// has to begin with row.
+func monitorPredicateText(pane term.PaneRef, sid string, cursor ops.Cursor, row string, at int, unattended string, start bool) string {
 	// The modern single-row editor draws its own caret; its physical
 	// position is still maintained by tmux, with the hardware caret hidden
 	// or (newer releases) shown. Older editors always show it.
 	cursorFlag := "#{==:#{cursor_flag},1}"
-	if strings.HasPrefix(row, "❯\u00a0") {
+	if strings.HasPrefix(row, monitorPrompt) {
 		cursorFlag = "#{||:#{==:#{cursor_flag},0},#{==:#{cursor_flag},1}}"
+	}
+	// C/r searches visible rows and yields the first match as a 1-based
+	// index, or zero. Check the exact editor row in the tmux command queue.
+	end := "$"
+	if start {
+		end = ""
+	}
+	editor := fmt.Sprintf("#{==:#{C/r:^%s%s},%d}", formatEscape(regexp.QuoteMeta(row)), end, at+1)
+	if row == term.MonitorSuggestedRow {
+		// The suggestion itself is not named here: a process list shows this
+		// text. harnessCommand finds out what replaced it since. No other row
+		// may look like an editor with a command, which its checks look for.
+		command := "#{C/r:^" + monitorPrompt + "/}"
+		editor = fmt.Sprintf("#{||:#{==:%s,0},#{==:%s,%d}}", command, command, at+1)
 	}
 	conditions := []string{
 		keepPredicate(pane),
@@ -164,9 +184,7 @@ func monitorPredicateAt(pane term.PaneRef, sid string, cursor ops.Cursor, row st
 		cursorFlag,
 		fmt.Sprintf("#{==:#{cursor_x},%d}", cursor.Col),
 		fmt.Sprintf("#{==:#{cursor_y},%d}", cursor.Row),
-		// C/r searches visible rows and yields the first match as a 1-based
-		// index, or zero. Check the exact editor row in the tmux command queue.
-		fmt.Sprintf("#{==:#{C/r:^%s$},%d}", formatEscape(regexp.QuoteMeta(row)), at+1),
+		editor,
 	}
 	// Older tmux versions bound nested format expansion at ten levels.
 	// Each comparison yields one boolean. A false or absent value fails.
@@ -176,7 +194,7 @@ func monitorPredicateAt(pane term.PaneRef, sid string, cursor ops.Cursor, row st
 // ConfirmUsageMonitorIdle checks the same terminal restrictions as the
 // maintenance handoff. It performs no terminal input.
 func (h *Host) ConfirmUsageMonitorIdle(ctx context.Context, pane term.PaneRef, sid string, cursor ops.Cursor, row string) bool {
-	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) ||
+	if !h.UsageMonitorInputSupported() || sid == "" || !monitorRow(row) ||
 		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
 		return false
 	}
@@ -224,61 +242,20 @@ func (h *Host) ExitUsageMonitor(ctx context.Context, pane term.PaneRef, sid, nam
 	return h.harnessCommand(ctx, pane, sid, name, cursor, row, "", "/exit")
 }
 
-// harnessCommand sends one fixed command and Enter under the composer
-// predicate and an optional further condition.
-func (h *Host) harnessCommand(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row, also, command string) error {
-	if !h.UsageMonitorInputSupported() || sid == "" || row == "" || hasControl(row) ||
-		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 || command != "/restart" && command != "/exit" {
-		return term.ErrPaneChanged
-	}
-	tgt, err := h.paneTarget(pane)
-	if err != nil {
-		return err
-	}
-	quoted, err := quoteCommandArg(tgt)
-	if err != nil {
-		return err
-	}
-	okToken, err := newToken("ok")
-	if err != nil {
-		return err
-	}
-	refusedToken, err := newToken("refused")
-	if err != nil {
-		return err
-	}
-	composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
-	want := "111"
-	if also != "" {
-		want += "1"
-	}
-	if name != "" {
-		also += "#{==:#{session_name}," + formatEscape(name) + "}"
-		want += "1"
-	}
-	predicate := "#{==:" + composer + also + "#{==:#{window_panes},1}#{==:#{session_windows},1}," + want + "}"
-	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
-		"send-keys -t "+quoted+" -l "+command+" ; send-keys -t "+quoted+" Enter ; display-message -p "+okToken,
-		"display-message -p "+refusedToken)
-	if lines := strings.Fields(string(out)); len(lines) > 0 {
-		switch lines[len(lines)-1] {
-		case okToken:
-			return nil
-		case refusedToken:
-			return term.ErrPaneChanged
-		}
-	}
-	return errors.New("tmux did not confirm the harness restart command")
+// monitorPrompt is the prompt of Claude Code's current editor. Messages
+// already sent are shown with an ordinary space instead.
+const monitorPrompt = "❯\u00a0"
+
+// monitorRow reports whether row can be checked as an editor row.
+func monitorRow(row string) bool {
+	return row == term.MonitorSuggestedRow || row != "" && !hasControl(row)
 }
 
-// ClearUsageMonitor accepts only Claude's fixed local clear command. Like
-// [Host.RestartUsageMonitor], the check of its empty composer on a detached,
-// single-pane window runs in the same tmux command queue as the keys, with no
-// intervening Worker write or pane lookup. The session must still have the
-// name whose sharing the Worker checked: a rename can change that decision.
-// A refusal sends nothing.
-func (h *Host) ClearUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
-	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || row == "" || hasControl(row) ||
+// harnessCommand sends one of Claude Code's fixed local commands and Enter
+// under the composer predicate and an optional further condition. A name that
+// is not empty binds the keys to the session of that name.
+func (h *Host) harnessCommand(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row, also, command string) error {
+	if !h.UsageMonitorInputSupported() || sid == "" || !monitorRow(row) || hasControl(name) ||
 		checkPaneID(pane.ID) != nil || hasControl(pane.Command) || pane.PID <= 0 {
 		return term.ErrPaneChanged
 	}
@@ -290,29 +267,99 @@ func (h *Host) ClearUsageMonitor(ctx context.Context, pane term.PaneRef, sid, na
 	if err != nil {
 		return err
 	}
-	okToken, err := newToken("ok")
-	if err != nil {
+	if name != "" {
+		name = "#{==:#{session_name}," + formatEscape(name) + "}"
+	}
+	guard := func(composer, also string) string {
+		want := 3
+		for _, condition := range []string{also, name} {
+			if condition != "" {
+				want++
+			}
+		}
+		return "#{==:" + composer + also + name + "#{==:#{window_panes},1}#{==:#{session_windows},1}," + strings.Repeat("1", want) + "}"
+	}
+	unattended := h.unattendedCondition(ctx, tgt)
+	open := guard(monitorPredicate(pane, sid, cursor, row, unattended), also)
+	const what = "harness command"
+	if row != term.MonitorSuggestedRow {
+		return h.sendGuarded(ctx, tgt, open, "send-keys -t "+quoted+" -l "+command+" ; send-keys -t "+quoted+" Enter", what)
+	}
+
+	// Behind a suggestion the screen cannot prove in one step that the editor
+	// is empty: a draft of the same characters looks the same to tmux. The
+	// command is typed alone. A suggestion gives way to it; a draft stays
+	// behind it, and then Enter is not sent.
+	if err := h.sendGuarded(ctx, tgt, open, "send-keys -t "+quoted+" -l "+command, what); err != nil {
 		return err
 	}
-	refusedToken, err := newToken("refused")
-	if err != nil {
-		return err
-	}
-	composer := monitorPredicate(pane, sid, cursor, row, h.unattendedCondition(ctx, tgt))
-	named := "#{==:#{session_name}," + formatEscape(name) + "}"
-	predicate := "#{==:" + composer + named + "#{==:#{window_panes},1}#{==:#{session_windows},1},1111}"
-	out, _ := h.runKeepOutput(ctx, nil, "if-shell", "-F", "-t", tgt, predicate,
-		"send-keys -t "+quoted+" -l /clear ; send-keys -t "+quoted+" Enter ; display-message -p "+okToken,
-		"display-message -p "+refusedToken)
-	if lines := strings.Fields(string(out)); len(lines) > 0 {
-		switch lines[len(lines)-1] {
-		case okToken:
-			return nil
-		case refusedToken:
-			return term.ErrPaneChanged
+	typed, typedRow := ops.Cursor{Row: cursor.Row, Col: cursor.Col + len(command)}, monitorPrompt+command
+	submit := guard(monitorPredicate(pane, sid, typed, typedRow, unattended), "")
+	for until := time.Now().Add(usageMonitorCommandShown); ctx.Err() == nil && time.Now().Before(until); {
+		select {
+		case <-time.After(usageMonitorCommandPause):
+		case <-ctx.Done():
+			continue
+		}
+		// Only an explicit refusal proves that Enter was not queued.
+		if err := h.sendGuarded(ctx, tgt, submit, "send-keys -t "+quoted+" Enter", what); !errors.Is(err, term.ErrPaneChanged) {
+			return err
 		}
 	}
-	return errors.New("tmux did not confirm the harness clear command")
+	return h.withdrawCommand(ctx, tgt, quoted, command, func(at ops.Cursor, editor string) string {
+		// Someone may be typing by now: only the place of the command counts.
+		return guard(monitorPredicateText(pane, sid, at, editor, at.Row, "1", true), "")
+	}, cursor)
+}
+
+// withdrawCommand takes a command that was typed and not submitted out of the
+// editor again: as many characters as were typed, in one batch, while the
+// command stands at the start of the editor with the cursor right behind it.
+// Whatever follows it, a person's draft, stays. ErrPaneChanged: nothing of
+// the command is left. Any other error leaves the outcome unknown.
+func (h *Host) withdrawCommand(ctx context.Context, tgt, quoted, command string, guard func(ops.Cursor, string) string, cursor ops.Cursor) error {
+	clean, stop := context.WithTimeout(context.WithoutCancel(ctx), usageMonitorDraftRemoval)
+	defer stop()
+	typed := ops.Cursor{Row: cursor.Row, Col: cursor.Col + len(command)}
+	for erased := false; ; {
+		if !erased {
+			switch err := h.sendGuarded(clean, tgt, guard(typed, monitorPrompt+command),
+				"send-keys -t "+quoted+strings.Repeat(" BSpace", len(command)), "removal of the harness command"); {
+			case err == nil:
+				erased = true
+			case !errors.Is(err, term.ErrPaneChanged):
+				return err
+			}
+		} else if out, err := h.runKeepOutput(clean, nil, "display-message", "-p", "-t", tgt, guard(cursor, term.MonitorSuggestedRow)); err == nil && strings.TrimSpace(string(out)) == "1" {
+			return term.ErrPaneChanged
+		}
+		select {
+		case <-clean.Done():
+			return errors.New("the harness command may still be in the editor")
+		case <-time.After(usageMonitorCommandPause):
+		}
+	}
+}
+
+const (
+	// usageMonitorCommandPause is the time between looks at the editor after
+	// a command was typed into it.
+	usageMonitorCommandPause = 150 * time.Millisecond
+	// usageMonitorCommandShown bounds the wait for the editor to show it.
+	usageMonitorCommandShown = 2 * time.Second
+)
+
+// ClearUsageMonitor accepts only Claude's fixed local clear command. Like
+// [Host.RestartUsageMonitor], the check of its empty composer on a detached,
+// single-pane window runs in the same tmux command queue as the keys, with no
+// intervening Worker write or pane lookup. The session must still have the
+// name whose sharing the Worker checked: a rename can change that decision.
+// A refusal sends nothing.
+func (h *Host) ClearUsageMonitor(ctx context.Context, pane term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+	if name == "" {
+		return term.ErrPaneChanged
+	}
+	return h.harnessCommand(ctx, pane, sid, name, cursor, row, "", "/clear")
 }
 
 // UsageMonitorDetached checks the detached, single-pane boundary for a
@@ -516,14 +563,43 @@ func (h *Host) sendGuarded(ctx context.Context, tgt, predicate, command, what st
 // be literal words (term.LiteralLineValid); the caller builds it from a
 // verified launcher and options. A refusal sends nothing.
 func (h *Host) ResumeUsageMonitorShell(ctx context.Context, shell term.PaneRef, sid, name, line string) error {
-	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || line == "" || hasControl(line) ||
-		!term.LiteralLineValid(line) ||
-		checkPaneID(shell.ID) != nil || shell.Command == "" || hasControl(shell.Command) || shell.PID <= 0 {
+	if line == "" || hasControl(line) || !term.LiteralLineValid(line) {
 		return term.ErrPaneChanged
+	}
+	_, predicate, err := h.monitorShellGuard(ctx, shell, sid, name)
+	if err != nil {
+		return err
+	}
+	return h.sendGuardedLine(ctx, shell, predicate, line, "harness start command")
+}
+
+// EmptyUsageMonitorShell presses Ctrl-U in the shell that
+// [Host.ResumeUsageMonitorShell] types into, under the same guards. At a
+// prompt it takes out what the editor already holds and nobody typed for this
+// (bash's Ctrl-O puts the next line of the history there); a question that
+// reads one key takes it instead of the first character of the line.
+func (h *Host) EmptyUsageMonitorShell(ctx context.Context, shell term.PaneRef, sid, name string) error {
+	tgt, predicate, err := h.monitorShellGuard(ctx, shell, sid, name)
+	if err != nil {
+		return err
+	}
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	return h.sendGuarded(ctx, tgt, predicate, "send-keys -t "+quoted+" C-u", "empty command line")
+}
+
+// monitorShellGuard is the target and the predicate for keys into the shell
+// that a monitored harness left.
+func (h *Host) monitorShellGuard(ctx context.Context, shell term.PaneRef, sid, name string) (string, string, error) {
+	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) ||
+		checkPaneID(shell.ID) != nil || shell.Command == "" || hasControl(shell.Command) || shell.PID <= 0 {
+		return "", "", term.ErrPaneChanged
 	}
 	tgt, err := h.paneTarget(shell)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	conditions := []string{
 		keepPredicate(shell), "#{==:#{session_id}," + formatEscape(sid) + "}",
@@ -531,8 +607,7 @@ func (h *Host) ResumeUsageMonitorShell(ctx context.Context, shell term.PaneRef, 
 		h.unattendedCondition(ctx, tgt), "#{==:#{window_linked},0}", "#{==:#{window_panes},1}", "#{==:#{session_windows},1}",
 		"#{==:#{window_active},1}", "#{==:#{pane_active},1}", "#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
 	}
-	predicate := "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
-	return h.sendGuardedLine(ctx, shell, predicate, line, "harness start command")
+	return tgt, "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}", nil
 }
 
 // quoteLiteralArg quotes a value for a tmux command string like

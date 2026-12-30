@@ -29,22 +29,18 @@ import (
 
 type monitorChangingHost struct {
 	*tmux.Host
-	listUsage     func(context.Context) ([]term.Session, error)
-	beforeConfirm func(context.Context, term.PaneRef)
+	listUsage       func(context.Context) ([]term.Session, error)
+	beforeInventory func(context.Context)
 }
 
 func (h *monitorChangingHost) ListUsageSessions(ctx context.Context) ([]term.Session, error) {
+	if h.beforeInventory != nil {
+		h.beforeInventory(ctx)
+	}
 	if h.listUsage != nil {
 		return h.listUsage(ctx)
 	}
 	return h.Host.ListUsageSessions(ctx)
-}
-
-func (h *monitorChangingHost) ConfirmUsageMonitorIdle(ctx context.Context, p term.PaneRef, sid string, c ops.Cursor, row string) bool {
-	if h.beforeConfirm != nil {
-		h.beforeConfirm(ctx, p)
-	}
-	return h.Host.ConfirmUsageMonitorIdle(ctx, p, sid, c, row)
 }
 
 // A process umask of 0002 otherwise leaves the test home writable by
@@ -156,20 +152,21 @@ func TestUsageMonitorTmux(t *testing.T) {
 	cases := []monitorCase{
 		{name: "verified_and_once", outcome: ops.OutcomeDelivered},
 		{name: "private_link", action: "private", outcome: ops.OutcomeDelivered},
-		{name: "private_stream_reset", action: "private_stream_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
-		{name: "shared_stream_reset", action: "shared_stream_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
+		{name: "private_stream_reset", action: "private_stream_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "shared_stream_reset", action: "shared_stream_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
 		{name: "shared_pause_before_turn", action: "shared_pause", outcome: ops.OutcomeFailedNotSent, reason: "monitor_not_shared"},
 		{name: "private_pause_before_turn", action: "private_pause", outcome: ops.OutcomeFailedNotSent, reason: "monitor_not_shared"},
-		{name: "private_draft", action: "private", draft: "do not send", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
+		{name: "shared_pause_during_last_check", action: "shared_late_pause", outcome: ops.OutcomeFailedNotSent, reason: "monitor_not_shared"},
+		{name: "private_pause_during_last_check", action: "private_late_pause", outcome: ops.OutcomeFailedNotSent, reason: "monitor_not_shared"},
+		{name: "private_draft", action: "private", draft: "do not send", outcome: ops.OutcomeDelivered},
 		{name: "private_wrong_account", action: "private", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"other"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_changed"},
 		{name: "private_direct", action: "private_direct"},
 		{name: "private_preview", action: "private_preview"},
 		{name: "verified_wrap", action: "wrapped", outcome: ops.OutcomeDelivered},
 		{name: "verified_xdg_install", action: "xdg", outcome: ops.OutcomeDelivered},
 		{name: "painted_caret", change: "painted", outcome: ops.OutcomeDelivered},
-		{name: "painted_draft", change: "painted", draft: "draft", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
-		{name: "draft", draft: "unfinished owner text", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
-		{name: "editor_changes_before_turn", action: "race_editor", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
+		{name: "painted_draft", change: "painted", draft: "draft", outcome: ops.OutcomeDelivered},
+		{name: "draft", draft: "unfinished owner text", outcome: ops.OutcomeDelivered},
 		{name: "account_changes_during_preflight", action: "account_changed", outcome: ops.OutcomeFailedNotSent, reason: "monitor_changed"},
 		{name: "harness_replaced_during_preflight", action: "replace_cli", outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
 		{name: "supported_after_upgrade", action: "updated_cli", outcome: ops.OutcomeDelivered},
@@ -184,8 +181,13 @@ func TestUsageMonitorTmux(t *testing.T) {
 		{name: "quota_invalid_reset", action: "quota_invalid_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
 		{name: "quota_missing_value", action: "quota_missing_value", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
 		{name: "quota_model_window_invalid", action: "quota_model_window_invalid", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
-		{name: "quota_expired_and_unrecognized", action: "quota_expired_and_unrecognized", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_expired_and_unrecognized", action: "quota_expired_and_unrecognized", outcome: ops.OutcomeDelivered},
 		{name: "quota_missing_windows", action: "quota_missing_windows", outcome: ops.OutcomeDelivered},
+		// The members Claude Code 2.1.358 answers with, no window running.
+		{name: "quota_current_release", action: "quota_current_release", outcome: ops.OutcomeDelivered},
+		{name: "quota_running_in_list", action: "quota_running_in_list", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_percent_without_reset", action: "quota_percent_without_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
+		{name: "quota_unknown_without_reset", action: "quota_unknown_without_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
 		{name: "team_subscription_native_only", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
 		{name: "enterprise_subscription_native_only", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"enterprise"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
 		{name: "unsupported_detached_protocol", action: "unsupported_detached_protocol", outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
@@ -200,32 +202,34 @@ func TestUsageMonitorTmux(t *testing.T) {
 		{name: "session_temporarily_absent", action: "absent", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
 		{name: "session_inventory_unavailable", action: "inventory_error", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
 		{name: "process_replaced", action: "restart", outcome: ops.OutcomeFailedNotSent, reason: "monitor_changed"},
-		{name: "missing_heartbeat", action: "no_heartbeat", outcome: ops.OutcomeFailedNotSent, reason: "monitor_needs_turn"},
-		{name: "schedule_evidence_missing", action: "unknown_schedule", outcome: ops.OutcomeFailedNotSent, reason: "monitor_needs_turn"},
-		{name: "scheduled_work", action: "schedule", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
+		{name: "missing_heartbeat", action: "no_heartbeat", outcome: ops.OutcomeDelivered},
+		{name: "schedule_evidence_missing", action: "unknown_schedule", outcome: ops.OutcomeDelivered},
+		{name: "scheduled_work", action: "schedule", outcome: ops.OutcomeDelivered},
 		{name: "runtime_auth_stale", action: "auth_failure", outcome: ops.OutcomeFailedNotSent, reason: "monitor_signed_out"},
 		{name: "runtime_auth_recovered", action: "auth_recovered", outcome: ops.OutcomeDelivered},
-		{name: "runtime_auth_native_resumed", action: "auth_resumed", outcome: ops.OutcomeFailedNotSent, reason: "monitor_needs_turn"},
-		{name: "pending_runtime_auth_native_logout", action: "auth_resumed", login: `{"loggedIn":false,"authMethod":"none"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_needs_turn"},
-		{name: "pending_runtime_auth_native_account_changed", action: "auth_resumed", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"other"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_needs_turn"},
+		{name: "runtime_auth_login_renewed", action: "auth_renewed", outcome: ops.OutcomeDelivered},
+		{name: "runtime_auth_other_login_renewed", action: "auth_renewed", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"other"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_signed_out"},
+		{name: "runtime_auth_native_resumed", action: "auth_resumed", outcome: ops.OutcomeDelivered},
+		{name: "pending_runtime_auth_native_logout", action: "auth_resumed", login: `{"loggedIn":false,"authMethod":"none"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_signed_out"},
+		{name: "pending_runtime_auth_native_account_changed", action: "auth_resumed", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"other"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_changed"},
 		{name: "runtime_auth_busy", action: "auth_busy", outcome: ops.OutcomeFailedNotSent, reason: "monitor_signed_out"},
 		{name: "runtime_auth_unshared", action: "auth_unshared"},
 		{name: "wrong_routed_stamp", action: "stamp"},
-		{name: "exporter_overridden", action: "override_exporter", outcome: ops.OutcomeFailedNotSent, reason: "monitor_no_exporter"},
+		{name: "exporter_overridden", action: "override_exporter", outcome: ops.OutcomeDelivered},
 		{name: "provider_override", action: "route_override", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unsupported"},
 		{name: "shell", action: "shell", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
-		{name: "attached", action: "attached", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
-		{name: "synchronized", action: "synchronized", outcome: ops.OutcomeFailedNotSent, reason: "monitor_busy"},
+		{name: "attached", action: "attached", outcome: ops.OutcomeDelivered},
+		{name: "synchronized", action: "synchronized", outcome: ops.OutcomeDelivered},
 		{name: "preview_only", action: "preview"},
 		{name: "unshared", action: "unshared"},
 		{name: "wrong_owner", action: "owner"},
 	}
 	if legacy {
-		// In 3.0a session_attached can miss an active control client.
-		// Authentication checks are still available but no input is safe.
+		// In 3.0a session_attached can miss an active control client, so no
+		// console input is safe. The message is not console input.
 		cases = []monitorCase{
-			{name: "passive_legacy", outcome: ops.OutcomeFailedNotSent, reason: "monitor_terminal_upgrade"},
-			{name: "signed_out", login: `{"loggedIn":false,"authMethod":"none"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_terminal_upgrade"},
+			{name: "verified_and_once", outcome: ops.OutcomeDelivered},
+			{name: "signed_out", login: `{"loggedIn":false,"authMethod":"none"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_signed_out"},
 			{name: "unshared", action: "unshared"},
 			{name: "wrong_owner", action: "owner"},
 		}
@@ -362,6 +366,14 @@ cat -- "$CLAUDE_CONFIG_DIR/auth-fixture"
 						t.Fatal(err)
 					}
 				}
+				if tc.action == "auth_renewed" {
+					// The failure is a day old, the status line still repaints,
+					// and the profile has been signed in again since.
+					if _, err := st.DB().ExecContext(ctx, "UPDATE harness_events SET at=at-? WHERE kind<>'heartbeat'", (26 * time.Hour).Nanoseconds()); err != nil {
+						t.Fatal(err)
+					}
+					writeMonitorFixture(t, filepath.Join(profile, ".credentials.json"), `{"renewed":1}`, 0o600)
+				}
 				if tc.action == "auth_resumed" || tc.action == "auth_busy" {
 					kind := "turn_start"
 					if tc.action == "auth_resumed" {
@@ -421,15 +433,8 @@ cat -- "$CLAUDE_CONFIG_DIR/auth-fixture"
 				return err == nil
 			}
 			switch tc.action {
-			case "race_editor":
-				syntheticHost.beforeConfirm = func(_ context.Context, p term.PaneRef) {
-					if preflightReached() {
-						srv.SendKeys(p.ID, "!")
-						srv.WaitFor(p.ID, "\nx\n", 3*time.Second)
-					}
-				}
 			case "replace_cli":
-				syntheticHost.beforeConfirm = func(context.Context, term.PaneRef) {
+				syntheticHost.beforeInventory = func(context.Context) {
 					if preflightReached() {
 						installClaudeMonitorFixture(t, dir, dataHome, "2.1.352")
 					}
@@ -455,15 +460,14 @@ cat -- "$CLAUDE_CONFIG_DIR/auth-fixture"
 					t.Fatal(err)
 				}
 			}
-			if want := map[string]string{"passive_legacy": "terminal_upgrade", "signed_out": "signed_out", "verified_and_once": "ready", "draft": "busy", "unshared": "not_shared",
-				"missing_heartbeat": "needs_turn", "schedule_evidence_missing": "needs_turn", "scheduled_work": "busy", "runtime_auth_stale": "signed_out",
-				"runtime_auth_recovered": "ready", "runtime_auth_unshared": "signed_out", "runtime_auth_native_resumed": "needs_turn",
+			if want := map[string]string{"signed_out": "signed_out", "verified_and_once": "ready", "draft": "ready", "unshared": "not_shared",
+				"missing_heartbeat": "ready", "schedule_evidence_missing": "ready", "scheduled_work": "ready", "runtime_auth_stale": "signed_out",
+				"runtime_auth_recovered": "ready", "runtime_auth_login_renewed": "ready", "runtime_auth_other_login_renewed": "changed", "runtime_auth_unshared": "signed_out", "runtime_auth_native_resumed": "ready", "attached": "ready",
 				"pending_runtime_auth_native_logout": "signed_out", "pending_runtime_auth_native_account_changed": "changed", "request_expired": "unavailable",
 				"session_temporarily_absent": "unavailable", "session_inventory_unavailable": "unavailable", "wrong_instance": "changed", "process_replaced": "changed",
-				"runtime_auth_busy": "signed_out", "exporter_overridden": "no_exporter",
+				"runtime_auth_busy": "signed_out", "exporter_overridden": "ready",
 				"provider_override": "unsupported", "wrong_account": "changed", "ambiguous_auth": "unavailable"}[tc.name]; want != "" {
-				wantVerified := want == "terminal_upgrade" || want == "ready" || want == "busy" || want == "not_shared" || want == "no_exporter" || want == "needs_turn"
-				wantVerified = wantVerified && tc.action != "auth_resumed"
+				wantVerified := want == "ready" || want == "not_shared"
 				b, _ := json.Marshal(ops.WorkerUsageArgs{WorkerID: workerID, Monitor: &m})
 				collector := &proto.Origin{Kind: proto.OriginWorker, SourceWorkerID: workerID, SourceWorkerOwnerID: owner, SourceWorkerFP: "test-fingerprint"}
 				got, err := ex.Execute(ctx, Request{Op: ops.OpWorkerUsage, Actions: allActions, Args: b, Origin: collector, TargetWorkerID: workerID})
@@ -503,7 +507,7 @@ cat -- "$CLAUDE_CONFIG_DIR/auth-fixture"
 					var workPaused func() bool
 					if strings.HasSuffix(tc.action, "_stream_reset") {
 						onStream = func(st *fakeOpStream) {
-							syntheticHost.beforeConfirm = func(ctx context.Context, _ term.PaneRef) {
+							syntheticHost.beforeInventory = func(ctx context.Context) {
 								if !preflightReached() {
 									return
 								}
@@ -517,6 +521,12 @@ cat -- "$CLAUDE_CONFIG_DIR/auth-fixture"
 					}
 					if strings.HasSuffix(tc.action, "_pause") {
 						workPaused = preflightReached
+					}
+					if strings.HasSuffix(tc.action, "_late_pause") {
+						// The pause arrives while the last check lists the sessions.
+						paused := false
+						workPaused = func() bool { return paused }
+						syntheticHost.beforeInventory = func(context.Context) { paused = paused || preflightReached() }
 					}
 					return usageMonitorStreamCall(t, ex, owner, args, onStream, workPaused)
 				}
@@ -536,7 +546,7 @@ cat -- "$CLAUDE_CONFIG_DIR/auth-fixture"
 			if res := write(); res.Outcome != tc.outcome || res.Reason != tc.reason || res.Forceable || res.Pane != nil {
 				t.Fatalf("write result = %+v, want %s/%s", res, tc.outcome, tc.reason)
 			}
-			if tc.action != "shell" && tc.action != "race_editor" && srv.Capture(socketTarget) != before {
+			if tc.action != "shell" && srv.Capture(socketTarget) != before {
 				t.Fatal("the isolated refresh changed the interactive pane")
 			}
 			if tc.outcome == ops.OutcomeDelivered {
@@ -554,6 +564,39 @@ cat -- "$CLAUDE_CONFIG_DIR/auth-fixture"
 				t.Fatalf("monitor typed into the conversation: %q", out)
 			}
 		})
+	}
+}
+
+// What a quota reply says about running windows decides whether the paid
+// message may be sent. Claude Code adds members with every other release.
+func TestClaudeMonitorQuotaUnmeasured(t *testing.T) {
+	now := time.Now()
+	past, ahead := now.Add(-time.Hour).UTC().Format(time.RFC3339), now.Add(time.Hour).UTC().Format(time.RFC3339)
+	current, old := now.Add(-time.Minute).UTC().Format(time.RFC3339), now.Add(-8*24*time.Hour).UTC().Format(time.RFC3339)
+	for _, tc := range []struct {
+		name, limits string
+		unmeasured   bool
+	}{
+		{"nothing", `null`, true},
+		{"empty members", `{"five_hour":null,"seven_day":null,"cinder_cove":null,"model_scoped":[],"limits":[]}`, true},
+		{"harmless metadata", `{"tier":"standard","meter":{"warning":75},"severity":2,"flags":[1,2,3],"spend":{"used":{"amount_minor":900},"limit":null}}`, true},
+		{"zero and null values", `{"limits":[{"kind":"weekly_all","percent":0,"resets_at":null}],"extra_usage":{"utilization":null},"other":{"used_percentage":0}}`, true},
+		{"paid extra usage", `{"five_hour":null,"seven_day":null,"extra_usage":{"is_enabled":true,"utilization":14},"spend":{"percent":14}}`, true},
+		{"extra usage with a running reset", `{"extra_usage":{"utilization":14,"resets_at":"` + ahead + `"}}`, false},
+		{"expired entry", `{"limits":[{"kind":"weekly_all","percent":81,"resets_at":"` + past + `","models":[{"percent":5}]}]}`, true},
+		{"breakdown of a week that is over", `{"seven_day_breakdown":{"as_of":"` + old + `","rows":[{"key":"chat","percent":2}]}}`, true},
+		{"breakdown of a window that is over", `{"seven_day":{"utilization":81,"resets_at":"` + past + `"},"seven_day_breakdown":{"as_of":"` + current + `","rows":[{"percent":2}]}}`, true},
+		{"breakdown of this week", `{"seven_day_breakdown":{"as_of":"` + current + `","rows":[{"key":"chat","percent":2}]}}`, false},
+		{"list entry without a reset", `{"limits":[{"kind":"weekly_all","percent":81,"resets_at":null}]}`, false},
+		{"expired beside running", `{"limits":[{"percent":100,"resets_at":"` + past + `"},{"percent":4}]}`, false},
+		{"unknown utilization", `{"new_cycle":{"utilization":90}}`, false},
+		{"unknown used percentage", `{"new_cycle":{"detail":[{"used_percentage":0.4}]}}`, false},
+		{"another spelling", `{"newCycle":{"usedPercent":12}}`, false},
+		{"running without a percentage", `{"new_cycle":{"resets_at":"` + ahead + `"}}`, false},
+	} {
+		if got := claudeMonitorQuotaUnmeasured(json.RawMessage(tc.limits), now); got != tc.unmeasured {
+			t.Errorf("%s: unmeasured = %t, want %t", tc.name, got, tc.unmeasured)
+		}
 	}
 }
 
@@ -728,6 +771,10 @@ while IFS= read -r line; do
         quota_missing_value) limits='{"five_hour":{"resets_at":"2000-12-01T04:30:00Z"}}' ;;
         quota_model_window_invalid) limits='{"model_scoped":[{"utilization":30,"resets_at":"2000-12-01T04:30:00Z"}]}' ;;
         quota_expired_and_unrecognized) limits='{"five_hour":{"utilization":81,"resets_at":"2000-12-01T04:30:00Z"},"new_cycle":{}}' ;;
+        quota_current_release) limits='{"five_hour":null,"seven_day":null,"seven_day_opus":null,"cinder_cove":null,"extra_usage":{"is_enabled":false,"utilization":null,"weekly":null},"limits":[{"kind":"weekly_all","percent":100,"resets_at":"2000-12-01T04:30:00Z","scope":null}],"meter":{"warning":75},"spend":{"used":{"amount_minor":0},"percent":0,"limit":null},"seven_day_breakdown":{"as_of":"2000-12-01T04:30:00Z","rows":[{"key":"chat","percent":2}]},"model_scoped":[]}' ;;
+        quota_running_in_list) limits='{"five_hour":null,"seven_day":null,"limits":[{"kind":"weekly_all","percent":4,"resets_at":"2099-12-01T04:30:00Z"}],"model_scoped":[]}' ;;
+        quota_percent_without_reset) limits='{"five_hour":null,"seven_day":null,"limits":[{"kind":"weekly_all","percent":81,"resets_at":null}],"model_scoped":[]}' ;;
+        quota_unknown_without_reset) limits='{"new_cycle":{"utilization":90}}' ;;
         quota_missing_windows) limits='{"five_hour":null,"model_scoped":[]}' ;;
       esac
       response='{"subscription_type":"max","rate_limits_available":true,"rate_limits":'"$limits"'}'

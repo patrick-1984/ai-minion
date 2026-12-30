@@ -2,14 +2,10 @@ package agent
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/proto"
-	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
 	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
@@ -28,7 +24,7 @@ type monitorGrantReader interface {
 
 type monitorStateReader interface {
 	MonitorHarnessState(context.Context, string, string, string, int64, time.Time) (store.HarnessState, bool, error)
-	MonitorAuthEvidence(context.Context, string, string, int64, int, string, time.Time) (string, error)
+	MonitorAuthEvidence(context.Context, string, string, int64, int, string, time.Time, time.Time) (string, error)
 }
 
 // Set only by the authenticated operation server. A direct Executor
@@ -44,6 +40,8 @@ type monitorSession struct {
 	session term.Session
 	pane    term.PaneRef
 	process monitorProcess
+	// target is the selection this session was located for.
+	target ops.UsageMonitorTarget
 	// starts reads the pane's start command where the host can (tmux).
 	starts paneStartHost
 }
@@ -107,7 +105,7 @@ func locateMonitorProcess(ctx context.Context, host usageMonitorHost, workerID s
 			return monitorSession{}, "changed"
 		}
 		starts, _ := host.(paneStartHost)
-		return monitorSession{session: session, pane: pane.Ref, process: process, starts: starts}, ""
+		return monitorSession{session: session, pane: pane.Ref, process: process, target: target, starts: starts}, ""
 	}
 	return monitorSession{}, "unavailable"
 }
@@ -132,31 +130,38 @@ func (e *Executor) inspectMonitor(ctx context.Context, workerID string, target o
 	if status == "signed_out" || status == "changed" {
 		return status, false
 	}
-	if target.Harness == "claude" {
-		if reason := e.monitorAuthReason(ctx, current); reason != "" {
-			return reason, false
-		}
+	if target.Harness == "claude" && e.monitorAuthReason(ctx, current) == "signed_out" {
+		return "signed_out", false
 	}
 	if status != "ready" {
 		return status, status == "native"
 	}
-	if reason = e.monitorLocalReady(ctx, current, target.PrivatePrompt); reason != "" {
-		return reason, true
-	}
-	if _, reason := e.monitorComposer(ctx, current, ""); reason != "" {
-		return reason, true
-	}
-	return "ready", true
+	return e.monitorAllowed(ctx, current, target.PrivatePrompt), true
 }
 
+// monitorAuthReason reads the last login failure the console reported. It
+// stands until a later turn of the console succeeds, or until the profile's
+// stored login was written again after it and is proven to be the selected
+// account's: an idle console reports no turn, only that it is still there.
 func (e *Executor) monitorAuthReason(ctx context.Context, current monitorSession) string {
 	reader, ok := e.state.(monitorStateReader)
 	if !ok {
 		return "unavailable"
 	}
-	evidence, err := reader.MonitorAuthEvidence(ctx, current.session.Name, current.pane.ID, current.session.Created.Unix(), current.process.pid, current.process.birth, time.Now())
+	now := time.Now()
+	read := func(loginSince time.Time) (string, error) {
+		return reader.MonitorAuthEvidence(ctx, current.session.Name, current.pane.ID, current.session.Created.Unix(),
+			current.process.pid, current.process.birth, now, loginSince)
+	}
+	evidence, err := read(time.Time{})
 	if err != nil {
 		return "unavailable"
+	}
+	if written := current.process.loginWritten(); evidence != "" && !written.IsZero() && !written.After(now) {
+		if later, err := read(written); err == nil && later == "" &&
+			nativeMonitorStatus(ctx, current.target, current.process) == "ready" && current.process.loginWritten().Equal(written) {
+			return ""
+		}
 	}
 	switch evidence {
 	case "failed":
@@ -168,234 +173,16 @@ func (e *Executor) monitorAuthReason(ctx context.Context, current monitorSession
 	}
 }
 
-func (e *Executor) monitorLocalReady(ctx context.Context, current monitorSession, private bool) string {
+// monitorAllowed is the local authority for the refresh message: "ready", or
+// "not_shared" for a session that takes no ordinary input and that the owner
+// did not select privately. The message is sent by a process of its own
+// (runClaudeMonitor) and never enters the console, so what the console shows,
+// who is attached to it and when it last worked say nothing about it.
+func (e *Executor) monitorAllowed(ctx context.Context, current monitorSession, private bool) string {
 	if e.checkPolicy(ctx, ops.Target{SessionName: current.session.Name}, !private) != nil {
 		return "not_shared"
 	}
-	return e.monitorIdle(ctx, current)
-}
-
-// monitorIdle checks the local activity and editor evidence after the caller
-// has verified its own authority. It does not grant access to the console.
-func (e *Executor) monitorIdle(ctx context.Context, current monitorSession) string {
-	if reason := e.monitorIdleHost(ctx, current); reason != "" {
-		return reason
-	}
-	reader := e.state.(monitorStateReader)
-	now := time.Now()
-	s, found, err := reader.MonitorHarnessState(ctx, current.session.Name, current.pane.ID, "claude", current.session.Created.Unix(), now)
-	if err != nil {
-		return "unavailable"
-	}
-	return monitorIdleEvidence(current, s, found, now)
-}
-
-func (e *Executor) monitorIdleHost(ctx context.Context, current monitorSession) string {
-	if !e.monitorUnattended(ctx, current) {
-		return "busy"
-	}
-	if host, ok := e.monitorHost(); !ok || !host.UsageMonitorInputSupported() {
-		return "terminal_upgrade"
-	}
-	if _, ok := e.state.(monitorStateReader); !ok || !monitorExporterEnabled(current.process) {
-		return "no_exporter"
-	}
-	return ""
-}
-
-type monitorUnattendedHost interface {
-	UsageMonitorUnattended(context.Context, term.PaneRef, string) bool
-}
-
-// monitorUnattended reports whether nobody is typing in the session: no
-// client is attached, or the host confirms that the attached clients sent
-// no key input for term.MonitorUnattendedAfter. Every guarded send repeats
-// the same rule in the terminal host's own command queue.
-func (e *Executor) monitorUnattended(ctx context.Context, current monitorSession) bool {
-	if !current.session.Attached {
-		return true
-	}
-	h, ok := e.host.(monitorUnattendedHost)
-	return ok && h.UsageMonitorUnattended(ctx, current.pane, current.session.HostID)
-}
-
-func monitorIdleEvidence(current monitorSession, s store.HarnessState, found bool, now time.Time) string {
-	if !found || s.ProcessPID != current.process.pid {
-		return "needs_turn"
-	}
-	if s.State == ops.PaneStateBusy || s.State == ops.PaneStateDialog || s.Reason != "" || s.PendingSchedules {
-		return "busy"
-	}
-	if s.State != ops.PaneStateStable || !s.RuntimeKnown || !s.SchedulesKnown || s.LastHeartbeat.IsZero() || now.Sub(s.LastHeartbeat) > store.UsageMonitorStateAge {
-		return "needs_turn"
-	}
-	return ""
-}
-
-// A local composer digest compares the editor before and after the CLI
-// preflight. The digest never leaves a monitor request.
-type monitorComposer struct {
-	cursor ops.Cursor
-	digest string
-	row    string
-}
-
-func (e *Executor) monitorComposer(ctx context.Context, current monitorSession, text string) (monitorComposer, string) {
-	host, ok := e.monitorHost()
-	if !ok {
-		return monitorComposer{}, "unavailable"
-	}
-	screen, err := host.UsageMonitorSnapshot(ctx, current.pane)
-	if err != nil {
-		if errors.Is(err, term.ErrIncomplete) {
-			return monitorComposer{}, "editor_unavailable"
-		}
-		return monitorComposer{}, "unavailable"
-	}
-	composer, scrubbed, reason := claudeMonitorComposer(screen, text)
-	if reason != "" {
-		class := e.classify.Classify(ctx, agentdetect.Input{Command: current.pane.Command, PID: current.pane.PID, Screen: screen})
-		if class.State == ops.PaneStateBusy || class.State == ops.PaneStateDialog || class.Background {
-			return monitorComposer{}, "busy"
-		}
-		return monitorComposer{}, reason
-	}
-	class := e.classify.Classify(ctx, agentdetect.Input{Command: current.pane.Command, PID: current.pane.PID, Screen: scrubbed})
-	if class.State == ops.PaneStateBusy || class.State == ops.PaneStateDialog || class.Background {
-		return monitorComposer{}, "busy"
-	}
-	if class.Kind != ops.PaneKindAgentPrefix+"claude" || class.State != ops.PaneStateStable {
-		return monitorComposer{}, "editor_unavailable"
-	}
-	return composer, ""
-}
-
-const paintedClaudePrompt = "❯\u00a0"
-
-// Modern Claude Code turns off the hardware caret and paints a single inverse
-// space at the end of the editor. Accept only this form, never a guess at a
-// hidden cursor. The tmux server also checks its live X/Y before either effect.
-func paintedMonitorCursor(screen ops.Screen) *ops.Cursor {
-	var found *ops.Cursor
-	for _, span := range screen.Spans {
-		if !span.Inverse || span.End != span.Start+1 || span.Line < 0 || span.Line >= len(screen.Lines) {
-			continue
-		}
-		line := screen.Lines[span.Line]
-		if !strings.HasPrefix(line, paintedClaudePrompt) || !strings.HasSuffix(line, " ") || utf8.RuneCountInString(line) != span.End {
-			continue
-		}
-		if found != nil {
-			return nil
-		}
-		found = &ops.Cursor{Row: span.Line, Col: span.Start}
-	}
-	return found
-}
-
-func claudeMonitorComposer(screen ops.Screen, text string) (monitorComposer, ops.Screen, string) {
-	c := screen.Cursor
-	if c == nil {
-		c = paintedMonitorCursor(screen)
-	}
-	if c == nil || c.Row < 1 || c.Row+2 >= len(screen.Lines) || len(screen.Lines) != screen.Height {
-		return monitorComposer{}, ops.Screen{}, "editor_unavailable"
-	}
-	line := strings.TrimRight(screen.Lines[c.Row], " ")
-	before, after := strings.TrimSpace(screen.Lines[c.Row-1]), strings.TrimSpace(screen.Lines[c.Row+1])
-	footer := strings.TrimSpace(screen.Lines[c.Row+2])
-	var start, end string
-	switch {
-	case monitorRule(after, '─') && (before == after || labelledMonitorRule(before, after)):
-		start = "❯ "
-		if screen.Cursor == nil {
-			start = paintedClaudePrompt
-		} else if strings.HasPrefix(line, paintedClaudePrompt) {
-			// 2.1.35x draws the no-break-space prompt with the hardware
-			// caret visible and no painted caret. Both at once disagree.
-			if paintedMonitorCursor(screen) != nil {
-				return monitorComposer{}, ops.Screen{}, "editor_unavailable"
-			}
-			start = paintedClaudePrompt
-		}
-	case monitorBox(before, after):
-		end = "│"
-		box := strings.TrimSpace(strings.TrimSuffix(strings.TrimPrefix(line, "│"), end))
-		if strings.HasPrefix(box, ">") {
-			start = "│ > "
-		} else {
-			start = "│ ❯ "
-		}
-	default:
-		return monitorComposer{}, ops.Screen{}, "editor_unavailable"
-	}
-	// A status line may precede the mode row. Only the literal navigation
-	// hint is expected to go away when the Worker stages its fixed text.
-	modeRow := len(screen.Lines) - 1
-	for modeRow > c.Row+2 && strings.TrimSpace(screen.Lines[modeRow]) == "" {
-		modeRow--
-	}
-	mode := strings.TrimSpace(screen.Lines[modeRow])
-	knownMode := (screen.Cursor == nil || start == paintedClaudePrompt) && (modeRow == c.Row+2 || modeRow == c.Row+3) &&
-		(strings.HasPrefix(mode, "⏸ manual mode on") || strings.HasPrefix(mode, "⏵⏵ auto mode on") ||
-			strings.HasPrefix(mode, "⏵⏵ accept edits on"))
-	if !knownMode && !strings.Contains(footer, "? for shortcuts") && !strings.Contains(footer, "context ") {
-		return monitorComposer{}, ops.Screen{}, "editor_unavailable"
-	}
-	content, closed := strings.CutSuffix(line, end)
-	content = strings.TrimRight(content, " ")
-	if !closed {
-		return monitorComposer{}, ops.Screen{}, "editor_unavailable"
-	}
-	if content != strings.TrimRight(start+text, " ") {
-		if strings.HasPrefix(content, start) {
-			return monitorComposer{}, ops.Screen{}, "busy"
-		}
-		return monitorComposer{}, ops.Screen{}, "editor_unavailable"
-	}
-	if screen.Cursor == nil && screen.Lines[c.Row] != start+text+" " {
-		return monitorComposer{}, ops.Screen{}, "busy"
-	}
-	if c.Col != utf8.RuneCountInString(start+text) {
-		return monitorComposer{}, ops.Screen{}, "editor_unavailable"
-	}
-	for i, other := range screen.Lines {
-		other = strings.TrimRight(other, " ")
-		if i != c.Row && (other == line || text == "" && other == start+ops.UsageMonitorPrompt+end) {
-			return monitorComposer{}, ops.Screen{}, "editor_unavailable"
-		}
-	}
-	scrubbed := screen
-	scrubbed.Lines = append([]string(nil), screen.Lines...)
-	scrubbed.Lines[c.Row] = strings.TrimRight(start, " \u00a0") + end
-	if knownMode {
-		// With -N tmux 3.3 preserves the cells vacated by this hint.
-		// Only normalize padding on the recognized mode line.
-		scrubbed.Lines[modeRow] = strings.TrimSuffix(strings.TrimRight(scrubbed.Lines[modeRow], " "), " · ← for agents")
-	}
-	return monitorComposer{cursor: *c, digest: ops.UsageID("usage-monitor-composer", scrubbed.Lines...), row: line}, scrubbed, ""
-}
-
-// labelledMonitorRule: newer releases write the session name into the
-// upper rule ("──── name ─"); it must otherwise match the lower rule.
-func labelledMonitorRule(upper, lower string) bool {
-	if utf8.RuneCountInString(upper) != utf8.RuneCountInString(lower) || !strings.HasPrefix(upper, "────") || !strings.HasSuffix(upper, "─") {
-		return false
-	}
-	label := strings.TrimSpace(strings.Trim(upper, "─"))
-	return label != "" && !strings.ContainsAny(label, "─│╭╮╰╯")
-}
-
-func monitorRule(s string, ch rune) bool {
-	return utf8.RuneCountInString(s) >= 20 && strings.Trim(s, string(ch)) == ""
-}
-
-func monitorBox(top, bottom string) bool {
-	top, left := strings.CutPrefix(top, "╭")
-	top, right := strings.CutSuffix(top, "╮")
-	bottom, lowerLeft := strings.CutPrefix(bottom, "╰")
-	bottom, lowerRight := strings.CutSuffix(bottom, "╯")
-	return left && right && lowerLeft && lowerRight && top == bottom && monitorRule(top, '─')
+	return "ready"
 }
 
 func (e *Executor) sendUsageMonitor(ctx context.Context, rq Request, op ops.Op, args ops.SendTextArgs) (ops.WriteResult, error) {
@@ -491,10 +278,16 @@ func (e *Executor) runUsageMonitor(ctx context.Context, rq Request, op ops.Op, d
 			// pane field fluctuated without establishing a replacement.
 			return monitorSession{}, "busy"
 		}
-		if reason := e.monitorAuthReason(ctx, found); reason != "" {
+		// An older failed turn of the console that no later turn resolved
+		// ("needs_turn") does not count: the message's own process proves
+		// the login with the provider before it sends anything.
+		if e.monitorAuthReason(ctx, found) == "signed_out" {
+			return monitorSession{}, "signed_out"
+		}
+		if reason := e.monitorAllowed(ctx, found, target.PrivatePrompt); reason != "ready" {
 			return monitorSession{}, reason
 		}
-		return found, e.monitorLocalReady(ctx, found, target.PrivatePrompt)
+		return found, ""
 	}
 	if _, reason := verify(); reason != "" {
 		return monitorOutcome(ops.OutcomeFailedNotSent, reason)
@@ -506,28 +299,14 @@ func (e *Executor) runUsageMonitor(ctx context.Context, rq Request, op ops.Op, d
 	if reason != "" {
 		return monitorOutcome(ops.OutcomeFailedNotSent, reason)
 	}
-	empty, reason := e.monitorComposer(ctx, current, "")
-	if reason != "" {
-		return monitorOutcome(ops.OutcomeFailedNotSent, reason)
-	}
-	if !host.ConfirmUsageMonitorIdle(ctx, current.pane, current.session.HostID, empty.cursor, empty.row) {
-		return monitorOutcome(ops.OutcomeFailedNotSent, "busy")
-	}
 	recheck := func() string {
-		if _, reason := verify(); reason != "" {
-			return reason
-		}
-		composer, reason := e.monitorComposer(ctx, current, "")
-		if reason != "" {
-			return reason
-		}
-		if composer.digest != empty.digest ||
-			!host.ConfirmUsageMonitorIdle(ctx, current.pane, current.session.HostID, composer.cursor, composer.row) {
-			return "busy"
-		}
-		return checkReady()
+		_, reason := verify()
+		return reason
 	}
-	outcome, reason := runClaudeMonitor(ctx, current.process, target, recheck)
+	// The recheck lists sessions and reads the login after its own look at
+	// the authority. A pause or a withdrawal meanwhile must still count, so
+	// the authority alone is read once more right before the message.
+	outcome, reason := runClaudeMonitor(ctx, current.process, target, recheck, checkReady)
 	return monitorOutcome(outcome, reason)
 }
 

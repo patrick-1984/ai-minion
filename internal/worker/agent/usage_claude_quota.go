@@ -57,73 +57,135 @@ func (c *usageInventoryCache) claudeLimits(ctx context.Context, grant, accountID
 	}
 	profiles := c.profileAccounts(grant)
 	active, _ := c.activeProfiles(ctx)
-	for _, p := range active {
-		key := usageAccountProfile{"claude", p.Dir}
-		b, ok := profiles[key]
-		if !ok || b.account.ID != accountID || b.account.Provider != "Anthropic" || b.account.AuthMode != "subscription" ||
-			b.home != p.Home || b.processHome != p.processHome || p.Ambiguous {
+	readers := slices.DeleteFunc(slices.Clone(active), func(p ClaudeUsageProfile) bool {
+		return profiles[usageAccountProfile{"claude", p.Dir}].account.ID != accountID
+	})
+	// Several profiles can hold the same account. One whose login expired or
+	// that cannot be read now does not hide the others. One that hangs can
+	// still take most of a lease: the next lease begins with the reader that
+	// answered, or else with the one after this lease's first.
+	c.mu.Lock()
+	first := c.claudeReader[accountID]
+	c.mu.Unlock()
+	start := max(0, slices.IndexFunc(readers, func(p ClaudeUsageProfile) bool { return p.Dir == first }))
+	beginWith := func(i int) {
+		if len(readers) < 2 {
+			return
+		}
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if c.claudeReader == nil {
+			c.claudeReader = map[string]string{}
+		}
+		c.claudeReader[accountID] = readers[i%len(readers)].Dir
+	}
+	var failed error
+	for i := range readers {
+		p := readers[(start+i)%len(readers)]
+		a, tried, err := c.claudeProfileLimits(ctx, grant, accountID, p, profiles, i+1 < len(readers))
+		if !tried {
 			continue
 		}
-		home := p.processHome
-		if p.Home != "" {
-			home = p.Home
+		if err == nil {
+			beginWith(start + i)
+			return a, nil
 		}
-		if !filepath.IsAbs(home) {
-			return empty, nativeFailure{"unsupported", 0}
+		var failure nativeFailure
+		if failed == nil || ctx.Err() != nil || errors.As(err, &failure) && failure.status == "unavailable" {
+			failed = err
 		}
-		evidence := profileFiles(key, b.home)
-		// A later lease can prove the new generation of a known exact
-		// profile. Keep the new proof local to this query until a normal
-		// inventory scan can independently attribute it to the session.
-		if b.files.first != nil && evidence.first != nil {
-			b.files.first = evidence.first
+		if ctx.Err() != nil {
+			break
 		}
-		if ctx.Err() != nil || !b.claudeQuotaEvidence(evidence, time.Now()) {
-			continue
-		}
-		stillCurrent := func() bool {
-			return ctx.Err() == nil && b.claudeQuotaEvidence(profileFiles(key, b.home), time.Now())
-		}
-		login, err := claudeQuotaLogin(ctx, p, b.account)
-		if !stillCurrent() {
-			return empty, nativeFailure{"unavailable", 0}
-		}
-		if err != nil {
-			return empty, claudeQuotaFailure(err)
-		}
-		a, err := probeClaudeLimits(ctx, p, home, b.account, login, stillCurrent)
-		if !stillCurrent() {
-			return empty, nativeFailure{"unavailable", 0}
-		}
-		if err != nil {
-			return empty, claudeQuotaFailure(err)
-		}
-		_, err = claudeQuotaLogin(ctx, p, b.account)
-		if !stillCurrent() {
-			return empty, nativeFailure{"unavailable", 0}
-		}
-		if err != nil {
-			return empty, claudeQuotaFailure(err)
-		}
-		// The profile can be switched, the pane closed or the inventory
-		// replaced while the CLI was waiting for its account data.
-		current, _ := c.activeProfiles(ctx)
-		after, ok := c.profileAccounts(grant)[key]
-		if ctx.Err() != nil || !ok || !slices.Contains(current, p) {
-			return empty, nativeFailure{"unavailable", 0}
-		}
-		if after.account.ID != accountID || after.home != b.home || after.processHome != b.processHome ||
-			!strings.EqualFold(b.account.NativeLabel, after.account.NativeLabel) || claudePlanKey(after.account.Plan) != claudePlanKey(b.account.Plan) {
-			return empty, nativeFailure{"account_changed", 0}
-		}
-		if !stillCurrent() {
-			return empty, nativeFailure{"unavailable", 0}
-		}
-		return a, nil
+	}
+	beginWith(start + 1)
+	if failed != nil {
+		return empty, failed
 	}
 	// A scan can temporarily miss a pane or return an expired binding.
 	// Neither identifies a replacement account.
 	return empty, nativeFailure{"unavailable", 0}
+}
+
+// claudeLoginShare bounds the first login check of a profile while another
+// one waits for its turn in the same lease (eight seconds). The check reads
+// local files; one that takes longer hangs.
+const claudeLoginShare = 3 * time.Second
+
+// claudeProfileLimits reads the limits through one profile. tried is false
+// when the profile is not verified as one of this account. othersWait: more
+// profiles of the account can be tried after this one.
+func (c *usageInventoryCache) claudeProfileLimits(ctx context.Context, grant, accountID string, p ClaudeUsageProfile,
+	profiles usageAccountProfiles, othersWait bool) (account ops.UsageAccount, tried bool, err error) {
+	empty := ops.UsageAccount{}
+	fail := func(status string) (ops.UsageAccount, bool, error) { return empty, true, nativeFailure{status, 0} }
+	key := usageAccountProfile{"claude", p.Dir}
+	b, ok := profiles[key]
+	if !ok || b.account.ID != accountID || b.account.Provider != "Anthropic" || b.account.AuthMode != "subscription" ||
+		b.home != p.Home || b.processHome != p.processHome || p.Ambiguous {
+		return empty, false, nil
+	}
+	home := p.processHome
+	if p.Home != "" {
+		home = p.Home
+	}
+	if !filepath.IsAbs(home) {
+		return fail("unsupported")
+	}
+	evidence := profileFiles(key, b.home)
+	// A later lease can prove the new generation of a known exact
+	// profile. Keep the new proof local to this query until a normal
+	// inventory scan can independently attribute it to the session.
+	if b.files.first != nil && evidence.first != nil {
+		b.files.first = evidence.first
+	}
+	if ctx.Err() != nil || !b.claudeQuotaEvidence(evidence, time.Now()) {
+		return empty, false, nil
+	}
+	stillCurrent := func() bool {
+		return ctx.Err() == nil && b.claudeQuotaEvidence(profileFiles(key, b.home), time.Now())
+	}
+	share, done := ctx, func() {}
+	if othersWait {
+		share, done = context.WithTimeout(ctx, claudeLoginShare)
+	}
+	login, err := claudeQuotaLogin(share, p, b.account)
+	done()
+	if !stillCurrent() {
+		return fail("unavailable")
+	}
+	if err != nil {
+		return empty, true, claudeQuotaFailure(err)
+	}
+	a, err := probeClaudeLimits(ctx, p, home, b.account, login, stillCurrent)
+	if !stillCurrent() {
+		return fail("unavailable")
+	}
+	if err != nil {
+		return empty, true, claudeQuotaFailure(err)
+	}
+	_, err = claudeQuotaLogin(ctx, p, b.account)
+	if !stillCurrent() {
+		return fail("unavailable")
+	}
+	if err != nil {
+		return empty, true, claudeQuotaFailure(err)
+	}
+	// The profile can be switched, the pane closed or the inventory
+	// replaced while the CLI was waiting for its account data.
+	current, _ := c.activeProfiles(ctx)
+	after, ok := c.profileAccounts(grant)[key]
+	if ctx.Err() != nil || !ok || !slices.Contains(current, p) {
+		return fail("unavailable")
+	}
+	if after.account.ID != accountID || after.home != b.home || after.processHome != b.processHome ||
+		!strings.EqualFold(b.account.NativeLabel, after.account.NativeLabel) || claudePlanKey(after.account.Plan) != claudePlanKey(b.account.Plan) {
+		return fail("account_changed")
+	}
+	if !stillCurrent() {
+		return fail("unavailable")
+	}
+	return a, true, nil
 }
 
 func claudeQuotaFailure(err error) nativeFailure {
@@ -370,6 +432,30 @@ type claudePlanLimits struct {
 	Opus   *claudePlanWindow  `json:"seven_day_opus"`
 	Sonnet *claudePlanWindow  `json:"seven_day_sonnet"`
 	Models []claudePlanWindow `json:"model_scoped"`
+	// Breakdown carries the time of the provider's answer. Claude Code keeps
+	// one whole answer for about a minute and returns it again.
+	Breakdown *struct {
+		AsOf string `json:"as_of"`
+	} `json:"seven_day_breakdown"`
+}
+
+// claudeAnswerKept is longer than Claude Code returns its copy of an answer
+// (about a minute).
+const claudeAnswerKept = 2 * time.Minute
+
+// measuredAt is when the provider answered, zero when the reply does not say
+// so. A date that cannot be right (still to come: the clocks disagree) is
+// replaced by the earliest time the answer can be from, never by now: that
+// would make an old copy look newer than a reading with a good date.
+func (l claudePlanLimits) measuredAt(now time.Time) int64 {
+	if l.Breakdown == nil || l.Breakdown.AsOf == "" {
+		return 0
+	}
+	at, err := time.Parse(time.RFC3339Nano, l.Breakdown.AsOf)
+	if err != nil || at.UnixMilli() <= 0 || at.After(now) {
+		return now.Add(-claudeAnswerKept).UnixMilli()
+	}
+	return at.UnixMilli()
 }
 
 type claudePlanUsage struct {
@@ -383,11 +469,12 @@ func claudePlanWindows(data claudePlanUsage, now time.Time) []ops.UsageWindow {
 		return nil
 	}
 	var result []ops.UsageWindow
+	measured := data.Limits.measuredAt(now)
 	appendWindow := func(label string, hours int, w *claudePlanWindow) {
 		if w == nil || w.Utilization == nil || *w.Utilization < 0 || *w.Utilization > 100 || len(result) >= 32 {
 			return
 		}
-		row := ops.UsageWindow{Scope: label, Period: "rolling", UsedPercent: w.Utilization}
+		row := ops.UsageWindow{Scope: label, Period: "rolling", UsedPercent: w.Utilization, MeasuredAt: measured}
 		if w.Reset != nil {
 			reset, err := time.Parse(time.RFC3339Nano, *w.Reset)
 			if err != nil || reset.UnixMilli() <= now.UnixMilli() {
@@ -397,6 +484,13 @@ func claudePlanWindows(data claudePlanUsage, now time.Time) []ops.UsageWindow {
 		}
 		if hours > 0 {
 			row.DurationMS = new((time.Duration(hours) * time.Hour).Milliseconds())
+			if row.ResetsAt != nil && measured > 0 {
+				if began := *row.ResetsAt - *row.DurationMS; began > measured {
+					// The date belongs to an earlier cycle: like one that
+					// cannot be right.
+					row.MeasuredAt = max(min(began, now.UnixMilli()), now.Add(-claudeAnswerKept).UnixMilli())
+				}
+			}
 		}
 		result = append(result, row)
 	}

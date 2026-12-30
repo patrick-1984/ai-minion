@@ -16,14 +16,24 @@ import (
 )
 
 func TestClaudeQuotaRecoversVerifiedProfileAfterRotation(t *testing.T) {
-	exerciseClaudeRecovery(t, false)
+	exerciseClaudeRecovery(t, "rotation")
 }
 
 func TestActiveClaudeDiscoveryRechecksBookkeeping(t *testing.T) {
-	exerciseClaudeRecovery(t, true)
+	exerciseClaudeRecovery(t, "discovery")
 }
 
-func exerciseClaudeRecovery(t *testing.T, discovery bool) {
+// Two profiles of one account: the reader that hangs, in its login check or
+// in the query, costs its share of one lease and no more.
+func TestClaudeQuotaReadsPastASlowProfile(t *testing.T) {
+	for _, slow := range []string{"slow-login", "slow-query"} {
+		t.Run(slow, func(t *testing.T) {
+			exerciseClaudeRecovery(t, slow)
+		})
+	}
+}
+
+func exerciseClaudeRecovery(t *testing.T, scenario string) {
 	t.Helper()
 	home := t.TempDir()
 	bin := t.TempDir()
@@ -47,6 +57,7 @@ if [ "$1" = auth ] && [ "$2" = status ]; then
     /bin/mv "$profile/.claude.tmp" "$profile/.claude.json"
     /bin/rm "$profile/rewrite"
   fi
+  [ ! -f "$profile/slow-login" ] || exec /bin/sleep 20
   echo auth >> "$profile/calls"
   exec /bin/cat "$profile/account"
 fi
@@ -64,6 +75,7 @@ while IFS= read -r line;do
     reply=$(/bin/cat "$profile/init")
     ;;
   *'"get_usage"'*'"skip_behaviors":true'*|*'"skip_behaviors":true'*'"get_usage"'*)
+    [ ! -f "$profile/slow-query" ] || exec /bin/sleep 20
     echo quota >> "$profile/calls"
     if [ -f "$profile/rotate" ]; then
       echo '{"fixture":2}' > "$profile/auth.tmp"
@@ -83,7 +95,11 @@ done
 	limits := func(value int) string {
 		return fmt.Sprintf(`{"rate_limits_available":true,"subscription_type":"max","rate_limits":{"seven_day":{"utilization":%d,"resets_at":%q}}}`, value, reset)
 	}
-	for i, name := range []string{"recovering", "unaffected"} {
+	names := []string{"recovering", "unaffected"}
+	if strings.HasPrefix(scenario, "slow-") {
+		names[1] = names[0]
+	}
+	for i, name := range names {
 		h := t.TempDir()
 		dir := filepath.Join(h, ".claude")
 		if err := os.Mkdir(dir, 0700); err != nil {
@@ -134,7 +150,31 @@ done
 			t.Fatalf("profile %d lacks exact weekly quota %d: %v", which, expect, err)
 		}
 	}
-	if discovery {
+	if names[0] == names[1] {
+		scan(false, 1)
+		write(profiles[0].Dir, scenario, "yes", 0600)
+		lease := func() error {
+			ctx, cancel := context.WithTimeout(t.Context(), 8*time.Second)
+			defer cancel()
+			got, err := cache.claudeLimits(ctx, grant, ids[0])
+			if err == nil && (len(got.Windows) != 1 || *got.Windows[0].UsedPercent != 37) {
+				t.Fatalf("quota of the wrong profile: %+v", got.Windows)
+			}
+			return err
+		}
+		if err := lease(); err != nil && scenario == "slow-login" {
+			t.Fatalf("a hanging login check took the whole lease: %v", err)
+		}
+		// The next lease begins with the reader that is not known to hang.
+		if cache.claudeReader[ids[0]] != profiles[1].Dir {
+			t.Fatal("the next lease would begin with the hanging profile again")
+		}
+		if err := lease(); err != nil {
+			t.Fatalf("second lease: %v", err)
+		}
+		return
+	}
+	if scenario == "discovery" {
 		write(profiles[0].Dir, "rewrite", "yes", 0600)
 		write(profiles[0].Dir, "limits", limits(12), 0600)
 		scan(false, 2)

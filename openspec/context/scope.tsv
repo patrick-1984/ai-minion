@@ -1292,6 +1292,8 @@ internal/hub/store/migrations/0073_rdp_desktop_workers.sql	migration	rdp-desktop
 internal/hub/store/migrations/0074_worker_harness_updates.sql	migration	harness-updates
 internal/hub/store/migrations/0075_usage_update_reason.sql	migration	subscription-monitors
 internal/hub/store/migrations/0076_usage_update_hold.sql	migration	subscription-monitors
+internal/hub/store/migrations/0077_usage_monitor_follow.sql	migration	subscription-monitors
+internal/hub/store/migrations/0078_usage_account_descriptions.sql	migration	hub-usage
 internal/hub/store/minion_control_purge.go	runtime	hub-session-access
 internal/hub/store/oidc.go	runtime	hub-federation
 internal/hub/store/oidc_refresh.go	runtime	hub-federation
@@ -1351,6 +1353,7 @@ internal/hub/store/tx.go	runtime	hub-storage
 internal/hub/store/tx_test.go	test	hub-storage
 internal/hub/store/upgrade_v0220_test.go	test	hub-storage
 internal/hub/store/usage.go	runtime	hub-usage
+internal/hub/store/usage_account_descriptions_test.go	test	hub-usage
 internal/hub/store/usage_buckets.go	runtime	hub-usage
 internal/hub/store/usage_claude.go	runtime	hub-usage
 internal/hub/store/usage_claude_test.go	test	hub-usage
@@ -1364,6 +1367,8 @@ internal/hub/store/usage_maintenance.go	runtime	subscription-monitors
 internal/hub/store/usage_maintenance_test.go	test	subscription-monitors
 internal/hub/store/usage_monitor.go	runtime	subscription-monitors
 internal/hub/store/usage_monitor_model_test.go	test	subscription-monitors
+internal/hub/store/usage_monitor_follow.go	runtime	subscription-monitors
+internal/hub/store/usage_monitor_follow_test.go	test	subscription-monitors
 internal/hub/store/usage_monitor_private_test.go	test	subscription-monitors
 internal/hub/store/usage_monitor_prompt.go	runtime	subscription-monitors
 internal/hub/store/usage_monitor_saved.go	runtime	subscription-monitors
@@ -2602,6 +2607,7 @@ internal/worker/agent/usage_active_exporter_test.go	test	worker-linux-profiles
 internal/worker/agent/usage_claude_quota.go	runtime	worker-usage
 internal/worker/agent/usage_claude_quota_test.go	test	worker-usage
 internal/worker/agent/usage_claude_recovery_linux_test.go	test	worker-usage
+internal/worker/agent/usage_context_clear_alone_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_context_clear_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_context_clear_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_context_clear_other.go	runtime	worker-session-operations
@@ -2632,6 +2638,7 @@ internal/worker/agent/usage_maintenance_standalone_linux.go	runtime	worker-sessi
 internal/worker/agent/usage_maintenance_standalone_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_monitor.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor_claude_linux.go	runtime	worker-session-operations
+internal/worker/agent/usage_monitor_console_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor_linux.go	runtime	worker-session-operations
 internal/worker/agent/usage_monitor_linux_test.go	test	worker-session-operations
 internal/worker/agent/usage_monitor_other.go	runtime	worker-session-operations
@@ -3201,6 +3208,7 @@ internal/worker/term/tmux/master.go	runtime	worker-prepared-terminal
 internal/worker/term/tmux/monitor_linux.go	runtime	worker-session-operations
 internal/worker/term/tmux/monitor_linux_test.go	test	worker-session-operations
 internal/worker/term/tmux/monitor_quoted_tmux_test.go	test	worker-session-operations
+internal/worker/term/tmux/monitor_suggestion_linux_test.go	test	worker-session-operations
 internal/worker/term/tmux/monitor_unattended_tmux_test.go	test	worker-session-operations
 internal/worker/term/tmux/options.go	runtime	worker-session-host
 internal/worker/term/tmux/owner_unix.go	runtime	worker-session-host

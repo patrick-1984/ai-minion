@@ -241,6 +241,10 @@ func usageSnapshotWithQuotaScopes(ctx context.Context, host usageSessionHost, pr
 					if process, reason := readMonitorProcess(row.Harness, pid); reason == "" {
 						if monitorEligible {
 							row.MonitorBinding = process.binding(s, pane.Ref, row.Harness)
+							if row.MonitorBinding != "" {
+								row.MonitorSeat = process.seat(s, pane.Ref, row.Harness)
+								row.MonitorConversation = process.conversation(row.Harness)
+							}
 						}
 						if quotaEligible {
 							if scope := process.claudeQuotaScope(pane.Ref.ID, s.Created.Unix()); scope != "" {
@@ -426,6 +430,9 @@ type usageInventoryCache struct {
 	generation     uint64
 	nextForced     time.Time
 	commits        uint64 // scans that finished and were kept
+	// claudeReader is the profile directory the next quota read of an
+	// account begins with, when several profiles hold it (claudeLimits).
+	claudeReader map[string]string
 }
 
 // identityChanged discovers credential file replacement without reading

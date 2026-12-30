@@ -11,6 +11,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
 
 // The start scripts measured on restored workbench panes (neutral paths and
@@ -143,6 +144,35 @@ func TestMeasuredEditorScreens(t *testing.T) {
 	if _, _, reason := claudeMonitorComposer(draft, ""); reason == "" {
 		t.Fatal("a draft was accepted")
 	}
+	// Claude Code's own suggestion for the next prompt, measured on idle
+	// panes: dimmed text behind the prompt with the hardware caret before it.
+	// The editor is empty; the row is kept as shown for the guard at tmux.
+	suggested := draft
+	suggested.Lines = append([]string(nil), claude.Lines...)
+	suggested.Lines[4] = "❯\u00a0check whether the release is live"
+	suggested.Spans = []ops.StyleSpan{{Line: 4, Start: 2, End: 35, Dim: true}}
+	if c, scrubbed, reason := claudeMonitorComposer(suggested, ""); reason != "" || c.row != term.MonitorSuggestedRow || c.digest != composer.digest || scrubbed.Lines[4] != "❯" {
+		t.Fatalf("a suggestion in the empty editor = %q, %+v", reason, c)
+	}
+	for name, change := range map[string]func(*ops.Screen){
+		"typed text":  func(s *ops.Screen) { s.Spans = nil },
+		"typed start": func(s *ops.Screen) { s.Spans[0].Start = 7 },
+		"typed end":   func(s *ops.Screen) { s.Spans[0].End = 30 },
+		"typed middle": func(s *ops.Screen) {
+			s.Spans = []ops.StyleSpan{{Line: 4, Start: 2, End: 10, Dim: true}, {Line: 4, Start: 11, End: 35, Dim: true}}
+		},
+		"caret in the text":     func(s *ops.Screen) { s.Cursor = &ops.Cursor{Row: 4, Col: 9} },
+		"dimmed elsewhere":      func(s *ops.Screen) { s.Spans[0].Line = 0 },
+		"not dimmed but styled": func(s *ops.Screen) { s.Spans[0].Dim, s.Spans[0].Bold = false, true },
+		"two rows":              func(s *ops.Screen) { s.Lines[5] = "  and a second row" },
+	} {
+		bad := suggested
+		bad.Lines, bad.Spans = append([]string(nil), suggested.Lines...), append([]ops.StyleSpan(nil), suggested.Spans...)
+		change(&bad)
+		if _, _, reason := claudeMonitorComposer(bad, ""); reason == "" {
+			t.Errorf("%s was taken for an empty editor", name)
+		}
+	}
 	mismatched := claude
 	mismatched.Lines = append([]string(nil), claude.Lines...)
 	mismatched.Lines[3] = strings.Repeat("─", 40) + " project ─"
@@ -194,7 +224,7 @@ func TestMeasuredIdleClaudeScreenWithAgentHint(t *testing.T) {
 				if mode := claudePermissionMode(screen, composer.cursor.Row); mode != "auto" {
 					t.Fatalf("%s: mode = %q", what, mode)
 				}
-				if keeps, ok := claudeStatusOptions(screen, composer.cursor.Row); !ok || keeps != (claudeStartOptions{model: "haiku", effort: "medium"}) {
+				if keeps, ok := claudeStatusOptions(screen, composer.cursor.Row); !ok || keeps != (claudeStartOptions{model: "haiku", version: "5.5", effort: "medium"}) {
 					t.Fatalf("%s: status row = %+v, %v", what, keeps, ok)
 				}
 				class := agentdetect.Classify(t.Context(), agentdetect.Input{Command: "claude", Screen: clean})

@@ -30,6 +30,36 @@ func (p monitorProcess) binding(s term.Session, pane term.PaneRef, harness strin
 	return ops.UsageID("usage-monitor", s.Instance, pane.ID, strconv.Itoa(pane.PID), harness, p.birth, p.profile, p.home)
 }
 
+// seat is the binding without the process: the terminal (its instance ends
+// with the tmux server and the boot), the pane, the harness and the profile
+// it uses. A harness that was left and started again in its pane has a new
+// binding and the same seat.
+func (p monitorProcess) seat(s term.Session, pane term.PaneRef, harness string) string {
+	if p.binding(s, pane, harness) == "" {
+		return ""
+	}
+	return ops.UsageID("usage-monitor-seat", s.Instance, s.HostID, pane.ID, harness, p.profile, p.home)
+}
+
+// conversation is a digest of the conversation this process holds by its own
+// record: Claude Code's session registry entry of the process, or the one
+// rollout file Codex holds open. Empty when neither names one.
+func (p monitorProcess) conversation(harness string) string {
+	id := ""
+	switch harness {
+	case "claude":
+		if registered, ok := claudeRegistered(p); ok {
+			id = registered.SessionID
+		}
+	case "codex":
+		id = codexOpenConversation(p.pid, p.profile)
+	}
+	if id == "" || agentdetect.ProcessBirth(p.pid) != p.birth {
+		return ""
+	}
+	return ops.UsageID("usage-monitor-conversation", harness, id)
+}
+
 // readMonitorProcess verifies a same-user process and takes profile and access
 // evidence from its own environment. The profile remains identifiable after a
 // login is removed. None of the underlying environment leaves the Worker.

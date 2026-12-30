@@ -186,8 +186,12 @@ func TestUsageMaintenanceSingleDispatchAndInterruptedRecovery(t *testing.T) {
 	if held, err := s.ClaimUsageMaintenance(ctx, at.Add(time.Minute)); err != nil || held.SessionID != j.SessionID || held.Binding != j.Binding {
 		t.Fatalf("an unconfirmed restart of an earlier release was not checked again: %+v, %v", held, err)
 	}
-	if maintenanceRetry("changed") != 0 {
-		t.Fatal("a changed session or account is not a held selection any more")
+	// No answer switches the updates of a live selection off for good: the
+	// ordinary check ends the selection of a changed session or account.
+	for _, status := range []string{"changed", "busy", "unavailable", "protected", "worker_update"} {
+		if maintenanceRetry(status) <= 0 {
+			t.Fatalf("%s is never checked again", status)
+		}
 	}
 }
 

@@ -36,15 +36,15 @@ func TestUsageContextClearSchedulesAndRecordsOutcome(t *testing.T) {
 		{"no-reservation", "unavailable", true, 30 * time.Minute},
 		{"refused-before-send", "changed", true, 30 * time.Minute},
 		{"refused-after-send", "not_shared", true, time.Hour},
-		{"withdrawn-after-send", "uncertain", true, 0},
+		{"withdrawn-after-send", "uncertain", true, ops.UsageContextClearInterval},
 		{"rate-limited-after-send", "busy", true, ops.UsageContextClearIdle},
 		{"cleared", "cleared", true, ops.UsageContextClearInterval},
 		{"fresh", "fresh", true, time.Hour},
 		{"recent", "recent", true, ops.UsageContextClearIdle},
 		{"busy", "busy", true, ops.UsageContextClearIdle},
 		{"not-shared", "not_shared", true, time.Hour},
-		{"lost-reply", "uncertain", true, 0},
-		{"malformed", "uncertain", true, 0},
+		{"lost-reply", "uncertain", true, ops.UsageContextClearInterval},
+		{"malformed", "uncertain", true, ops.UsageContextClearInterval},
 		// A clear already sent when the owner switches clearing off cannot be
 		// recalled. Its outcome is recorded and nothing more is scheduled.
 		{"withdrawn", "cleared", true, 0},
@@ -193,7 +193,7 @@ func TestUsageContextClearSchedulesAndRecordsOutcome(t *testing.T) {
 				t.Fatal("a clear outcome changed the selection or another permission")
 			}
 			if test.name == "lost-reply" {
-				// Only an explicit owner review releases the hold.
+				// The owner need not wait for the next one.
 				off, on := false, true
 				change := ops.UsageMonitorSetArgs{WorkerID: args.WorkerID, SessionID: args.SessionID, Revision: result.Revision, Enabled: true, KeepSmall: &off}
 				if err := d.st.SetUsageMonitor(ctx, owner, change, now); err != nil {

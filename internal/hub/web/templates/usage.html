@@ -156,30 +156,41 @@
 {{$a := .Account}}
 <div class="usage-identity-top">
   <span class="usage-primary">{{or $a.Alias $a.Provider}}</span>
-  {{if .Display}}
-  <button type="button" class="usage-edit-account" data-control="display" popovertarget="usage-display-{{$a.ID}}" title="Edit display name and order" aria-label="Edit display name and order for {{if $a.Alias}}{{$a.Alias}}{{else}}{{$a.Provider}} {{or $a.NativeLabel "account"}}{{end}}">{{if and $a.Position (not $a.Alias)}}<span aria-label="Order {{$a.Position}}">#{{$a.Position}}</span>{{end}}{{template "icon" "i-edit"}}</button>
+  {{if .Display}}{{$edit := "Edit display order"}}{{if .CanName}}{{$edit = "Edit display name and order"}}{{end}}
+  <button type="button" class="usage-edit-account" data-control="display" popovertarget="usage-display-{{$a.ID}}" title="{{$edit}}" aria-label="{{$edit}} for {{if $a.Alias}}{{$a.Alias}}{{else}}{{$a.Provider}} {{or $a.NativeLabel "account"}}{{end}}">{{if and $a.Position (not $a.Alias)}}<span aria-label="Order {{$a.Position}}">#{{$a.Position}}</span>{{end}}{{template "icon" "i-edit"}}</button>
   {{end}}
 </div>
 {{if not $a.Alias}}<span class="usage-identity">{{or $a.NativeLabel "Account unknown"}}</span>{{end}}
 {{end}}
 
 {{define "usage_account_editor"}}
-{{$a := .Account}}
+{{$a := .Account}}{{$name := .CanName}}
 {{with .Display}}
 <div class="usage-details usage-display" popover id="usage-display-{{$a.ID}}" role="dialog" aria-labelledby="usage-display-title-{{$a.ID}}">
-  <header class="usage-detail-head"><h3 id="usage-display-title-{{$a.ID}}">Display name and order</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="usage-display-{{$a.ID}}" popovertargetaction="hide">Close</button></header>
+  <header class="usage-detail-head"><h3 id="usage-display-title-{{$a.ID}}">{{if $name}}Display name and order{{else}}Display order{{end}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="usage-display-{{$a.ID}}" popovertargetaction="hide">Close</button></header>
   <p class="muted">{{$a.Provider}} · <span>{{or $a.NativeLabel "Account unknown"}}</span></p>
+  {{if not $name}}<p data-account-name>{{with $a.Alias}}<strong>{{.}}</strong><br>{{end}}<span class="help">Only the person who set up this account can change its name.</span></p>{{end}}
   <form class="usage-fields" method="post" action="/usage/account" hx-post="/usage/account" hx-target="#usage-result" hx-disabled-elt="find button">
     {{template "usage_form_state" .}}
     <input type="hidden" name="account" value="{{$a.ID}}">
+    {{if $a.AliasEditable}}
+    <input type="hidden" name="description_shown" value="{{$a.Alias}}">
+    <label class="field">Display name
+      <input name="description" value="{{$a.Alias}}" maxlength="80" placeholder="Use account name" aria-describedby="name-help-{{$a.ID}}" autofocus>
+    </label>
+    <span class="help" id="name-help-{{$a.ID}}">{{if $a.AliasPrivate}}Only you see this name now. Saving a changed name shows it to everyone who can see this account.{{else}}Everyone who can see this account sees this name.{{end}}</span>
+    {{else if $a.AliasPrivate}}
     <label class="field">Display name
       <input name="label" value="{{$a.Alias}}" maxlength="80" placeholder="Use account name" autofocus>
     </label>
+    {{end}}
     <label class="field">Display order
-      <input name="position" type="number" min="0" max="1000000" step="1" value="{{if $a.Position}}{{$a.Position}}{{end}}" placeholder="Automatic" aria-describedby="order-help-{{$a.ID}}">
+      <input name="position" type="number" min="0" max="1000000" step="1" value="{{if $a.Position}}{{$a.Position}}{{end}}" placeholder="Automatic" aria-describedby="order-help-{{$a.ID}}"{{if not $name}} autofocus{{end}}>
     </label>
-    <span class="help" id="order-help-{{$a.ID}}">Lower numbers appear first. Leave blank or use 0 for automatic order after numbered accounts. Only you see these settings.</span>
+    <span class="help" id="order-help-{{$a.ID}}">Lower numbers appear first. Leave blank or use 0 for automatic order after numbered accounts. {{if and $a.AliasPrivate (not $a.AliasEditable)}}Only you see these settings.{{else}}Only you see this order.{{end}}</span>
     <button type="submit" class="btn">Save display settings</button>
+    {{/* After the save button: Enter in a field presses the first one. */}}
+    {{if and $a.AliasEditable $a.AliasPrivate}}<button type="submit" class="btn btn-secondary" name="description_share" value="yes" data-control="share-name">Show this name to everyone</button>{{end}}
   </form>
 </div>
 {{end}}
@@ -187,17 +198,17 @@
 
 {{define "usage_subscription_row"}}
 <tr data-key="subscription-{{.Account.ID}}" tabindex="-1">
-  {{if .Display}}<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="{{.Account.ID}}" form="usage-selected" aria-label="Select {{.Account.Provider}} {{or .Account.NativeLabel "Account unknown"}}" data-control="select-bucket"></td>{{end}}
+  {{if .Display}}<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="{{.Account.ID}}" form="usage-selected" aria-label="Select {{.Account.Provider}} {{or .Account.Alias .Account.NativeLabel "Account unknown"}}" data-control="select-bucket"></td>{{end}}
   <th scope="row" data-sort-value="{{or .Account.Alias .Account.NativeLabel .Account.Provider}}">{{template "usage_account_identity" .}}</th>
   <td class="usage-secondary">{{.SourceLabel}}{{if .Display}}<small class="usage-dim usage-checked-below">{{.ShortTime}} · {{.Freshness}}</small>{{end}}<span class="usage-worker-inline">{{template "usage_source_worker" .}}</span></td>
   <td class="usage-extra" data-sort-value="{{.Account.WorkerShortID}}">{{template "usage_source_worker" .}}</td>
   <td class="usage-xl"><span class="usage-identity"{{with .Account.PlanDetail}} title="{{.}}"{{end}}>{{or .Account.PlanLabel .Account.Plan "Unknown"}}</span></td>
   <td class="usage-secondary usage-subscription-checked" data-sort-value="{{.CheckTime}}">{{.ShortTime}}<small class="usage-dim">{{.Freshness}}</small></td>
   <td class="usage-limits-cell">{{template "usage_inline_limits" .}}<small class="usage-mobile-identity">{{.Freshness}}</small></td>
-  <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="subscription-details-{{.Account.ID}}">Details<span class="sr-only"> for {{.Account.Provider}} {{or .Account.NativeLabel "account"}}</span></button>
+  <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="subscription-details-{{.Account.ID}}">Details<span class="sr-only"> for {{.Account.Provider}} {{or .Account.Alias .Account.NativeLabel "account"}}</span></button>
     {{template "usage_account_editor" .}}
     <article popover class="usage-details" id="subscription-details-{{.Account.ID}}" tabindex="-1" aria-labelledby="subscription-title-{{.Account.ID}}">
-      <header class="usage-detail-head"><h3 id="subscription-title-{{.Account.ID}}">{{.Account.Provider}} · {{or .Account.NativeLabel "Account unknown"}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="subscription-details-{{.Account.ID}}" popovertargetaction="hide">Close</button></header>
+      <header class="usage-detail-head"><h3 id="subscription-title-{{.Account.ID}}">{{with .Account.Alias}}{{.}} · {{end}}{{.Account.Provider}} · {{or .Account.NativeLabel "Account unknown"}}</h3><button type="button" class="btn btn-secondary usage-compact" popovertarget="subscription-details-{{.Account.ID}}" popovertargetaction="hide">Close</button></header>
       <p class="muted">{{.SourceLabel}} · {{.SourceWorker}} · {{if eq .Freshness "Login only"}}Login observed{{else}}Last observed{{end}} {{.Observed}}</p>
       {{if and (not .Account.NativeLabel) (not .Account.Alias) .Account.Label}}<p>Worker label · {{.Account.Label}}</p>{{end}}
       {{if .Account.Plan}}<p class="usage-plan">Plan · {{template "usage_plan" .Account}}</p>{{end}}
@@ -373,20 +384,20 @@
     <tbody>{{range $p.Accounts}}
       {{$card := .}}{{$a := .Account}}
       <tr data-key="account-{{$a.ID}}" tabindex="-1">
-        {{if $p.Private}}<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="{{$a.ID}}" form="usage-selected" aria-label="Select {{$a.Provider}} {{$p.NativeAccount $a.NativeLabel}}" data-control="select-bucket"></td>{{end}}
+        {{if $p.Private}}<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="{{$a.ID}}" form="usage-selected" aria-label="Select {{$a.Provider}} {{$p.AccountName $a.Alias $a.NativeLabel}}" data-control="select-bucket"></td>{{end}}
         <th scope="row" data-sort-value="{{or $a.Alias $a.NativeLabel $a.Provider}}">{{template "usage_account_identity" $card}}</th>
         <td class="usage-account-mode">{{if $a.CustomEndpoint}}Custom endpoint{{else}}{{$p.Access $a.AuthMode}}{{end}}<small class="usage-dim">{{$card.Freshness}}</small><small class="usage-dim usage-checked-below">{{$card.ShortTime}}</small><span class="usage-worker-inline">{{template "usage_source_worker" $card}}</span></td>
         <td class="usage-account-usage"><small class="usage-mobile-identity">{{$p.Access $a.AuthMode}} · {{$card.Freshness}}</small>{{if or $card.LiveWindows $card.LimitNote}}{{template "usage_inline_limits" $card}}{{else if $a.Totals}}<span class="usage-primary">{{if $a.Totals.LiveCostUSD}}{{$p.Dollars $a.Totals.LiveCostUSD}}{{else if $a.Totals.LiveEstimatedCostUSD}}{{$p.Dollars $a.Totals.LiveEstimatedCostUSD}} est.{{else}}Unknown cost{{end}}</span><small class="usage-dim">{{$a.Totals.LiveSessions}} running</small>{{else}}Unavailable{{end}}</td>
         <td class="usage-secondary" data-sort-value="{{$a.WorkerShortID}}">{{template "usage_source_worker" $card}}</td>
         <td class="usage-wide usage-account-checked" data-sort-value="{{$card.CheckTime}}">{{$card.ShortTime}}</td>
         {{if $p.Private}}<td class="usage-wide">{{$p.BucketName $a.BucketID}}</td>{{end}}
-        <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="usage-account-details-{{$a.ID}}">Details<span class="sr-only"> for {{$a.Provider}} {{$p.NativeAccount $a.NativeLabel}}</span></button>
+        <td class="usage-actions"><button type="button" class="btn btn-secondary usage-compact" data-control="details" popovertarget="usage-account-details-{{$a.ID}}">Details<span class="sr-only"> for {{$a.Provider}} {{$p.AccountName $a.Alias $a.NativeLabel}}</span></button>
         {{template "usage_account_editor" $card}}
         <article class="usage-details" popover data-usage-refresh-readonly id="usage-account-details-{{$a.ID}}" tabindex="-1" aria-labelledby="account-detail-title-{{$a.ID}}">
-        <header class="usage-detail-head"><h3 id="account-detail-title-{{$a.ID}}">{{$a.Provider}} · {{$p.NativeAccount $a.NativeLabel}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="usage-account-details-{{$a.ID}}" popovertargetaction="hide">Close</button></header>
+        <header class="usage-detail-head"><h3 id="account-detail-title-{{$a.ID}}">{{with $a.Alias}}{{.}} · {{end}}{{$a.Provider}} · {{$p.NativeAccount $a.NativeLabel}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="usage-account-details-{{$a.ID}}" popovertargetaction="hide">Close</button></header>
       <dl class="usage-facts">
         {{if and (not $a.NativeLabel) (not $a.Alias) $a.Label}}<div><dt>Worker label</dt><dd>{{$a.Label}}</dd></div>{{end}}
-        {{with $a.Alias}}<div><dt>Alias</dt><dd>Display name {{.}}</dd></div>{{end}}
+        {{with $a.Alias}}<div><dt>Display name</dt><dd>{{.}}{{if $a.AliasPrivate}} · Only you see this name{{end}}</dd></div>{{end}}
         <div><dt>Access</dt><dd>{{if $a.CustomEndpoint}}Custom endpoint{{else}}{{$p.Access $a.AuthMode}}{{end}}</dd></div>
         {{if $a.Plan}}<div><dt>Plan</dt><dd>{{template "usage_plan" $a}}</dd></div>{{end}}
         {{if and (eq $a.AuthMode "api") $a.KeyHint}}<div><dt>Credential hint</dt><dd><code>{{$a.KeyHint}}</code></dd></div>{{end}}
@@ -406,7 +417,7 @@
         {{template "usage_form_state" $p}}
         <input type="hidden" name="worker" value="{{$card.RefreshWorker}}">
         {{with $a.Collector}}<input type="hidden" name="account" value="{{$a.ID}}">{{if and .CanStart (eq .Mode "native_background")}}<input type="hidden" name="native" value="1"><input type="hidden" name="source" value="{{.PreferredWorker}}|{{.PreferredSession}}">{{end}}{{end}}
-        <button type="submit" class="btn btn-secondary" data-control="refresh" aria-label="Refresh {{$a.Provider}} {{$p.NativeAccount $a.NativeLabel}} from {{$p.WorkerName $card.RefreshWorker}}">{{template "icon" "i-refresh"}}<span class="refresh-idle">Refresh</span><span class="refresh-busy">Refreshing…</span></button>
+        <button type="submit" class="btn btn-secondary" data-control="refresh" aria-label="Refresh {{$a.Provider}} {{$p.AccountName $a.Alias $a.NativeLabel}} from {{$p.WorkerName $card.RefreshWorker}}">{{template "icon" "i-refresh"}}<span class="refresh-idle">Refresh</span><span class="refresh-busy">Refreshing…</span></button>
       </form>
       {{end}}
       {{with $a.Totals}}
@@ -480,7 +491,7 @@
       <th scope="row"><span class="usage-primary">{{$p.WorkerName .ID}}</span>{{with $p.WorkerOwner .ID}}<small class="usage-dim usage-hub-owner">Hub owner {{.}}</small>{{end}}</th>
       <td><span class="badge" data-online="{{if .Online}}true{{else}}false{{end}}">{{if .Online}}Online{{else}}Offline{{end}}</span><small class="usage-dim">{{$p.WorkerStatus .Status}}</small></td>
       <td class="usage-secondary usage-profiles">
-        {{range $i,$profile:=.Profiles}}{{if lt $i 2}}<div><strong>{{$p.Harness $profile.Harness}}</strong> · {{$p.NativeAccount $profile.NativeLabel}}</div>{{end}}{{else}}<span class="muted">{{if .Online}}No active profile reported{{else}}Offline{{end}}</span>{{end}}
+        {{range $i,$profile:=.Profiles}}{{if lt $i 2}}<div><strong>{{$p.Harness $profile.Harness}}</strong> · {{$p.AccountName $profile.AccountAlias $profile.NativeLabel}}</div>{{end}}{{else}}<span class="muted">{{if .Online}}No active profile reported{{else}}Offline{{end}}</span>{{end}}
         {{if or (gt (len .Profiles) 2) .ProfilesOmitted}}<a href="/usage?view=sessions&amp;worker={{.ID}}">See all sessions</a>{{end}}
       </td>
       <td class="usage-wide" data-sort-value="{{len .Inventory}}">{{range $i, $h := .Inventory}}{{if $i}}, {{end}}{{$p.Harness $h.Name}}{{else}}Unavailable{{end}}</td>
@@ -495,7 +506,7 @@
         <div><dt>Last harness scan</dt><dd>{{$p.Time .InventoryAt}}</dd></div>
       </dl>
       {{if .Profiles}}<h4>Active subscription accounts</h4>
-      <ul class="usage-harnesses usage-profiles">{{range .Profiles}}<li><strong>{{$p.Harness .Harness}}</strong><span>{{$p.NativeAccount .NativeLabel}}</span><span>{{.Sessions}} session{{if ne .Sessions 1}}s{{end}}</span></li>{{end}}</ul>
+      <ul class="usage-harnesses usage-profiles">{{range .Profiles}}<li><strong>{{$p.Harness .Harness}}</strong><span>{{with .AccountAlias}}{{.}} · {{end}}{{$p.NativeAccount .NativeLabel}}</span><span>{{.Sessions}} session{{if ne .Sessions 1}}s{{end}}</span></li>{{end}}</ul>
       {{if .ProfilesOmitted}}<p>{{.ProfilesOmitted}} additional accounts</p>{{end}}
       <p><a href="/usage?view=sessions&amp;worker={{.ID}}">View this Worker’s sessions</a></p>{{end}}
       {{if .Inventory}}
@@ -549,8 +560,8 @@
     <thead><tr>{{if $p.Private}}<th scope="col" class="usage-choice" data-usage-choice>{{template "usage_select_all"}}</th>{{end}}<th scope="col" data-sort="text">Session</th><th scope="col" class="usage-secondary" data-sort="text">Harness and account</th><th scope="col" class="usage-secondary" data-sort="text">Access</th><th scope="col" class="usage-wide" data-sort="number">Last seen</th><th scope="col" class="usage-extra usage-numeric" data-sort="number">Input tokens</th><th scope="col" class="usage-extra usage-numeric" data-sort="number">Output tokens</th>{{if $p.Private}}<th scope="col" class="usage-wide" data-sort="text">Bucket</th>{{end}}<th scope="col">Details</th></tr></thead>
     <tbody>{{range $p.Rows.Sessions}}<tr data-key="usage-session-{{.ID}}" tabindex="-1">
       {{if $p.Private}}<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="{{.ID}}" form="usage-selected" aria-label="Select {{.Name}} from {{$p.WorkerName .WorkerID}}" data-control="select-bucket"></td>{{end}}
-      <th scope="row"><span class="usage-primary">{{.Name}}</span><small class="usage-dim">{{$p.WorkerName .WorkerID}}{{if .StoppedAt}} · Ended{{end}}</small><span class="usage-mobile-identity">{{$p.Harness .Harness}}<span class="usage-identity">{{$p.NativeAccount .NativeLabel}}</span></span></th>
-      <td class="usage-secondary"><span class="usage-primary">{{$p.Harness .Harness}}{{if .Version}} <small>{{.Version}}</small>{{end}}</span><span class="usage-identity">{{$p.NativeAccount .NativeLabel}}</span></td>
+      <th scope="row"><span class="usage-primary">{{.Name}}</span><small class="usage-dim">{{$p.WorkerName .WorkerID}}{{if .StoppedAt}} · Ended{{end}}</small><span class="usage-mobile-identity">{{$p.Harness .Harness}}<span class="usage-identity">{{$p.AccountName .AccountAlias .NativeLabel}}</span></span></th>
+      <td class="usage-secondary"><span class="usage-primary">{{$p.Harness .Harness}}{{if .Version}} <small>{{.Version}}</small>{{end}}</span><span class="usage-identity">{{$p.AccountName .AccountAlias .NativeLabel}}</span></td>
       <td class="usage-secondary">{{if .CustomEndpoint}}Custom endpoint{{else}}{{$p.Access .AuthMode}}{{end}}</td>
       <td class="usage-wide" data-sort-value="{{.LastSeen}}">{{$p.ShortTime .LastSeen}}</td>
       <td class="usage-extra usage-numeric" data-sort-value="{{with .InputTokens}}{{.}}{{end}}">{{$p.Number .InputTokens}}</td>
@@ -570,6 +581,7 @@
       <dl class="usage-facts">
         <div><dt>Worker</dt><dd>{{$p.WorkerName .WorkerID}}</dd></div>
         {{with $p.WorkerOwner .WorkerID}}<div><dt>Hub owner</dt><dd>{{.}}</dd></div>{{end}}
+        {{with .AccountAlias}}<div><dt>Account name</dt><dd>{{.}}</dd></div>{{end}}
         <div><dt>Native account</dt><dd>{{$p.NativeAccount .NativeLabel}}</dd></div>
         <div><dt>Harness</dt><dd>{{$p.Harness .Harness}} {{.Version}}</dd></div>
         <div><dt>Provider</dt><dd>{{$p.Label .Provider}}</dd></div>
@@ -632,9 +644,9 @@
   <h3>How monitoring works</h3>
   <p>The Hub checks monitors about every five minutes. Compatible native quota checks work with unshared sessions. The Hub skips refresh prompts when it has quota readings or account activity from the past 15 minutes.</p>
   <p>Codex reads limits without a model call. Claude Code tries the native reader first. An eligible Claude monitor can use one isolated Haiku turn with the fixed message <q>{{$p.MonitorPrompt}}</q>. It uses a small amount of quota and leaves the conversation and its selected model alone. The Worker rechecks Haiku and the current login before every attempt, including after updates.</p>
-  <p>Manage enables native checks for private sessions. An eligible private session can separately allow the Haiku fallback in Details. The Worker requires an idle session without a draft in which nobody has typed for 10 minutes; an attached terminal that stays quiet is fine. Console sharing stays as you set it.</p>
+  <p>Manage enables native checks for private sessions. An eligible private session can separately allow the Haiku fallback in Details. A separate process sends the message and nothing is typed into the console, so a draft, running work or an attached terminal does not delay it. Console sharing stays as you set it.</p>
   <p>Manage also keeps a Claude Code conversation small: about every 12 hours the Worker types /clear into an idle session that allows input, with an empty editor and nobody typing in it for 10 minutes. Switch it off in Details.</p>
-  <p>Keep harness updated lets the Worker update a supported installation. It can restart an idle native Claude Code session or a dedicated Codex monitor. A standard Codex conversation continues running its current version until you restart it.</p>
+  <p>Keep harness updated lets the Worker update a supported installation. It then restarts an idle Claude Code or Codex session on the new version with the same conversation. Details say when a session cannot be restarted and why.</p>
 {{end}}
 
 {{define "usage_monitors"}}
@@ -685,14 +697,15 @@
 
 {{define "usage_monitor_row"}}
 {{$p := .Page}}{{$m := .Monitor}}
-<tr data-key="monitor-{{$m.WorkerID}}-{{$m.SessionID}}"{{if $m.Revision}} id="usage-monitor-{{$m.SessionID}}"{{end}} tabindex="-1"{{if $m.CanMark}} data-usage-candidate="{{$m.Name}} {{$m.WorkerName}} {{$p.Harness $m.Harness}} {{$m.NativeLabel}}"{{end}}>
+<tr data-key="monitor-{{$m.WorkerID}}-{{$m.SessionID}}"{{if $m.Revision}} id="usage-monitor-{{$m.SessionID}}"{{end}} tabindex="-1"{{if $m.CanMark}} data-usage-candidate="{{$m.Name}} {{$m.WorkerName}} {{$p.Harness $m.Harness}} {{$m.AccountAlias}} {{$m.NativeLabel}}"{{end}}>
   <th scope="row" data-sort-value="{{$m.Name}}">
     <span class="usage-primary">{{$m.Name}}</span>
     <small class="usage-dim">{{$m.WorkerName}} · {{$p.Harness $m.Harness}}</small>
-    <small class="usage-identity usage-monitor-account-inline">{{$p.NativeAccount $m.NativeLabel}}</small>
+    <small class="usage-identity usage-monitor-account-inline">{{$p.AccountName $m.AccountAlias $m.NativeLabel}}</small>
     {{with $m.Issue}}<small class="usage-blocked" data-monitor-issue>{{.}}</small>{{end}}
+    {{if $m.Reading}}<small class="usage-dim" data-monitor-reading>{{if $m.LastEvidence}}Limits read {{$p.ShortTime $m.LastEvidence}}{{else}}Limits not read yet{{end}}</small>{{end}}
   </th>
-  <td class="usage-monitor-account"><span class="usage-identity">{{$p.NativeAccount $m.NativeLabel}}</span></td>
+  <td class="usage-monitor-account"><span class="usage-identity">{{$p.AccountName $m.AccountAlias $m.NativeLabel}}</span></td>
   <td class="usage-maintenance-column">
     {{- if and $m.Revision (or $m.CanMaintain $m.AutoUpdate)}}
     <form class="usage-auto-inline" method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-trigger="change" hx-target="#usage-result" hx-disabled-elt="find input[type=checkbox]">
@@ -712,7 +725,7 @@
     </div>
     <article class="usage-details" popover id="{{$id}}" tabindex="-1" aria-labelledby="title-{{$id}}">
       <header class="usage-detail-head"><h3 id="title-{{$id}}">{{$m.Name}}</h3><button type="button" class="btn btn-secondary usage-compact" data-control="details-close" popovertarget="{{$id}}" popovertargetaction="hide">Close</button></header>
-      <p class="muted">{{$m.WorkerName}} · {{$p.Harness $m.Harness}} · <span>{{$p.NativeAccount $m.NativeLabel}}</span></p>
+      <p class="muted">{{$m.WorkerName}} · {{$p.Harness $m.Harness}} · <span>{{with $m.AccountAlias}}{{.}} · {{end}}{{$p.NativeAccount $m.NativeLabel}}</span></p>
       {{if and $m.ReviewURL (not $m.Retired)}}<p><a href="{{$m.ReviewURL}}" data-control="review-monitor">Review session</a></p>{{end}}
       {{if and $m.Retired (or $m.ResumeBinding $m.ReviewURL)}}{{template "usage_monitor" .}}{{end}}
       {{if $m.Revision}}
@@ -791,7 +804,7 @@
   {{template "usage_form_state" $p}}
   {{template "usage_monitor_resume_target" $m}}
   {{if and $m.PrivatePrompt $m.OfferPrivate (eq $m.Binding $m.ResumeBinding)}}<input type="hidden" name="monitor_private_prompt" value="yes">{{end}}
-  <button type="submit" class="btn usage-compact" data-control="resume-monitor">{{if $m.FirstAccount}}Manage this account{{else}}Resume managing{{end}}<span class="sr-only"> {{$m.NativeLabel}} for {{$m.Name}}</span></button>
+  <button type="submit" class="btn usage-compact" data-control="resume-monitor">{{if $m.FirstAccount}}Manage this account{{else}}Resume managing{{end}}<span class="sr-only"> {{or $m.AccountAlias $m.NativeLabel}} for {{$m.Name}}</span></button>
 </form>
 {{end}}
 
@@ -807,7 +820,7 @@
 {{define "usage_monitor_private_prompt"}}
 {{$p := .Page}}{{$m := .Monitor}}
 <section class="usage-window" aria-label="Optional Haiku fallback">
-  <p class="help">An isolated Haiku check uses a small amount of quota when the session is idle. Console sharing stays as you set it.</p>
+  <p class="help">An isolated Haiku check uses a small amount of quota. It runs only when no current limits can be read. Console sharing stays as you set it.</p>
   <form method="post" action="/usage/monitor" hx-post="/usage/monitor" hx-target="#usage-result" hx-disabled-elt="find button" data-usage-monitor-form>
     {{template "usage_form_state" $p}}
     {{if $m.Revision}}{{template "usage_monitor_resume_target" $m}}

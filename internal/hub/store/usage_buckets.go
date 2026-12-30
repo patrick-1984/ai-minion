@@ -212,6 +212,31 @@ func assignUsageMembers(ctx context.Context, tx *sql.Tx, owner string, workers [
 	 SELECT ?,?,member_id,? FROM chosen WHERE 1 ON CONFLICT(owner_id,kind,member_id) DO UPDATE SET bucket_id=excluded.bucket_id`, append(bind, owner, args.Kind, args.BucketID)...)
 }
 
+// ErrUsageAccountNotOwner refuses a new account name from anyone but the
+// person who set up the account.
+var ErrUsageAccountNotOwner = errors.New("only the person who set up this account can change its name")
+
+// usageAccountOwner is the SQL expression of the user who may name the account
+// of the usage_account_descriptions row d: the recorded owner while an
+// approved Worker of theirs has the account, then the owner of the earliest
+// registered approved Worker that has it. Signing out of the account changes
+// nothing: that person still set it up. A deactivated person is passed over.
+const usageAccountOwner = `(SELECT u.id FROM usage_accounts o JOIN workers w ON w.id=o.worker_id JOIN users u ON u.id=w.owner_id
+	WHERE o.account_id=d.account_id AND w.approval='approved' AND u.active=1 ORDER BY u.id IS d.owner_id DESC,w.created_at,w.id LIMIT 1)`
+
+// usageAccountName is the SQL expression of the name of an individual account,
+// the same for everyone. Until its owner saves one, only the owner still sees
+// their own old private label. The row of several people's API-key or
+// custom-endpoint sessions has no shared name and gives an empty text. account
+// is a static column expression and viewer one parameter or column.
+func usageAccountName(account, viewer string) string {
+	return `coalesce((SELECT CASE WHEN d.updated_at>0 THEN d.label ELSE (SELECT p.label FROM usage_account_prefs p
+	 WHERE p.account_id=d.account_id AND p.owner_id=` + viewer + ` AND p.owner_id=` + usageAccountOwner + `) END
+	 FROM usage_account_descriptions d WHERE d.account_id=` + account + `),'')`
+}
+
+// SetUsageAccount saves the caller's own order of the account and, with a
+// description, its name for everyone ([ops.UsageAccountSetArgs]).
 func (s *Store) SetUsageAccount(ctx context.Context, owner string, allowed []ops.WorkerInfo, a ops.UsageAccountSetArgs) error {
 	if err := a.Validate(); err != nil {
 		return err
@@ -220,17 +245,54 @@ func (s *Store) SetUsageAccount(ctx context.Context, owner string, allowed []ops
 	if err != nil {
 		return err
 	}
-	r, err := s.db.ExecContext(ctx, usageVisible+`INSERT INTO usage_account_prefs(owner_id,account_id,label,position)
-	SELECT ?,?,?,? WHERE EXISTS(SELECT 1 FROM usage_accounts a JOIN visible v ON a.worker_id=v.id WHERE a.account_id=?)
-	ON CONFLICT(owner_id,account_id) DO UPDATE SET label=excluded.label,position=excluded.position`, visible, "", "", owner, a.AccountID, strings.TrimSpace(a.Label), a.Position, a.AccountID)
-	if err != nil {
+	return s.Tx(ctx, func(tx *sql.Tx) error {
+		var individual, saved, editable bool
+		var shared, private string
+		err := tx.QueryRowContext(ctx, usageVisible+`SELECT d.account_id IS NOT NULL,coalesce(d.updated_at,0)>0,coalesce(d.label,''),
+		 coalesce(`+usageAccountOwner+`=k.viewer,0),coalesce(p.label,'')
+		 FROM (SELECT ? account_id,? viewer) k LEFT JOIN usage_account_descriptions d ON d.account_id=k.account_id
+		 LEFT JOIN usage_account_prefs p ON p.account_id=k.account_id AND p.owner_id=k.viewer
+		 WHERE EXISTS(SELECT 1 FROM usage_accounts a JOIN visible v ON a.worker_id=v.id WHERE a.account_id=k.account_id)`,
+			visible, "", "", a.AccountID, owner).Scan(&individual, &saved, &shared, &editable, &private)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		label := strings.TrimSpace(a.Label)
+		if !individual {
+			if a.Description != nil && strings.TrimSpace(*a.Description) != "" {
+				return ops.ErrUsageAccountGroup
+			}
+			_, err = tx.ExecContext(ctx, `INSERT INTO usage_account_prefs(owner_id,account_id,label,position) VALUES(?,?,?,?)
+			 ON CONFLICT(owner_id,account_id) DO UPDATE SET label=excluded.label,position=excluded.position`, owner, a.AccountID, label, a.Position)
+			return err
+		}
+		// Older clients and open pages send the name they last read with every
+		// change of the order. It is never published. A client that sends the
+		// description repeats it there for Hubs that know only the label.
+		if a.Description == nil && label != "" && label != shared && label != private {
+			return ops.ErrUsageAccountLabel
+		}
+		if a.Description != nil && (!saved || !a.DescriptionIfUnset) {
+			text := strings.TrimSpace(*a.Description)
+			switch {
+			case saved && text == shared:
+			case editable:
+				if _, err := tx.ExecContext(ctx, `UPDATE usage_account_descriptions SET label=?,owner_id=?,updated_at=? WHERE account_id=?`,
+					text, owner, usageNow(), a.AccountID); err != nil {
+					return err
+				}
+			case text != shared:
+				return ErrUsageAccountNotOwner
+			}
+		}
+		// The old private label stays as it is.
+		_, err = tx.ExecContext(ctx, `INSERT INTO usage_account_prefs(owner_id,account_id,label,position) VALUES(?,?,'',?)
+		 ON CONFLICT(owner_id,account_id) DO UPDATE SET position=excluded.position`, owner, a.AccountID, a.Position)
 		return err
-	}
-	count, err := r.RowsAffected()
-	if count == 0 && err == nil {
-		return ErrNotFound
-	}
-	return err
+	})
 }
 
 // domainBucketAffected reports whether the change touches a bucket that is

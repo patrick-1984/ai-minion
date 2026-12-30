@@ -187,6 +187,22 @@ func TestUsageMonitorPostSendsOnlyDesignation(t *testing.T) {
 	}
 }
 
+// A monitor names its account like the session it watches, which can know the
+// name from a Worker of somebody else.
+func TestUsageMonitorTakesTheAccountNameOfItsSession(t *testing.T) {
+	account := ops.UsageID("named account")
+	row := ops.UsageSessionRow{WorkerID: onbWorkerID, AccountAlias: "Team plan",
+		UsageSession: ops.UsageSession{ID: ops.UsageID("named"), Name: "editor", Harness: "claude", AccountID: account}}
+	for id, want := range map[string]string{account: "Team plan", ops.UsageID("other account"): ""} {
+		m := ops.UsageMonitor{SessionID: row.ID, Name: row.Name, WorkerID: onbWorkerID, AccountID: id, Status: "fresh"}
+		v := newUsageMonitors(true, onbUserID, []ops.WorkerInfo{{ID: onbWorkerID, OwnerID: onbUserID}},
+			ops.UsageListResult{Monitors: []ops.UsageMonitor{m}, Sessions: []ops.UsageSessionRow{row}}, nil)
+		if len(v.SavedMonitors) != 1 || v.SavedMonitors[0].AccountAlias != want {
+			t.Fatalf("monitors %+v, want the name %q", v.SavedMonitors, want)
+		}
+	}
+}
+
 func TestUsageMonitorRetiredSelectionDoesNotAskForSignIn(t *testing.T) {
 	for _, status := range []string{"changed", "reselect", "forbidden", "ended", "paused"} {
 		m := ops.UsageMonitor{SessionID: ops.UsageID("old"), Name: "Old selection", Revision: onbInviteID,
@@ -303,11 +319,31 @@ func TestUsageMonitorResumeCurrentSelection(t *testing.T) {
 		} {
 			monitor := saved
 			monitor.Status, monitor.NextCheck = status, onbNow.UnixMilli()
+			monitor.Binding = current.MonitorBinding
 			srv, _ := fixture(t, worker, current, monitor)
 			body := onbGet(t, srv, path).Body.String()
 			mustHave(t, body, explanation)
-			mustNotHave(t, body, resume, "Login changed")
+			mustNotHave(t, body, resume, "Login changed", "waiting for it")
 		}
+	})
+
+	// The selection is kept while its session is gone or was started again:
+	// the row says so and offers nothing to press.
+	t.Run("waits_for_its_session", func(t *testing.T) {
+		monitor := saved
+		monitor.Status, monitor.NextCheck = "unavailable", onbNow.UnixMilli()
+		monitor.LastEvidence = 0
+		srv, _ := fixture(t, worker, current, monitor)
+		body := onbGet(t, srv, path).Body.String()
+		mustHave(t, body, "data-monitor-issue>Session restarted; checking it<", "continue by themselves", "Limits not read yet")
+		mustNotHave(t, body, resume)
+		gone := current
+		gone.ID, gone.Name = ops.UsageID("some other session"), "Some other session"
+		monitor.LastEvidence = onbNow.UnixMilli()
+		srv, _ = fixture(t, worker, gone, monitor)
+		body = onbGet(t, srv, path).Body.String()
+		mustHave(t, body, "data-monitor-issue>Session closed; waiting for it<", "Limits read 9 Nov 09:30 CET<")
+		mustNotHave(t, body, resume, "Limits not read yet")
 	})
 
 	for _, tc := range []struct {

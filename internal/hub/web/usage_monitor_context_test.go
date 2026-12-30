@@ -88,7 +88,7 @@ func TestUsageMonitorContextExplainsWhyNot(t *testing.T) {
 		{"codex", capable, func(m *ops.UsageMonitor) { m.Harness, m.Provider = "codex", "OpenAI" },
 			"Only Claude Code conversations can be cleared automatically"},
 		{"held", capable, func(m *ops.UsageMonitor) { m.ClearStatus, m.NextClear = "uncertain", 0 },
-			"Paused: the last clear could not be confirmed"},
+			"The last clear could not be confirmed; tried again at the next one"},
 		{"off", capable, func(m *ops.UsageMonitor) { m.KeepSmall, m.ClearStatus, m.NextClear = false, "off", 0 },
 			"Off. The conversation keeps its context until you clear it."},
 		{"off with a sent clear", capable, func(m *ops.UsageMonitor) { m.KeepSmall, m.ClearStatus, m.NextClear = false, "checking", 0 },

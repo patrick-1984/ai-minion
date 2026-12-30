@@ -149,11 +149,11 @@ func initUsage(ctx context.Context, env *Env) error {
 					own[w.ID] = true
 				}
 			}
-			out.Monitors, err = st.UsageMonitors(ctx, owner, a.WorkerID)
+			out.Monitors, err = st.UsageMonitors(ctx, owner, a.WorkerID, allowed...)
 		}
 		for i := range out.Sessions {
 			if !own[out.Sessions[i].WorkerID] {
-				out.Sessions[i].MonitorBinding = ""
+				out.Sessions[i].DropMonitor()
 			}
 		}
 		return out, err
@@ -306,6 +306,8 @@ func initUsage(ctx context.Context, env *Env) error {
 		invalidate()
 		if errors.Is(err, store.ErrNotFound) {
 			err = api.NewError(proto.CodeNotFound, "account not available")
+		} else if errors.Is(err, store.ErrUsageAccountNotOwner) {
+			err = api.NewError(proto.CodeForbidden, err.Error())
 		}
 		return a, err
 	}, api.WithResource(usageUserResource)); err != nil {

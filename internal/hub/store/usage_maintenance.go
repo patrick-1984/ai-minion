@@ -67,7 +67,7 @@ func setMonitorMaintenance(ctx context.Context, tx *sql.Tx, job MonitorJob, a op
 // (a context clear, the owner switching updates on) needs the exact live
 // process binding.
 func maintenanceSelection(ctx context.Context, tx *sql.Tx, job MonitorJob, now time.Time, followUp bool) (bool, error) {
-	row, status, err := usageMonitorState(ctx, tx, job, now)
+	row, status, err := usageMonitorState(ctx, tx, &job, now)
 	if err != nil {
 		return false, err
 	}
@@ -277,8 +277,7 @@ func (s *Store) DispatchMaintenance(ctx context.Context, j MonitorJob, now time.
 	return ok, err
 }
 
-// maintenanceRetry is when a result is looked at again; zero holds the
-// selection.
+// maintenanceRetry is when a result is looked at again.
 //
 // "uncertain" is checked again: a restart may have been typed and was not
 // confirmed in time, or its answer was lost. The next request is not a
@@ -294,9 +293,9 @@ func maintenanceRetry(status string) time.Duration {
 		return 6 * time.Hour
 	case "offline", "busy", "not_shared", "signed_out", "installed", "uncertain":
 		return 15 * time.Minute
-	case "changed":
-		return 0
 	default:
+		// Also "changed": the next request verifies the session from the
+		// start, and a selection of another process ends by itself.
 		return time.Hour
 	}
 }
@@ -331,11 +330,13 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 		var previousBinding string
 		var handoffUntil int64
 		if r.Status == "resumed" {
-			row, err := currentUsageMonitorSession(ctx, tx, j.WorkerID, j.SessionID)
+			row, ended, err := usageMonitorSession(ctx, tx, j.WorkerID, j.SessionID)
 			if err != nil && !errors.Is(err, ErrNotFound) {
 				return err
 			}
-			if err != nil || !sameMaintenanceSession(j, row) ||
+			// The restart ends the harness's session for a moment; a report
+			// from just then does not contradict the verified result.
+			if err != nil || ended.Valid && !awaitsReturn(j, ended, now) || !sameMaintenanceSession(j, row) ||
 				row.MonitorBinding != j.Binding && row.MonitorBinding != r.Binding {
 				r = ops.UsageMaintenanceResult{Status: "changed"}
 			} else {
@@ -365,13 +366,25 @@ func (s *Store) FinishUsageMaintenance(ctx context.Context, j MonitorJob, r ops.
 				WHEN ?=0 THEN update_hold_until WHEN ?='resumed' THEN 0 ELSE min(update_hold_until,1) END,
 			handoff_previous_binding=?,handoff_until=?,
 			status=CASE WHEN ?<>'' THEN 'handoff_pending' ELSE status END,
+			conversation=CASE WHEN binding=? OR conversation_binding IN ('',?) THEN conversation ELSE '' END,
+			conversation_binding=CASE WHEN binding=? THEN conversation_binding ELSE '' END,
+			conversation_foreign=CASE WHEN binding=? THEN conversation_foreign ELSE 0 END,
 			binding=?,revision=?,next_check=CASE WHEN ?='resumed' THEN ? ELSE next_check END,
-			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END
+			login_required=CASE WHEN ?='signed_out' THEN 1 ELSE login_required END,
+			next_clear=CASE WHEN ?='wait_unused' AND keep_small=1 AND next_clear>? AND max(last_clear,clear_sent_at)<=? THEN ? ELSE next_clear END
 			WHERE session_id=? AND revision=? AND update_attempt=?`,
 			status, r.Reason, now.UnixMilli(), next, r.RunningVersion, r.AvailableVersion,
 			r.Status, now.Add(usageRestartHold).UnixMilli(), sent, r.Status,
-			previousBinding, handoffUntil, previousBinding, binding, revision,
-			r.Status, now.Add(usageHandoffRetry).UnixMilli(), r.Status, j.SessionID, j.Revision, j.AttemptID)
+			previousBinding, handoffUntil, previousBinding,
+			// The verified restart holds the conversation of the process
+			// before it: the one remembered for either of them is its own.
+			binding, binding, binding, binding, binding, revision,
+			r.Status, now.Add(usageHandoffRetry).UnixMilli(), r.Status,
+			// A conversation that was never used cannot be resumed after a
+			// restart. The clear of a selection that keeps its context
+			// small makes it one that can: it is due now, though never
+			// sooner than an interval after the last one, confirmed or not.
+			r.Reason, now.UnixMilli(), now.Add(-ops.UsageContextClearInterval).UnixMilli(), now.UnixMilli(), j.SessionID, j.Revision, j.AttemptID)
 		return err
 	})
 }

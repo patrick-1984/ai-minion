@@ -121,7 +121,17 @@ type UsageResponseTokens struct {
 }
 
 type UsageSession struct {
-	MonitorBinding    string               `json:"monitor_binding,omitempty"`
+	MonitorBinding string `json:"monitor_binding,omitempty"`
+	// MonitorSeat names the place of the process that MonitorBinding names:
+	// this terminal and pane, the harness and its profile, without the
+	// process itself. Another process of the harness started in the same
+	// place has the same seat; another terminal of the same name has not.
+	MonitorSeat string `json:"monitor_seat,omitempty"`
+	// MonitorConversation is a digest of the conversation that process holds
+	// by its own record. Both are for the Hub's monitor only and are never
+	// part of a usage list.
+	MonitorConversation string `json:"monitor_conversation,omitempty"`
+
 	GatewaySpend      *UsageSpendBudget    `json:"gateway_spend,omitempty"`
 	LastResponseUsage *UsageResponseTokens `json:"last_response_usage,omitempty"`
 	// Windows are the upstream limits observed by a custom endpoint session.
@@ -154,6 +164,11 @@ type UsageSession struct {
 	UsageCounters
 }
 
+// DropMonitor removes what only the owner's monitor may use.
+func (s *UsageSession) DropMonitor() {
+	s.MonitorBinding, s.MonitorSeat, s.MonitorConversation = "", "", ""
+}
+
 // DropEndpoint discards the deprecated endpoint host of a v0.20-dev Worker. A
 // session that had one still uses a custom endpoint.
 func (s *UsageSession) DropEndpoint() {
@@ -166,7 +181,11 @@ func (s *UsageSession) DropEndpoint() {
 type UsageWindow struct {
 	// MeasuredAt preserves the age of an individual subscription window
 	// when another window in the same account has changed more recently.
-	MeasuredAt  int64    `json:"measured_at,omitempty"`
+	MeasuredAt int64 `json:"measured_at,omitempty"`
+	// Basis says what MeasuredAt rests on: UsageBasisAccount or
+	// UsageBasisSession. Empty: a value whose age is not known, only when it
+	// was last seen.
+	Basis       string   `json:"basis,omitempty"`
 	Used        *float64 `json:"used"`
 	Limit       *float64 `json:"limit"`
 	Remaining   *float64 `json:"remaining"`
@@ -177,6 +196,14 @@ type UsageWindow struct {
 	ResetsAt    *int64   `json:"resets_at"`
 	UsedPercent *float64 `json:"used_percent"`
 }
+
+const (
+	// UsageBasisAccount: the provider's own answer to an account query.
+	UsageBasisAccount = "account"
+	// UsageBasisSession: a limit a session received with an API response
+	// the Worker saw it make.
+	UsageBasisSession = "session"
+)
 
 type UsageAccount struct {
 	// CustomEndpoint marks an API account reached through a custom endpoint.
@@ -324,6 +351,7 @@ func (r UsageReport) Check(now time.Time) error {
 	seen := map[string]bool{}
 	for _, s := range r.Sessions {
 		if !usageIDValid(s.ID) || s.MonitorBinding != "" && !usageIDValid(s.MonitorBinding) ||
+			s.MonitorSeat != "" && !usageIDValid(s.MonitorSeat) || s.MonitorConversation != "" && !usageIDValid(s.MonitorConversation) ||
 			seen[s.ID] ||
 			!usageText(s.Name, 256) ||
 			s.Name == "" ||
@@ -448,6 +476,7 @@ func checkUsageWindows(windows []UsageWindow) error {
 			key += "\x00" + strconv.FormatInt(*w.DurationMS, 10)
 		}
 		if windowKeys[key] || w.MeasuredAt < 0 ||
+			w.Basis != "" && w.Basis != UsageBasisAccount && w.Basis != UsageBasisSession ||
 			w.Scope == "" ||
 			!usageText(w.Scope, 96) ||
 			!usageText(w.Unit, 32) ||

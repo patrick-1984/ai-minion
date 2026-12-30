@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -124,13 +125,35 @@ func (s *Store) RecordHarnessEvent(ctx context.Context, grant string, e HarnessE
 	// Preserve the last unresolved error for the bound process until a
 	// later Stop or replacement failure. An aged event must never be
 	// mistaken for recovery merely because local credentials are configured.
+	//
+	// Preserve open work the same way: a wake-up still to come, or work that
+	// runs in the background, is not over because its report is old and
+	// nothing on the screen shows it. It ends with a later report about the
+	// same, with the conversation, or with the process in this pane. An open
+	// turn, dialog or planning item is not kept: those end without a report
+	// (Escape), and the screen shows them.
 	if _, err = tx.ExecContext(ctx, `DELETE FROM harness_events WHERE seq IN (
- SELECT old.seq FROM harness_events old WHERE old.at<? AND (old.kind<>'turn_auth_failed' OR EXISTS (
+ SELECT old.seq FROM harness_events old WHERE old.at<?1 AND (old.kind<>'turn_auth_failed' OR EXISTS (
   SELECT 1 FROM harness_events newer
   WHERE newer.session=old.session AND newer.pane=old.pane AND newer.created=old.created AND newer.harness=old.harness
 	    AND newer.pid=old.pid AND newer.birth=old.birth AND (newer.at,newer.seq)>(old.at,old.seq)
 	    AND newer.kind IN ('turn_succeeded','turn_auth_failed')))
- ORDER BY old.at,old.seq LIMIT 128)`, time.Now().Add(-24*time.Hour).UnixNano()); err != nil {
+  AND (old.kind='heartbeat' OR old.registry IN ('null','{}') OR EXISTS (
+   SELECT 1 FROM harness_events newer
+   WHERE newer.session=old.session AND (newer.at,newer.seq)>(old.at,old.seq) AND (newer.created<>old.created OR
+     newer.pane=old.pane AND (newer.pid<>old.pid OR newer.birth<>old.birth OR newer.kind='session_start' OR
+       newer.kind='session_end' AND newer.native=old.native)))
+  OR NOT (coalesce(json_extract(old.registry,?2),'') LIKE 'pending%' AND NOT EXISTS (
+   SELECT 1 FROM harness_events newer
+   WHERE newer.session=old.session AND newer.pane=old.pane AND newer.created=old.created AND newer.harness=old.harness
+     AND newer.native=old.native AND (newer.at,newer.seq)>(old.at,old.seq) AND newer.kind<>'heartbeat'
+     AND json_extract(newer.registry,?2) IS NOT NULL)
+   OR EXISTS (SELECT 1 FROM json_each(old.registry) WHERE key<>?3) AND NOT EXISTS (
+   SELECT 1 FROM harness_events newer
+   WHERE newer.session=old.session AND newer.pane=old.pane AND newer.created=old.created AND newer.harness=old.harness
+     AND newer.native=old.native AND (newer.at,newer.seq)>(old.at,old.seq) AND newer.kind<>'heartbeat'
+     AND newer.registry<>'null' AND coalesce(json_extract(newer.registry,?2),'') NOT LIKE '%_partial')))
+ ORDER BY old.at,old.seq LIMIT 128)`, time.Now().Add(-harnessRetained).UnixNano(), `$."`+harnessSchedulesKey+`"`, harnessSchedulesKey); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -175,15 +198,22 @@ func decodeHarnessRegistry(raw string, e *HarnessEvent) error {
 // MonitorAuthEvidence reads the last typed authentication result of the exact
 // Claude process and its latest native conversation generation. A different
 // conversation with an unresolved failure yields "pending" until this one
-// reports a subsequent successful Stop.
-func (s *Store) MonitorAuthEvidence(ctx context.Context, session, pane string, created int64, pid int, birth string, now time.Time) (string, error) {
+// reports a subsequent successful Stop. A failure up to loginSince (zero for
+// none) belongs to an earlier login: the caller proved the login the profile
+// has had since then.
+func (s *Store) MonitorAuthEvidence(ctx context.Context, session, pane string, created int64, pid int, birth string, now, loginSince time.Time) (string, error) {
 	if birth == "" || agentdetect.ProcessBirth(pid) != birth {
 		return "", errors.New("the monitored Claude process changed")
 	}
 	var kind string
+	var since int64
+	if !loginSince.IsZero() {
+		since = loginSince.UnixNano()
+	}
 	err := s.db.QueryRowContext(ctx, `WITH bound AS (
  SELECT native,kind,at,seq FROM harness_events
  WHERE session=?1 AND pane=?2 AND created=?3 AND harness='claude' AND pid=?4 AND birth=?5 AND at<=?6
+   AND (kind<>'turn_auth_failed' OR at>?8)
    AND EXISTS(SELECT 1 FROM effective_usage_enrollment WHERE id=1)
  ), generation AS (
  SELECT native,at,seq FROM bound WHERE kind='session_start' ORDER BY at DESC,seq DESC LIMIT 1
@@ -206,21 +236,21 @@ func (s *Store) MonitorAuthEvidence(ctx context.Context, session, pane string, c
    ) THEN 'failed' ELSE 'pending' END
    WHEN u.at IS NOT NULL AND (a.at IS NULL OR (u.at,u.seq)>(a.at,a.seq)) THEN 'pending'
    ELSE '' END
- FROM (SELECT 1) LEFT JOIN authentication a ON TRUE LEFT JOIN unresolved u ON TRUE`, session, pane, created, pid, birth, now.UnixNano(), now.Add(-UsageMonitorStateAge).UnixNano()).Scan(&kind)
+ FROM (SELECT 1) LEFT JOIN authentication a ON TRUE LEFT JOIN unresolved u ON TRUE`, session, pane, created, pid, birth, now.UnixNano(), now.Add(-UsageMonitorStateAge).UnixNano(), since).Scan(&kind)
 	return kind, err
 }
 
 // NativeHarnessState reads one pane generation. Overflow falls back unless
 // replay reaches a session start that makes the truncated prefix immaterial.
 func (s *Store) NativeHarnessState(ctx context.Context, session, pane, harness string, created int64, now time.Time) (HarnessState, bool, error) {
-	return s.harnessStateWithin(ctx, session, pane, harness, created, now, harnessMaxAge, harnessSilence)
+	return s.harnessStateWithin(ctx, session, pane, harness, "", created, now, harnessMaxAge, harnessSilence)
 }
 
 // MonitorHarnessState gives the subscription monitor the longer history it
 // needs to corroborate a freshly inspected composer. It does not change the
 // freshness of any state displayed or used outside that Worker operation.
 func (s *Store) MonitorHarnessState(ctx context.Context, session, pane, harness string, created int64, now time.Time) (HarnessState, bool, error) {
-	return s.harnessStateWithin(ctx, session, pane, harness, created, now, UsageMonitorStateAge, UsageMonitorStateAge)
+	return s.harnessStateWithin(ctx, session, pane, harness, "", created, now, UsageMonitorStateAge, UsageMonitorStateAge)
 }
 
 // MonitorHarnessQuiet reports that the pane's harness recorded no lifecycle
@@ -235,25 +265,42 @@ func (s *Store) MonitorHarnessQuiet(ctx context.Context, session, pane, harness 
 	return err == nil && events == 0, err
 }
 
-// harnessRetained is how far back MonitorHarnessStateRetained looks: the
-// time lifecycle events are kept.
+// harnessRetained is how long lifecycle events are kept. Open work is kept
+// for longer, until it is over (RecordHarnessEvent).
 const harnessRetained = 24 * time.Hour
 
+// harnessKept, as an age limit, stands for every event still kept.
+const harnessKept = time.Duration(math.MaxInt64)
+
 // MonitorHarnessStateRetained projects the pane's state from every
-// lifecycle event still kept, however old. It never shows that a session is
-// at rest now; it shows work that an older event left open (a pending
-// schedule, a dialog, a turn that did not end).
-func (s *Store) MonitorHarnessStateRetained(ctx context.Context, session, pane, harness string, created int64, now time.Time) (HarnessState, bool, error) {
-	return s.harnessStateWithin(ctx, session, pane, harness, created, now, harnessRetained, harnessRetained)
+// lifecycle event still kept. It never shows that a session is at rest now;
+// it shows work that an older event left open (a pending schedule, a dialog,
+// a turn that did not end). What the harness last reported about schedules
+// (PendingSchedules) and background work (Reason) counts however old it is.
+// State is empty when only a pending schedule is known.
+//
+// held is the conversation the process holds, when the caller knows it. Once
+// no start of a conversation is kept any more, its own events count, if there
+// are any: a late report of the conversation before it can be the newest one.
+func (s *Store) MonitorHarnessStateRetained(ctx context.Context, session, pane, harness, held string, created int64, now time.Time) (HarnessState, bool, error) {
+	return s.harnessStateWithin(ctx, session, pane, harness, held, created, now, harnessKept, harnessKept)
 }
 
-func (s *Store) harnessStateWithin(ctx context.Context, session, pane, harness string, created int64, now time.Time, maxAge, silence time.Duration) (HarnessState, bool, error) {
+func (s *Store) harnessStateWithin(ctx context.Context, session, pane, harness, held string, created int64, now time.Time, maxAge, silence time.Duration) (HarnessState, bool, error) {
 	// An old turn in a long-lived pane cannot displace newer observations
 	// from the bounded replay. A session-start fence remains effective even
 	// when its own state has aged out. Read both from one SQLite snapshot.
+	kept := maxAge == harnessKept
+	since := now.Add(-maxAge)
+	if kept {
+		since = now.Add(-harnessRetained)
+	}
 	rows, err := s.db.QueryContext(ctx, `WITH latest AS (
       SELECT native,pid,birth FROM harness_events WHERE session=?1 AND pane=?2 AND created=?3 AND harness=?4
         AND at<=?5 ORDER BY at DESC,seq DESC LIMIT 1
+    ), held AS (
+      SELECT e.native FROM harness_events e JOIN latest l USING(pid,birth)
+      WHERE session=?1 AND pane=?2 AND created=?3 AND harness=?4 AND at<=?5 AND e.native=?9 LIMIT 1
     ), generation AS (
       SELECT e.native,e.at,e.seq FROM harness_events e JOIN latest l USING(pid,birth)
       WHERE session=?1 AND pane=?2 AND created=?3 AND harness=?4 AND kind='session_start' AND at<=?5
@@ -261,10 +308,11 @@ func (s *Store) harnessStateWithin(ctx context.Context, session, pane, harness s
     )
     SELECT e.native,e.kind,e.entity,e.registry,e.at,e.pid,e.birth FROM harness_events e
       JOIN latest l USING(pid,birth) LEFT JOIN generation g ON TRUE
-      WHERE session=?1 AND pane=?2 AND created=?3 AND harness=?4 AND e.at BETWEEN ?6 AND ?5
-        AND e.native=coalesce(g.native,l.native) AND (g.at IS NULL OR (e.at,e.seq)>=(g.at,g.seq))
+      WHERE session=?1 AND pane=?2 AND created=?3 AND harness=?4 AND e.at<=?5
+        AND (e.at>=?6 OR ?8 AND e.kind<>'heartbeat' AND e.registry<>'null')
+        AND e.native=coalesce(g.native,(SELECT native FROM held),l.native) AND (g.at IS NULL OR (e.at,e.seq)>=(g.at,g.seq))
         AND EXISTS(SELECT 1 FROM effective_usage_enrollment WHERE id=1)
-	      ORDER BY e.at DESC,e.seq DESC LIMIT ?7`, session, pane, created, harness, now.UnixNano(), now.Add(-maxAge).UnixNano(), maxHarnessEvents+1)
+	      ORDER BY e.at DESC,e.seq DESC LIMIT CASE WHEN ?8 THEN -1 ELSE ?7 END`, session, pane, created, harness, now.UnixNano(), since.UnixNano(), maxHarnessEvents+1, kept, held)
 	if err != nil {
 		return HarnessState{}, false, err
 	}
@@ -291,7 +339,9 @@ func (s *Store) harnessStateWithin(ctx context.Context, session, pane, harness s
 	if err := rows.Err(); err != nil {
 		return HarnessState{}, false, err
 	}
-	if len(events) == 0 || (len(events) > maxHarnessEvents && !complete) {
+	// A replay cut short says nothing: what it left out may still be open.
+	// The kept events are read in full, also those of a very busy day.
+	if len(events) == 0 || (len(events) > maxHarnessEvents && !complete && !kept) {
 		return HarnessState{}, false, nil
 	}
 	latest := events[0]
@@ -448,6 +498,9 @@ func projectHarnessWithin(events []HarnessEvent, harness string, now time.Time, 
 		return out, true
 	}
 	if now.Sub(fgAt) > maxAge || foreground == "" {
+		if maxAge == harnessKept && out.PendingSchedules {
+			return out, true
+		}
 		return HarnessState{}, false
 	}
 	out.State = foreground

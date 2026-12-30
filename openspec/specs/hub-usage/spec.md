@@ -234,14 +234,32 @@ The Hub SHALL preserve missing observations as unknown, merge comparable windows
 
 <!-- transition {"id":"hub-usage.claude-window","from":"hub-usage.collector-ready","to":"hub-usage.quota-visible","actor":"hub","event":"poll","outcome":"claude-measured","expect":{"positiveWindows":true,"consoleCaptureDenied":true,"turnsSent":0,"matchingAccount":true},"source":["code:internal/hub/server/usage_collection.go","op:worker_usage","op:usage_list","feature:usage.claude_quota.v1"],"test":"test/e2e/usage_claude_quota_linux_test.go::TestLinuxClaudeDetachedQuotaWithoutConsoleOrTurn","via":["test","worker","api"],"logs":[],"paths":["internal/hub/store/usage_collector.go","internal/hub/store/usage_claude.go","internal/worker/agent/usage_claude_quota.go","internal/hub/store/usage_monitor_prompt.go"],"noLog":"The named test observes the request, result or durable state independently."} -->
 
+#### Scenario: Show the latest measurement, also when it is lower
+
+- **WHEN** the provider's own answer reports less usage than an earlier reading of the same window, or readings of several Workers and sources disagree
+- **THEN** the reading measured last is shown for each window, by the provider's measurement time where it gives one, and a cached or passive repetition cannot replace it
+
+[Source](../../../internal/ops/usage_windows_merge.go) · [TestClaudeCorrectedBalanceReplacesTheOldOne](../../../internal/hub/store/usage_claude_test.go)
+
+<!-- transition {"id":"hub-usage.latest-measurement","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"hub","event":"poll","outcome":"lower-accepted","expect":{"lowerBalanceShown":true,"olderHigherReadingWins":false},"source":["code:internal/ops/usage_windows_merge.go","op:worker_usage","op:usage_list"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeCorrectedBalanceReplacesTheOldOne","via":["test"],"logs":[],"paths":["internal/hub/store/usage_collector.go","internal/hub/store/usage_claude.go","internal/worker/store/usage_native.go"],"noLog":"The named test observes the stored and returned windows.","stay":"A later measurement replaces it."} -->
+
 #### Scenario: Keep observation age after failed or identical reads
 
-- **WHEN** a failed, empty or identical cached Claude result follows a usable quota measurement
+- **WHEN** a failed, empty or identical cached Claude result follows a usable quota measurement, also when a session reported another amount in between
 - **THEN** the previous usable windows retain their measurement age and the latest query status remains a separate fact
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeQuotaLeaseAndFreshness](../../../internal/hub/store/usage_claude_test.go)
 
 <!-- transition {"id":"hub-usage.claude-freshness","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"hub","event":"poll","outcome":"claude-no-new-measurement","expect":{"identicalResultRestamped":false,"failedReadErasedMeasurement":false,"lastProbeSeparate":true},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","feature:usage.claude_quota.v1"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeQuotaLeaseAndFreshness","via":["test"],"logs":[],"paths":["internal/hub/store/usage_claude.go","internal/hub/store/usage_read.go","internal/ops/usage_windows_merge.go","internal/hub/store/usage_monitor_prompt.go"],"noLog":"The named test observes the request, result or durable state independently.","stay":"The current authorized flow remains available for a later observation or explicit change."} -->
+
+#### Scenario: Count a reading of a fast Worker clock from its arrival
+
+- **WHEN** a Worker whose clock is ahead of the Hub, within the accepted two minutes, dates a session reading or a native answer after its arrival
+- **THEN** the Hub saves it with the time of its first arrival, also when later reports repeat it, so it replaces older readings at once and no newer ones. An answer the Hub refuses ends its check as unavailable and is logged
+
+[Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeQuotaOfAWorkerWithAFastClock](../../../internal/hub/store/usage_claude_test.go)
+
+<!-- transition {"id":"hub-usage.claude-fast-clock","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible","actor":"hub","event":"poll","outcome":"dated-by-arrival","expect":{"answerLost":false,"measuredAfterArrival":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list","feature:usage.claude_quota.v1"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeQuotaOfAWorkerWithAFastClock","via":["test"],"logs":[],"paths":["internal/ops/usage_windows_merge.go","internal/hub/server/usage_collection.go"],"noLog":"The named test observes the stored and returned windows.","stay":"A later measurement replaces it."} -->
 
 #### Scenario: Prefer measured Claude quota over later discovery alone
 
@@ -276,8 +294,8 @@ The Hub SHALL present comparable Usage rows and distinguish subscription monitor
 
 #### Scenario: Distinguish the logged-in provider from the Hub owner and alias
 
-- **WHEN** an authorized browser reads usage for sessions with a verified native subscription account, an unverified profile, or an account display alias
-- **THEN** session and monitoring rows show the exact harness and verified login where known. An unresolved login is unknown. A renamed account row keeps the verified login in Details. Neither a custom name nor a Hub owner supplies the native identity
+- **WHEN** an authorized browser reads usage for sessions with a verified native subscription account, an unverified profile, or a named account
+- **THEN** session and monitoring rows show the exact harness and the name of the account, or its verified login where no name is set. An unresolved login is unknown. A named account keeps the verified login in Details of every list. Neither a custom name nor a Hub owner supplies the native identity
 
 [Source](../../../internal/hub/web/page_usage.go) · [TestUsageTablesSeparateNativeAccountsAndBucketActions](../../../internal/hub/web/page_usage_table_test.go)
 
@@ -509,7 +527,7 @@ The authorized Hub account read SHALL expose elapsed time, time until reset, a r
 #### Scenario: Reset the trend at an evidence boundary
 
 - **WHEN** the account, plan, source, measurement sequence or reset changes incompatibly
-- **THEN** the next valid forecast uses the new cycle average without carrying a trend from other observations
+- **THEN** the next valid forecast uses the new cycle average without carrying a trend from other observations. An answer about another window changes neither an unchanged reading nor its trend
 
 [Source](../../../internal/hub/quota/insights.go) · [TestTrendIsolation](../../../internal/hub/quota/insights_test.go)
 
@@ -537,14 +555,76 @@ An average SHALL include only fresh reported percentages when any are available.
 
 <!-- transition {"id":"hub-usage.mean-no-current","actor":"member","event":"read-allowance-mean","outcome":"absent","expect":{"inferredValues":0},"source":["code:internal/ops/usage_overview.go","op:usage_list","web:GET /usage"],"paths":["internal/hub/store/usage_read.go"],"test":"internal/ops/usage_overview_test.go::TestUsageSummaryLastKnownWithinMeasuredCycle","via":["test"],"logs":[],"noLog":"The assertion examines scoped stored values or their authorized readback. No new usage event is emitted.","stay":"Keep access limited to the caller’s existing scope.","requires":["dated","absent"],"from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
 
+### Requirement: Give every account one name
+
+An individual provider account SHALL have one name, the same text for everyone who can see the account and on every list and API read that shows it. Only the person who set up the account MAY change it: the owner of the approved Worker that first reported it to this Hub, or, when they have none with the account any more, the owner of the earliest registered approved Worker that has it. Buckets shared with the Hub or published to Workers, and metrics, MUST NOT carry the name.
+
+#### Scenario: Show one name to everyone who can see the account
+
+- **WHEN** the person who set up the account saves or clears its name
+- **THEN** every other person who can see the account reads the same text on accounts, sessions, Worker profiles and monitors, also where the Worker of a session does not report the account itself but another visible Worker does. Each keeps their own order. A form opened before the last change that saves only the order leaves the newer name
+
+[Source](../../../internal/hub/store/usage_buckets.go) · [TestUsageAccountDescriptionIsSharedAndOwned](../../../internal/hub/store/usage_account_descriptions_test.go)
+
+<!-- transition {"id":"hub-usage.account-name-shared","actor":"member","event":"name-account","outcome":"shared","expect":{"sameTextForEveryone":true,"orderPrivate":true,"staleFormOverwrites":false},"source":["code:internal/hub/store/usage_buckets.go","op:usage_account_set","op:usage_list","web:POST /usage/{action}","migration:hub/0078_usage_account_descriptions"],"paths":["internal/hub/store/usage_read.go","internal/hub/store/usage_monitor.go","internal/hub/web/page_usage.go","internal/hub/web/page_usage_monitors.go","internal/hub/web/templates/usage.html","internal/ops/hub_usage.go"],"test":"internal/hub/store/usage_account_descriptions_test.go::TestUsageAccountDescriptionIsSharedAndOwned","via":["test"],"logs":[],"noLog":"The assertion examines stored values and their authorized readback. No new usage event is emitted.","stay":"The person who set up the account can change the name again.","requires":["shared","refused","passed-on"],"from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
+#### Scenario: Refuse a name from anyone else
+
+- **WHEN** a person who did not set up the account sends another name, or an older client sends a new private label for it
+- **THEN** the Hub answers forbidden, or invalid argument for a label sent without the shared name, and changes neither the name nor the order. An unchanged text is accepted. A restricted key and an act-as read return the shared name and cannot change it
+
+[Source](../../../internal/hub/server/mod_usage.go) · [TestUsageHTTPPrivateBucketsAndSessionMetadata](../../../internal/hub/server/usage_http_verification_test.go)
+
+<!-- transition {"id":"hub-usage.account-name-refused","actor":"member","event":"name-account","outcome":"refused","expect":{"nameChanged":false,"status":403},"source":["code:internal/hub/server/mod_usage.go","op:usage_account_set","op:usage_list"],"paths":["internal/hub/store/usage_buckets.go","internal/ops/hub_usage.go"],"test":"internal/hub/server/usage_http_verification_test.go::TestUsageHTTPPrivateBucketsAndSessionMetadata","via":["test"],"logs":[],"noLog":"The assertion examines stored values and their authorized readback. No new usage event is emitted.","stay":"The person can still save their own order.","requires":["shared","refused","passed-on"],"from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
+#### Scenario: Pass the account on when its owner has left
+
+- **WHEN** the last approved Worker of the recorded owner with this account is removed, or that person is deactivated or deleted
+- **THEN** the name stays and the owner of the earliest registered approved Worker that still reports the account can change it. A person who only signed out of the account still set it up and keeps the name. The name is deleted with the last observation of the account
+
+[Source](../../../internal/hub/store/usage_buckets.go) · [TestUsageAccountDescriptionPassesToTheNextOwner](../../../internal/hub/store/usage_account_descriptions_test.go)
+
+<!-- transition {"id":"hub-usage.account-name-passed-on","actor":"member","event":"name-account","outcome":"passed-on","expect":{"nameKept":true,"nextOwnerEdits":true},"source":["code:internal/hub/store/usage_buckets.go","op:usage_account_set","migration:hub/0078_usage_account_descriptions"],"paths":["internal/hub/store/usage_read.go"],"test":"internal/hub/store/usage_account_descriptions_test.go::TestUsageAccountDescriptionPassesToTheNextOwner","via":["test"],"logs":[],"noLog":"The assertion examines stored values and their authorized readback. No new usage event is emitted.","stay":"The next owner can change the name.","guard":"the recorded owner has no approved Worker with the account","requires":["shared","refused","passed-on"],"from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
+#### Scenario: Put the name first on every list
+
+- **WHEN** a browser reads Sessions, Workers or Subscription monitors with a named account
+- **THEN** the row shows the name in place of the login, and its details show the login as well
+
+[Source](../../../internal/hub/web/page_usage.go) · [TestUsageAccountNameOnEveryList](../../../internal/hub/web/page_usage_table_test.go)
+
+<!-- transition {"id":"hub-usage.account-name-rows","actor":"member","event":"read-named-account","outcome":"name-first","expect":{"nameInRow":true,"loginInDetails":true},"source":["code:internal/hub/web/page_usage.go","web:GET /usage"],"paths":["internal/hub/web/templates/usage.html","internal/hub/web/page_usage_monitors.go"],"test":"internal/hub/web/page_usage_table_test.go::TestUsageAccountNameOnEveryList","via":["test"],"logs":[],"noLog":"The assertion examines stored values and their authorized readback. No new usage event is emitted.","stay":"The rows keep their filters, sorting and actions.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
+### Requirement: Keep private account labels private
+
+A label that was saved as private MUST NOT be shown to anyone but its author. A row that groups the sessions of several people SHALL keep one private label per person.
+
+#### Scenario: Keep labels from before the upgrade private
+
+- **WHEN** a Hub with private account labels is upgraded
+- **THEN** nobody but the author reads an old label. The person who set up the account, by the earliest retained observation and then the earliest registered Worker, still sees their own until they save a changed or empty name or choose **Show this name to everyone**. Saving the order publishes nothing
+
+[Source](../../../internal/hub/store/usage_buckets.go) · [TestUsageAccountDescriptionsMigrationKeepsLabelsPrivate](../../../internal/hub/store/usage_account_descriptions_test.go)
+
+<!-- transition {"id":"hub-usage.account-old-label-private","actor":"member","event":"read-old-account-label","outcome":"kept-private","expect":{"disclosedLabels":0,"ownerStillSeesOwn":true},"source":["code:internal/hub/store/usage_buckets.go","migration:hub/0078_usage_account_descriptions","op:usage_list"],"paths":["internal/hub/store/usage_read.go","internal/hub/web/templates/usage.html"],"test":"internal/hub/store/usage_account_descriptions_test.go::TestUsageAccountDescriptionsMigrationKeepsLabelsPrivate","via":["test"],"logs":[],"noLog":"The assertion examines stored values and their authorized readback. No new usage event is emitted.","stay":"The person who set up the account can save a name for everyone.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
+#### Scenario: Keep the label of grouped API sessions private
+
+- **WHEN** a person names a row that groups the API-key or custom-endpoint sessions of several people
+- **THEN** only that person reads the label. A name for everyone is refused for such a row
+
+[Source](../../../internal/hub/store/usage_buckets.go) · [TestUsageAggregateAccountLabelStaysPrivate](../../../internal/hub/store/usage_account_descriptions_test.go)
+
+<!-- transition {"id":"hub-usage.account-group-label","actor":"member","event":"label-session-group","outcome":"private","expect":{"viewerScoped":true,"sharedNameAccepted":false},"source":["code:internal/hub/store/usage_buckets.go","op:usage_account_set"],"paths":["internal/hub/store/usage_read.go","internal/worker/store/usage_access_account.go"],"test":"internal/hub/store/usage_account_descriptions_test.go::TestUsageAggregateAccountLabelStaysPrivate","via":["test"],"logs":[],"noLog":"The assertion examines stored values and their authorized readback. No new usage event is emitted.","stay":"Each person can change their own label.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
 ### Requirement: Arrange the viewer’s account lists
 
-The Hub SHALL expose editing of private account names and numeric positions on both Subscriptions and Accounts. A renamed Account cell SHALL use the private name alone as its text. The verified login SHALL remain available in Details and the editor. A compact Worker identifier MUST expose the full authorized name. Numeric order applies before pagination and a temporary header sort can be cleared.
+The Hub SHALL expose the account name and the viewer's numeric position on both Subscriptions and Accounts. A named Account cell SHALL use the name alone as its text. The verified login SHALL remain available in Details and the editor. A compact Worker identifier MUST expose the full authorized name. Numeric order is private to the viewer, applies before pagination, and a temporary header sort can be cleared.
 
 #### Scenario: Rename or number an account from either list
 
-- **WHEN** a signed-in viewer saves a private display name or order
-- **THEN** both lists return to the saved numeric order and show only a nonempty private name in the renamed Account cell. Clearing the name restores the original presentation. The editable order remains numeric and private. Other viewers do not receive this preference
+- **WHEN** the person who set up an account saves its display name or order
+- **THEN** both lists return to the saved numeric order and show only a nonempty name in the renamed Account cell. Clearing the name restores the original presentation. The editable order remains numeric and private. Another viewer sees the name as plain text and edits only their own order
 
 [Source](../../../internal/hub/web/page_usage.go) · [TestUsageAccountDisplaySettingsOnBothPages](../../../internal/hub/web/usage_display_order_test.go)
 
@@ -659,8 +739,8 @@ For each authorized subscription the Hub SHALL supply a signed point difference 
 
 #### Scenario: Treat clock skew as unknown
 
-- **WHEN** a reported measurement lies ahead of the Hub clock
-- **THEN** the measurement receives no pace and does not contribute to a fresh mean
+- **WHEN** a stored measurement lies ahead of the Hub clock
+- **THEN** the measurement receives no pace, does not contribute to a fresh mean and does not displace a reading of known age
 
 [Source](../../../internal/hub/quota/history.go) · [TestFutureReadingHasNoBudgetOrMean](../../../internal/hub/quota/insights_test.go)
 
@@ -691,7 +771,7 @@ The Hub SHALL keep recent matching native replies separate from measured quota. 
 #### Scenario: Remember only the returned allowances
 
 - **WHEN** a successful native check repeats a weekly limit but omits another allowance
-- **THEN** the Hub keeps a separate check for the matching weekly amount only. A matching passive redraw can retain that evidence but cannot create it. A missing, failed or rejected lower balance cannot confirm usage
+- **THEN** the Hub keeps a separate check for the matching weekly amount only. A matching passive redraw can retain that evidence but cannot create it. A missing, failed or different balance cannot confirm usage
 
 [Source](../../../internal/hub/store/usage_native_checks.go) · [TestUsageNativeChecksTrackOnlyReturnedWindows](../../../internal/hub/store/usage_native_checks_test.go)
 
@@ -789,7 +869,7 @@ The Hub SHALL give the last successful automatic Worker the first fifteen second
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestUsageAutomaticReaderKeepsHistory](../../../internal/hub/store/usage_poll_order_test.go)
 
-<!-- transition {"id":"hub-usage.poll-priority","actor":"hub","event":"select-native-collector","outcome":"steady","requires":["steady","failover","selection","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"preferredSeconds":15,"sharedHistory":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderKeepsHistory","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
+<!-- transition {"id":"hub-usage.poll-priority","actor":"hub","event":"select-native-collector","outcome":"steady","requires":["steady","failover","selection","source-ended","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"preferredSeconds":15,"sharedHistory":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderKeepsHistory","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
 
 #### Scenario: Limit the cost of a disconnected reader
 
@@ -798,7 +878,7 @@ The Hub SHALL give the last successful automatic Worker the first fifteen second
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestUsageAutomaticReaderCanFailOver](../../../internal/hub/store/usage_poll_order_test.go)
 
-<!-- transition {"id":"hub-usage.poll-handoff","actor":"hub","event":"select-native-collector","outcome":"failover","requires":["steady","failover","selection","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"retrySeconds":15,"blocksOthers":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderCanFailOver","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
+<!-- transition {"id":"hub-usage.poll-handoff","actor":"hub","event":"select-native-collector","outcome":"failover","requires":["steady","failover","selection","source-ended","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"retrySeconds":15,"blocksOthers":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderCanFailOver","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
 
 #### Scenario: Preserve explicit source choices and cooldowns
 
@@ -807,7 +887,16 @@ The Hub SHALL give the last successful automatic Worker the first fifteen second
 
 [Source](../../../internal/hub/store/usage_collector.go) · [TestUsageAutomaticReaderRespectsSelection](../../../internal/hub/store/usage_poll_order_test.go)
 
-<!-- transition {"id":"hub-usage.poll-choice","actor":"hub","event":"select-native-collector","outcome":"selection","requires":["steady","failover","selection","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"overridesSelection":false,"ignoresRetry":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderRespectsSelection","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
+<!-- transition {"id":"hub-usage.poll-choice","actor":"hub","event":"select-native-collector","outcome":"selection","requires":["steady","failover","selection","source-ended","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"overridesSelection":false,"ignoresRetry":false},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_poll_order_test.go::TestUsageAutomaticReaderRespectsSelection","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
+
+#### Scenario: Return to the native readers when the chosen session has ended
+
+- **WHEN** the session chosen as the only source of an account ended, went back to its shell, or signed in to another account, more than 15 minutes ago and has not named the account again since
+- **THEN** the choice of that session and its Worker ends and any eligible Worker with the account can claim the next check. A Worker chosen without a session stays chosen
+
+[Source](../../../internal/hub/store/usage_collector.go) · [TestClaudeEndedSourceSessionFreesTheOtherWorkers](../../../internal/hub/store/usage_claude_test.go)
+
+<!-- transition {"id":"hub-usage.poll-source-ended","actor":"hub","event":"select-native-collector","outcome":"source-ended","requires":["steady","failover","selection","source-ended","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"accountLeftUnpolled":false,"workerChoiceKept":true},"source":["code:internal/hub/store/usage_collector.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_claude_test.go::TestClaudeEndedSourceSessionFreesTheOtherWorkers","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
 
 #### Scenario: Keep independent provider evidence through inventory refresh
 
@@ -816,7 +905,7 @@ The Hub SHALL give the last successful automatic Worker the first fifteen second
 
 [Source](../../../internal/hub/store/usage.go) · [TestUsageCodexInventoryPreservesClaudeChecks](../../../internal/hub/store/usage_native_checks_test.go)
 
-<!-- transition {"id":"hub-usage.poll-inventory","actor":"hub","event":"select-native-collector","outcome":"inventory","requires":["steady","failover","selection","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"crossProviderInvalidation":false},"source":["code:internal/hub/store/usage.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage_collector.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_native_checks_test.go::TestUsageCodexInventoryPreservesClaudeChecks","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
+<!-- transition {"id":"hub-usage.poll-inventory","actor":"hub","event":"select-native-collector","outcome":"inventory","requires":["steady","failover","selection","source-ended","inventory"],"stay":"Preserve authorization and all source-specific observation times.","expect":{"crossProviderInvalidation":false},"source":["code:internal/hub/store/usage.go","op:worker_usage","op:usage_list"],"paths":["internal/hub/store/usage_collector.go","internal/hub/store/usage_native_checks.go","internal/hub/server/usage_collection.go"],"test":"internal/hub/store/usage_native_checks_test.go::TestUsageCodexInventoryPreservesClaudeChecks","via":["test"],"logs":[],"noLog":"The collector lease and authorized account read provide the evidence. No new log is needed.","from":"hub-usage.quota-visible","to":"hub-usage.quota-visible"} -->
 
 ### Requirement: Preserve a valid conditional balance while refreshing
 
@@ -899,7 +988,7 @@ For recognized first-party subscription reports the Hub SHALL present the provid
 
 #### Scenario: Preserve account scope on tier reads
 
-- **WHEN** an authorized viewer lists subscriptions with a private alias and a Worker filter
+- **WHEN** an authorized viewer lists subscriptions with a named account and a Worker filter
 - **THEN** the API returns the same tier information used by the dashboard without modifying the raw plan or revealing accounts outside that scope
 
 [Source](../../../internal/hub/store/usage_insights.go) · [TestUsageHTTPPlanDisplay](../../../internal/hub/server/usage_http_verification_test.go)
@@ -922,7 +1011,7 @@ The Hub SHALL export only a bounded deduplicated projection of authorized approv
 #### Scenario: Skip reset candidates
 
 - **WHEN** recently reset account records outnumber the evaluation budget
-- **THEN** the Hub excludes exhausted historical cycles from that candidate budget while retaining genuine zero readings and authorized current peer allowances
+- **THEN** the Hub excludes exhausted historical cycles from that candidate budget while retaining genuine zero readings and authorized current peer allowances. An exported account shows the same reading as Accounts, a running cycle before one that has ended
 
 [Source](../../../internal/hub/store/usage_insights.go) · [TestUsageTelemetryExpiredAccountsDoNotUseExportBudget](../../../internal/hub/store/usage_insights_test.go)
 

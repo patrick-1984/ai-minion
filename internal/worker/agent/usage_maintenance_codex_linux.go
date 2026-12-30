@@ -578,14 +578,13 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 			result.Status = status
 			return result
 		}
-		workerID, owner, grant, e, state := m.args.Target.WorkerID, m.executor.policy.OwnerID(), m.grant, m.executor, m.state
-		allowed := func(ctx context.Context) bool {
-			if e.policy.WorkerID() != workerID || e.policy.OwnerID() != owner || e.usageRestricted.Load() != nil {
-				return false
-			}
-			current, err := state.UsageMonitorGrantID(ctx, workerID, owner)
-			return err == nil && current == grant
-		}
+		// The version probe before the updater takes time, and this request
+		// has its answer by then. Everything that allowed the request is
+		// asked again right before the updater starts: the Hub's lease on
+		// the selected monitor and its connection, the pause, preview-only,
+		// the sharing, the access map and the enrollment.
+		check, request := m.check, context.WithoutCancel(ctx)
+		allowed := func(ctx context.Context) bool { return ctx.Err() == nil && check(request) == "" }
 		if updater.Request(inst, workerCodexInstallation(ctx, inst.Key), allowed) {
 			result.Status, result.AvailableVersion = "busy", latest
 			return result
@@ -702,7 +701,15 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 	}
 	defer monitor.mu.Unlock()
 	if m.sameSelection() && (m.receipt.Phase == "restarting" || m.receipt.Phase == "resumed" && m.receipt.Attempt == m.args.AttemptID) {
-		return m.confirmDedicatedCodex(ctx, monitor)
+		result := m.confirmDedicatedCodex(ctx, monitor)
+		if result.Status == "resumed" || m.receipt.Attempt == m.args.AttemptID {
+			return result
+		}
+		// The caller of an earlier attempt went away during its handoff,
+		// and the reader is not the successor that receipt describes: the
+		// handoff never began, or the reader was started again since.
+		// Nothing was typed and no handoff is in progress (monitor.mu), so
+		// the ordinary flow decides anew under all its checks.
 	}
 	if !monitor.child.live() {
 		return ops.UsageMaintenanceResult{Status: "unavailable"}
@@ -814,23 +821,39 @@ func (m *usageMaintenanceRun) runDedicatedCodex(ctx context.Context, monitor *co
 	return m.confirmDedicatedCodex(ctx, monitor)
 }
 
+// finishReaderHandoff ends the old reader and starts the new one. When that
+// fails, for a missed answer or a slow exit, the lease stays: its next
+// heartbeat checks the enrollment and starts the reader again (restore), and
+// a later attempt confirms it. Only a reader of another account ends the
+// lease here.
 func (m *usageMaintenanceRun) finishReaderHandoff(monitor *codexOwnedMonitor, binary *os.File, info os.FileInfo, release string) bool {
 	stop, done := context.WithTimeout(monitor.ctx, 3*time.Second)
 	exited := monitor.child.stop(stop)
 	done()
 	if !exited {
-		monitor.readerStopped()
+		// Its input is closed: it answers nothing any more.
+		monitor.summary.Store(nil)
+		monitor.child.failed = true
 		return false
 	}
 	monitor.child = nil
 	resume, cancel := context.WithTimeout(monitor.ctx, 4*time.Second)
 	defer cancel()
-	if !m.executor.validCodexLease(resume, monitor) ||
-		!monitor.launchVerified(resume, binary, info, release, m.args.Monitor.AccountID) {
-		monitor.readerStopped()
-		return false
+	status := "unavailable"
+	if m.executor.validCodexLease(resume, monitor) {
+		status = monitor.launchVerified(resume, binary, info, release, m.args.Monitor.AccountID)
 	}
-	return true
+	switch {
+	case status == "":
+		return true
+	case status == "changed":
+		monitor.readerStopped()
+	case monitor.child != nil:
+		// It could not be verified and did not leave at once.
+		monitor.child.failed = true
+	}
+	monitor.summary.Store(nil)
+	return false
 }
 
 func (m *usageMaintenanceRun) dedicatedCodexReady(ctx context.Context, monitor *codexOwnedMonitor, original monitorSession) bool {
@@ -841,10 +864,14 @@ func (m *usageMaintenanceRun) dedicatedCodexReady(ctx context.Context, monitor *
 		host.UsageMonitorDetached(ctx, now.pane, now.session.HostID) && monitor.standaloneLeaseInstallCurrent(now)
 }
 
+// confirmDedicatedCodex confirms the reader that a handoff of this selection
+// started, from the receipt and the live reader alone: a later attempt does
+// it as well as the one that made the handoff, because its caller may have
+// gone away before the answer (finishReaderHandoff completes without it).
 func (m *usageMaintenanceRun) confirmDedicatedCodex(ctx context.Context, monitor *codexOwnedMonitor) ops.UsageMaintenanceResult {
 	r := m.receipt
 	result := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: r.Running, AvailableVersion: r.Available}
-	if r.Attempt != m.args.AttemptID || r.Install != ops.UsageID("maintenance-install", monitor.pkg.packageDir) ||
+	if !m.sameSelection() || r.Install != ops.UsageID("maintenance-install", monitor.pkg.packageDir) ||
 		!monitor.child.live() || monitor.child.version != r.Available || ops.UsageID("dedicated-codex-child", monitor.child.birth) == r.Executable || monitor.child.started.UnixNano() < r.StartedAt ||
 		m.check(ctx) != "" {
 		return result
@@ -858,7 +885,7 @@ func (m *usageMaintenanceRun) confirmDedicatedCodex(ctx context.Context, monitor
 		return result
 	}
 	monitor.publishAccount(account)
-	r.Phase, r.NewBinding = "resumed", current.process.binding(current.session, current.pane, "codex")
+	r.Phase, r.NewBinding, r.Attempt = "resumed", current.process.binding(current.session, current.pane, "codex"), m.args.AttemptID
 	if !m.save(ctx, r) {
 		return result
 	}

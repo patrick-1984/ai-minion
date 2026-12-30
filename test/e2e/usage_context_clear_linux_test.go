@@ -5,6 +5,7 @@ package e2e
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"net/http"
 	"os"
@@ -38,6 +39,10 @@ func TestLinuxUsageContextClearScheduler(t *testing.T) {
 		managed = "context-managed"
 		other   = "context-other"
 		account = "fixture-context-account"
+
+		first     = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+		second    = "0b0f2f7e-5a53-4f0e-9a53-6a1c0c1d2e3f"
+		unrelated = "ebcf1a65-b9f8-4656-8ca0-646e581ff55b"
 	)
 	if err := os.WriteFile(filepath.Join(bin, "claude"), []byte(monitorClaudeProbe), 0o700); err != nil {
 		t.Fatal(err)
@@ -50,7 +55,7 @@ func TestLinuxUsageContextClearScheduler(t *testing.T) {
 	if err := os.Symlink(exe, process); err != nil {
 		t.Fatal(err)
 	}
-	type fixturePane struct{ home, input, ready string }
+	type fixturePane struct{ profile, input, ready string }
 	fixtures := map[string]fixturePane{}
 	var panes []controllerPane
 	for _, name := range []string{managed, other} {
@@ -64,7 +69,7 @@ func TestLinuxUsageContextClearScheduler(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		f := fixturePane{home, filepath.Join(home, "submitted"), filepath.Join(home, "ready")}
+		f := fixturePane{profile, filepath.Join(home, "submitted"), filepath.Join(home, "ready")}
 		fixtures[name] = f
 		panes = append(panes, controllerPane{name, []string{
 			"env", "-i", "PATH=/usr/bin:/bin", "HOME=" + home, "CLAUDE_CONFIG_DIR=" + profile,
@@ -125,7 +130,8 @@ func TestLinuxUsageContextClearScheduler(t *testing.T) {
 	if err != nil || grant == "" {
 		t.Fatalf("missing effective Worker usage grant: %v", err)
 	}
-	// report writes what the Claude hooks of a pane would report.
+	// report writes what the Claude hooks of a pane would report, after Claude
+	// Code's own record of its process and the transcript of the conversation.
 	report := func(name, conversation string, kinds ...string) error {
 		raw, err := os.ReadFile(fixtures[name].ready)
 		if err != nil {
@@ -135,9 +141,23 @@ func TestLinuxUsageContextClearScheduler(t *testing.T) {
 		if err != nil {
 			return err
 		}
+		birth := agentdetect.ProcessBirth(pid)
+		for file, value := range map[string]string{
+			filepath.Join("projects", "-fixture", conversation+".jsonl"): "{}\n",
+			filepath.Join("sessions", strconv.Itoa(pid)+".json"): fmt.Sprintf(`{"pid":%d,"sessionId":%q,"procStart":%q,"status":"idle","startedAt":1000000,"statusUpdatedAt":9000000}`,
+				pid, conversation, birth[strings.LastIndex(birth, ":")+1:]),
+		} {
+			path := filepath.Join(fixtures[name].profile, file)
+			if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+				return err
+			}
+			if err := os.WriteFile(path, []byte(value), 0o600); err != nil {
+				return err
+			}
+		}
 		for _, kind := range kinds {
 			event := workerstore.HarnessEvent{Harness: "claude", Session: name, Pane: c.panes[name], Created: *rows[name].StartedAt / 1000,
-				ProcessPID: pid, ProcessBirth: agentdetect.ProcessBirth(pid), NativeID: ops.UsageID("claude-state-session", grant, conversation),
+				ProcessPID: pid, ProcessBirth: birth, NativeID: ops.UsageID("claude-state-session", grant, conversation),
 				Kind: kind, At: time.Now()}
 			switch kind {
 			case "turn_succeeded":
@@ -177,8 +197,8 @@ func TestLinuxUsageContextClearScheduler(t *testing.T) {
 		}
 		return string(raw)
 	}
-	record(managed, "first conversation", "turn_succeeded", "heartbeat")
-	record(other, "other conversation", "turn_succeeded", "heartbeat")
+	record(managed, first, "turn_succeeded", "heartbeat")
+	record(other, unrelated, "turn_succeeded", "heartbeat")
 	age()
 
 	set := func(args ops.UsageMonitorSetArgs) {
@@ -253,7 +273,7 @@ func TestLinuxUsageContextClearScheduler(t *testing.T) {
 		for time.Now().Before(deadline) {
 			raw, err := os.ReadFile(fixtures[managed].input)
 			if err == nil && string(raw) == "/clear\n" {
-				confirmed <- report(managed, "second conversation", "session_clear", "heartbeat")
+				confirmed <- report(managed, second, "session_clear", "heartbeat")
 				return
 			}
 			time.Sleep(25 * time.Millisecond)
@@ -273,14 +293,14 @@ func TestLinuxUsageContextClearScheduler(t *testing.T) {
 	// A new conversation without a turn is left alone.
 	attempt("fresh")
 	// Recent activity waits for the idle minimum.
-	record(managed, "second conversation", "turn_succeeded", "heartbeat")
+	record(managed, second, "turn_succeeded", "heartbeat")
 	attempt("recent")
 	// A running turn blocks input.
-	record(managed, "second conversation", "turn_start", "heartbeat")
+	record(managed, second, "turn_start", "heartbeat")
 	age()
 	attempt("busy")
 	// A draft in the editor blocks input.
-	record(managed, "second conversation", "turn_succeeded", "heartbeat")
+	record(managed, second, "turn_succeeded", "heartbeat")
 	age()
 	if _, err := c.server.Tmux("send-keys", "-t", c.panes[managed], "-l", "unsent draft"); err != nil {
 		t.Fatal(err)

@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +19,8 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/policymap"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/tmux"
 )
 
 const codexRestartConversation = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
@@ -278,7 +281,7 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 	savedAlone := restartAloneAfter
 	restartAloneAfter = 2 * time.Second
 	t.Cleanup(func() { restartAloneAfter = savedAlone })
-	idle, _ := call("codex-quiet")
+	idle, left := call("codex-quiet")
 	if idle.Status != "resumed" || idle.RunningVersion != available || idle.Binding == "" {
 		t.Fatalf("idle session = %+v, screen:\n%s", idle, srv.Capture(quiet))
 	}
@@ -365,6 +368,11 @@ func TestUsageMaintenanceCodexRestartsIdleManagedSession(t *testing.T) {
 		}
 		restartLateAfter = 0
 		a.AttemptID = ops.NewUUIDv7()
+		if name == "codex-quiet" {
+			// The Codex that quit reported its end, after the receipt was
+			// written; the new one has nothing to report until it is used.
+			evidence(name, left, native, "session_end", time.Unix(0, receipt.StartedAt).Add(time.Millisecond))
+		}
 		late := maintenanceAfterInstall(t, ex, owner, a)
 		if late.Status != "resumed" || late.Binding != confirmed || late.RunningVersion != available || quits() != 3 {
 			t.Fatalf("%s: late confirmation = %+v, /quit typed %d times", name, late, quits())
@@ -488,22 +496,33 @@ func TestCodexMonitorComposerRefusesMultilineDraft(t *testing.T) {
 	if _, ok := codexMonitorComposer(screen("  Local  ^x b cycle", "› ", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")); ok {
 		t.Fatal("an editor without placeholder and without rule was accepted")
 	}
-	// Dimmed text that is not a placeholder of Codex (an unfocused editor
-	// can dim a draft), a row directly under the editor, or no hint: refused.
-	dimmed := screen("  Local  ^x b cycle", "› rm -rf build && make all", "", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
-	dimmed.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 27, Dim: true}}
-	if _, ok := codexMonitorComposer(dimmed); ok {
-		t.Fatal("a dimmed draft was accepted as a placeholder")
+	// Codex shows another placeholder once the conversation has a turn, and
+	// other releases have others: the dimming counts, over the whole text.
+	for _, footer := range [][]string{
+		{"  GPT low · ~/code · name", "  ← for agents · ? for shortcuts"},
+		{"  model · ~/code", "  Earlier messages available. ? shortcuts"},
+		{"  GPT-6.1 Terra low   ~/code   name", ""},
+	} {
+		follow := screen("  Local  ^x b cycle", "› Ask a follow-up question", "", footer[0], footer[1])
+		follow.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
+		if _, ok := codexMonitorComposer(follow); !ok {
+			t.Fatalf("another placeholder above %q was refused", footer)
+		}
+		follow.Spans[0].End = 20
+		if _, ok := codexMonitorComposer(follow); ok {
+			t.Fatal("text that is dimmed only in part was accepted")
+		}
 	}
+	// A row directly under the editor, or no footer of Codex: refused.
 	multi := screen("  Local", "› Ask Codex to do anything", "  and a second row", "  GPT low · ~/code · name", "  ← for agents · ? for shortcuts")
 	multi.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
 	if _, ok := codexMonitorComposer(multi); ok {
 		t.Fatal("a row directly under the editor was accepted")
 	}
-	nohint := screen("  Local", "› Ask Codex to do anything", "", "  GPT low · ~/code · name", "")
+	nohint := screen("  Local", "› Ask Codex to do anything", "", "  some other program", "")
 	nohint.Spans = []ops.StyleSpan{{Line: 1, Start: 2, End: 26, Dim: true}}
 	if _, ok := codexMonitorComposer(nohint); ok {
-		t.Fatal("a layout without the hint was accepted")
+		t.Fatal("a layout without a footer of Codex was accepted")
 	}
 	draft := screen(rule, "› ", "  second line of a draft", rule, "  ? for shortcuts")
 	if _, ok := codexMonitorComposer(draft); ok {
@@ -566,6 +585,15 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 	direct := srv.NewSession("codex-direct", append(append([]string(nil), env...), launcher)...)
 	srv.WaitFor(direct, "Codex fixture ", 5*time.Second)
 
+	// A shell without a line editor never shows that it is at its prompt:
+	// Codex is not asked to leave.
+	plain := srv.NewSession("codex-sh", append(append([]string(nil), env...), "/bin/sh", "-i")...)
+	srv.WaitFor(plain, "$", 5*time.Second)
+	srv.SendKeys(plain, launcher, "Enter")
+	srv.WaitFor(plain, "Codex fixture ", 5*time.Second)
+	// A shell that goes on with a builtin once Codex has left.
+	readPane, _ := start("codex-read", launcher+`; read -r answer; echo "read:<$answer>"`)
+
 	// Unverified: the signature check of the installed release fails.
 	verifier := verifyCodexStandaloneAsset
 	verifyCodexStandaloneAsset = func(ctx context.Context, version, name string, hash [sha256.Size]byte, file *os.File) bool {
@@ -590,6 +618,10 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 		t.Fatalf("pane program = %+v (quits %d)", got, quits())
 	}
 
+	if got := call("codex-sh"); got.Status != "installed" || got.Detail != "" || got.Reason != "wait_start_shape" || quits() != 0 {
+		t.Fatalf("shell without a line editor = %+v (quits %d)", got, quits())
+	}
+
 	// Replaced between the checks and the keys: the old Codex ends and a
 	// new one starts in the same shell before the final check.
 	replaced := false
@@ -608,6 +640,14 @@ func TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped(t *testin
 	if !replaced || got.Status != "installed" || quits() != 0 {
 		t.Fatalf("replaced Codex = %+v (replaced %v, quits %d)", got, replaced, quits())
 	}
+
+	// Codex leaves, and the same idle shell without a child reads an answer:
+	// that is no prompt, and nothing is typed into it.
+	if got := call("codex-read"); got.Status != "uncertain" || quits() != 1 {
+		t.Fatalf("shell that reads an answer = %+v (quits %d)", got, quits())
+	}
+	srv.SendKeys(readPane, "mine", "Enter")
+	srv.WaitFor(readPane, "read:<mine>", 5*time.Second)
 }
 
 // A preview-only Worker still receives the Hub's switch: harness_updates
@@ -692,6 +732,200 @@ func TestCodexQuitDraft(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		}
 	}
+}
+
+// A Codex that was started with "resume <id>" (every Codex the Worker
+// restarted) and moved to another conversation since (/new, /clear, /resume)
+// restarts on the conversation it holds. While the lifecycle evidence names
+// another one than it holds, nothing is typed.
+func TestUsageMaintenanceCodexRestartsHeldConversation(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	maintenanceTestWrite(t, filepath.Join(home, "codex-held.fixture"), []byte(codexRestartConversation), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+	session := srv.NewSession("codex-held", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+	srv.WaitFor(session, "$", 5*time.Second)
+	srv.SendKeys(session, launcher+" resume "+codexOtherConversation, "Enter")
+	srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+	call := func(evidence string) ops.UsageMaintenanceResult {
+		t.Helper()
+		a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-held")
+		if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth,
+			Session: "codex-held", Pane: before.pane.ID, Harness: "codex", NativeID: ops.UsageID("codex-thread", grant, evidence), Kind: "session_start",
+			Created: before.session.Created.Unix(), At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(300 * time.Millisecond)
+		return maintenanceAfterInstall(t, ex, owner, a)
+	}
+	starts := func() []string {
+		raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+		return strings.Split(strings.TrimSpace(string(raw)), "\n")
+	}
+	if got := call(codexOtherConversation); got.Status != "installed" || got.Reason != "wait_conversation" || len(starts()) != 1 {
+		t.Fatalf("evidence of the conversation that was left = %+v, starts %q", got, starts())
+	}
+	if got := call(codexRestartConversation); got.Status != "resumed" || got.RunningVersion != available ||
+		len(starts()) != 2 || starts()[1] != "resume "+codexRestartConversation+" @"+available {
+		t.Fatalf("restart on the held conversation = %+v, starts %q, screen:\n%s", got, starts(), srv.Capture(session))
+	}
+}
+
+// codexQuitTestHost runs afterQuit once the exit command was submitted.
+type codexQuitTestHost struct {
+	*tmux.Host
+	afterQuit func()
+}
+
+func (h *codexQuitTestHost) QuitUsageMonitor(ctx context.Context, p term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+	err := h.Host.QuitUsageMonitor(ctx, p, sid, name, cursor, row)
+	if err == nil {
+		h.afterQuit()
+	}
+	return err
+}
+
+// The network is gone from the moment Codex was asked to leave: the restart
+// is finished and confirmed with what was verified before, without a second
+// proof of the release from the network.
+func TestUsageMaintenanceCodexRestartNeedsNoNetworkAfterTheExit(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	host := &codexQuitTestHost{Host: ex.host.(*tmux.Host)}
+	ex.host = host
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+	var offline atomic.Bool
+	host.afterQuit = func() { offline.Store(true) }
+	online := verifyCodexStandaloneAsset
+	verifyCodexStandaloneAsset = func(ctx context.Context, release, asset string, digest [sha256.Size]byte, file *os.File) bool {
+		return !offline.Load() && online(ctx, release, asset, digest, file)
+	}
+	t.Cleanup(func() { verifyCodexStandaloneAsset = online })
+	session := srv.NewSession("codex-offline", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+	srv.WaitFor(session, "$", 5*time.Second)
+	srv.SendKeys(session, launcher, "Enter")
+	srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+	a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-offline")
+	if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth,
+		Session: "codex-offline", Pane: before.pane.ID, Harness: "codex", NativeID: ops.UsageID("codex-thread", grant, codexRestartConversation),
+		Kind: "session_start", Created: before.session.Created.Unix(), At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "resumed" || got.RunningVersion != available || !offline.Load() {
+		t.Fatalf("restart without a network after the exit = %+v (offline %v), screen:\n%s", got, offline.Load(), srv.Capture(session))
+	}
+}
+
+// The connection to the Hub ends right after Codex was asked to leave: the
+// terminal still gets its Codex back on the same conversation. A session that
+// is no longer shared, or a Worker that is preview-only by then, gets nothing.
+func TestUsageMaintenanceCodexRestartSurvivesALostHub(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	host := &codexQuitTestHost{Host: ex.host.(*tmux.Host)}
+	ex.host = host
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+	starts := func() int {
+		raw, _ := os.ReadFile(filepath.Join(home, "codex-start.fixture"))
+		return strings.Count(string(raw), "\n")
+	}
+	targets := map[string]ops.UsageMaintenanceArgs{}
+	for _, name := range []string{"codex-kept", "codex-withdrawn"} {
+		session := srv.NewSession(name, "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+		srv.WaitFor(session, "$", 5*time.Second)
+		srv.SendKeys(session, launcher, "Enter")
+		srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+		a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", name)
+		if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth,
+			Session: name, Pane: before.pane.ID, Harness: "codex", NativeID: ops.UsageID("codex-thread", grant, codexRestartConversation),
+			Kind: "session_start", Created: before.session.Created.Unix(), At: time.Now()}); err != nil {
+			t.Fatal(err)
+		}
+		targets[name] = a
+	}
+	time.Sleep(300 * time.Millisecond)
+	server, err := NewOpServer(OpServerConfig{Executor: ex, Policy: ex.policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// call is one request over a connection that ends with the exit command.
+	call := func(name string, withdraw bool) {
+		t.Helper()
+		access := policymap.Map{Serial: 1, WorkerID: workerID, IssuedAt: time.Now().UnixMilli(),
+			Users: []policymap.User{{UserID: owner, Name: "fixture-owner", Actions: []ops.Action{ops.ActionOperate}}}}
+		link := linkFrom(mapLink(t, access))
+		link.Welcome = HubWelcome{WorkerID: workerID, OwnerID: owner}
+		connection, lost := context.WithCancel(t.Context())
+		defer lost()
+		host.afterQuit = func() {
+			if withdraw {
+				ex.policy.SetHubPreviewOnly(true)
+			}
+			lost()
+		}
+		a := targets[name]
+		a.AttemptID, a.Monitor.ExpiresAt = ops.NewUUIDv7(), time.Now().Add(45*time.Second).UnixMilli()
+		server.ServeStream(withLink(connection, link), newFakeOpStream(t, map[string]any{"type": proto.TypeOpRequest, "op": ops.OpUsageMaintenance,
+			"origin": proto.Origin{Kind: proto.OriginUser, UserID: owner}, "actions": []ops.Action{ops.ActionOperate}, "args": a}))
+		if connection.Err() == nil {
+			t.Fatalf("%s: Codex was not asked to leave", name)
+		}
+	}
+	// The vendor updater runs first, over a connection that stays.
+	host.afterQuit = func() {}
+	if first := maintenanceTestCall(t, ex, owner, targets["codex-kept"]); first.Status != "busy" {
+		t.Fatalf("installation = %+v", first)
+	}
+	eventually(t, func() bool {
+		_, err := os.Stat(filepath.Join(profile, "packages", "standalone", "releases", available+"-"+triple, "bin", "codex"))
+		return err == nil && ex.harnessUpdaterFor().idle(ops.UsageID("maintenance-install", filepath.Join(profile, "packages", "standalone")))
+	})
+	time.Sleep(500 * time.Millisecond)
+	call("codex-withdrawn", true)
+	time.Sleep(time.Second)
+	if starts() != 2 {
+		t.Fatalf("a withdrawn session got its Codex started: %d starts", starts())
+	}
+	ex.policy.SetHubPreviewOnly(false)
+	call("codex-kept", false)
+	eventually(t, func() bool { return starts() == 3 })
 }
 
 // Worker v0.35.35 typed Codex's exit command and its Enter in one burst;
@@ -855,6 +1089,8 @@ func codexReopenedQuit(t *testing.T, mode string) {
 	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture", "codex-no-rule.fixture", "codex-paste-quit.fixture"} {
 		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
 	}
+	// The placeholder of a conversation that has had a turn.
+	maintenanceTestWrite(t, filepath.Join(home, "codex-placeholder.fixture"), []byte("Ask a follow-up question"), 0o600)
 	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
 	saved, savedLate := codexRestartQuiet, restartLateAfter
 	codexRestartQuiet = 200 * time.Millisecond

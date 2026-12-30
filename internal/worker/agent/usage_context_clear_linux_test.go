@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -153,12 +154,16 @@ func TestUsageContextClearWireRefusesIndirectCallers(t *testing.T) {
 func TestUsageContextClearClaudeTmux(t *testing.T) {
 	binary := maintenanceTestBinary(t)
 	fixture := maintenanceFixtureVersion(binary, maintenanceClaudeOld)
-	const thread = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
+	const thread, next = "f1643221-937d-4479-a6c5-ec9f3a5cc00b", "0b0f2f7e-5a53-4f0e-9a53-6a1c0c1d2e3f"
 	for _, tc := range []struct {
 		name, wanted string
 		cleared      bool
 	}{
 		{"cleared", "cleared", true},
+		// Claude Code shows its own dimmed suggestion for the next prompt.
+		{"suggested", "cleared", true},
+		// A person made that suggestion a draft right before the keys.
+		{"suggestion_taken", "busy", false},
 		{"recent", "recent", false},
 		{"draft", "busy", false},
 		{"running_turn", "busy", false},
@@ -204,6 +209,10 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 				if tc.name == "draft" && name == "context" {
 					maintenanceTestWrite(t, filepath.Join(home, "draft.fixture"), []byte("unsent fixture draft"), 0o600)
 				}
+				if strings.HasPrefix(tc.name, "suggest") {
+					maintenanceTestWrite(t, filepath.Join(home, "layout-2135.fixture"), nil, 0o600)
+					maintenanceTestWrite(t, filepath.Join(home, "suggestion.fixture"), []byte("next fixture prompt"), 0o600)
+				}
 				if name == "context" {
 					// The Worker's own account probe runs this launcher.
 					t.Setenv("PATH", filepath.Dir(launcher)+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -234,6 +243,17 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 			if strings.HasPrefix(tc.name, "other_") {
 				otherHome, _ = start("other")
 			}
+			// Claude Code registers the conversation it holds and keeps its transcript.
+			register := func(id string) {
+				t.Helper()
+				profile := filepath.Join(home, ".claude")
+				_, started, _ := cutLast(current.process.birth, ":")
+				maintenanceTestWrite(t, filepath.Join(profile, "projects", claudeProjectDir(procCwd(current.process.pid)), id+".jsonl"), []byte("{}\n"), 0o600)
+				maintenanceTestWrite(t, filepath.Join(profile, "sessions", fmt.Sprint(current.process.pid)+".json"),
+					fmt.Appendf(nil, `{"pid":%d,"sessionId":%q,"procStart":%q,"version":%q,"status":"idle","startedAt":1000000,"statusUpdatedAt":9000000}`,
+						current.process.pid, id, started, maintenanceClaudeOld), 0o600)
+			}
+			register(thread)
 
 			type commitResult struct {
 				at  time.Time
@@ -330,6 +350,18 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 				ex.Handle(ops.OpUsageContextClear, func(ctx context.Context, rq Request) (any, error) {
 					return ex.usageContextClear(ctx, rq, host, wrapped)
 				})
+			case "suggestion_taken":
+				host.beforeClear = func() {
+					srv.SendKeys(pane, "Tab")
+					eventually(t, func() bool {
+						screen, err := host.Host.UsageMonitorSnapshot(t.Context(), current.pane)
+						if err != nil {
+							return false
+						}
+						_, _, reason := claudeMonitorComposer(screen, "")
+						return reason == "busy"
+					})
+				}
 			case "share_during_keys", "turn_during_keys":
 				// A share change or a hook event that arrives while the Worker
 				// holds the store's write lock commits only after the keys.
@@ -377,7 +409,8 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 						Entity: store.HarnessClearStart}
 					_ = state.RecordHarnessEvent(context.Background(), grant, event)
 				default:
-					record(current, "a new synthetic conversation", "session_clear", "heartbeat")
+					register(next)
+					record(current, next, "session_clear", "heartbeat")
 				}
 			}
 
@@ -418,6 +451,12 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 			if tc.name == "draft" {
 				srv.WaitFor(pane, "unsent fixture draft", 5*time.Second)
 			}
+			if tc.name == "suggestion_taken" {
+				// The draft is as the person left it, and nothing was submitted.
+				if row := srv.Capture(pane); !strings.Contains(row, "❯\u00a0next fixture prompt\n") {
+					t.Fatalf("the draft changed:\n%s", row)
+				}
+			}
 			receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, usageContextClearKey(a.Monitor.SessionID))
 			if err != nil {
 				t.Fatal(err)
@@ -434,7 +473,7 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 					t.Fatalf("replayed attempt = %q", again.Status)
 				}
 				assertMaintenanceFixtureFile(t, filepath.Join(home, "clear.fixture"), true, "/clear\n")
-			} else if late := tc.name == "renamed_unshared" || tc.name == "turn_after_receipt" || strings.HasSuffix(tc.name, "_after_last_read"); late {
+			} else if late := tc.name == "renamed_unshared" || tc.name == "suggestion_taken" || tc.name == "turn_after_receipt" || strings.HasSuffix(tc.name, "_after_last_read"); late {
 				// Refused after the receipt: the record names the refusal.
 				if receipt.Attempt != a.AttemptID || receipt.Phase != tc.wanted {
 					t.Fatalf("late refusal record = %+v", receipt)

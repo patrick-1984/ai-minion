@@ -178,6 +178,13 @@ func accountServer(home, version string, dedicated, signedOut, stdio bool) {
 			if refresh, ok := req.Params["refreshToken"].(bool); !ok || refresh {
 				os.Exit(5)
 			}
+			if dedicated && fileExists(filepath.Join(home, "app-silent.fixture")) {
+				// No answer; the process still leaves when its input ends.
+				continue
+			}
+			if dedicated && fileExists(filepath.Join(home, "app-stuck.fixture")) {
+				time.Sleep(time.Hour)
+			}
 			if signedOut {
 				result = map[string]any{"requiresOpenaiAuth": true, "account": nil}
 				break
@@ -237,7 +244,11 @@ func claudeConsole(home, version string) {
 			}
 			return '-'
 		}, cwd)
-		if info, err := os.Stat(filepath.Join(home, ".claude", "projects", name, os.Args[at+1]+".jsonl")); err != nil || info.Size() == 0 {
+		profile := os.Getenv("CLAUDE_CONFIG_DIR")
+		if profile == "" {
+			profile = filepath.Join(home, ".claude")
+		}
+		if info, err := os.Stat(filepath.Join(profile, "projects", name, os.Args[at+1]+".jsonl")); err != nil || info.Size() == 0 {
 			record(home, "claude-not-found", os.Args[at+1])
 			fmt.Printf("No conversation found with session ID: %s\r\n", os.Args[at+1])
 			os.Exit(1)
@@ -250,6 +261,26 @@ func claudeConsole(home, version string) {
 		os.Exit(6)
 	}
 	draft, _ := os.ReadFile(filepath.Join(home, "draft.fixture"))
+	// The suggestion for the next prompt is dimmed behind the caret and gives
+	// way to the first typed character. Tab makes it a draft: the same text,
+	// not dimmed, with the caret still before it.
+	suggestion, _ := os.ReadFile(filepath.Join(home, "suggestion.fixture"))
+	behind := ""
+	mode := "⏵⏵ auto mode on"
+	if row, err := os.ReadFile(filepath.Join(home, "mode-row.fixture")); err == nil {
+		// The person chose this mode in the session; a newer start has the
+		// mode of its command line or of the settings.
+		mode = string(row)
+		if version != "2.1.321" {
+			settings, _ := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+			at := slices.Index(os.Args, "--permission-mode")
+			auto := at > 0 && at+1 < len(os.Args) && os.Args[at+1] == "auto"
+			if auto || at < 0 && strings.Contains(string(settings), `"defaultMode":"auto"`) {
+				mode = "⏵⏵ auto mode on"
+			}
+			record(home, "new-mode", mode)
+		}
+	}
 	paint := func() {
 		line := strings.Repeat("─", 65)
 		if _, err := os.Stat(filepath.Join(home, "layout-2135.fixture")); err == nil {
@@ -264,8 +295,12 @@ func claudeConsole(home, version string) {
 			if row, err := os.ReadFile(filepath.Join(home, "status-row.fixture")); err == nil {
 				status = string(row)
 			}
-			fmt.Printf("\x1b[2J\x1b[HClaude fixture %s\r\n%s\r\n%s fixture ─\r\n❯\u00a0%s\r\n%s\r\n%s\r\n  ⏵⏵ auto mode on (shift+tab to cycle)",
-				version, offer, strings.Repeat("─", 55), draft, line, status)
+			editor := string(draft) + behind
+			if editor == "" && len(suggestion) > 0 {
+				editor = "\x1b[2m" + string(suggestion) + "\x1b[0m"
+			}
+			fmt.Printf("\x1b[2J\x1b[HClaude fixture %s\r\n%s\r\n%s fixture ─\r\n❯\u00a0%s\r\n%s\r\n%s\r\n  %s (shift+tab to cycle)",
+				version, offer, strings.Repeat("─", 55), editor, line, status, mode)
 			fmt.Printf("\x1b[4;%dH", 3+len(draft))
 			return
 		}
@@ -282,11 +317,26 @@ func claudeConsole(home, version string) {
 		if err != nil {
 			return
 		}
-		if b != '\r' {
+		switch b {
+		case '\r':
+		case '\t':
+			if len(draft) == 0 && len(suggestion) > 0 {
+				behind, suggestion = string(suggestion), nil
+			}
+			paint()
+			continue
+		case 0x7f:
+			if len(draft) > 0 {
+				draft = draft[:len(draft)-1]
+			}
+			paint()
+			continue
+		default:
 			draft = append(draft, b)
 			paint()
 			continue
 		}
+		draft = append(draft, behind...)
 		if string(draft) == "/clear" {
 			// The native command starts a new conversation in the same
 			// process and leaves an empty editor.
@@ -333,14 +383,25 @@ func claudeConsole(home, version string) {
 			for i := 1; i < len(os.Args); i++ {
 				switch os.Args[i] {
 				case "--continue", "-c":
-				case "--resume", "-r":
+				case "--resume", "-r", "--permission-mode":
 					i++
 				default:
 					args = append(args, os.Args[i])
 				}
 			}
 		}
-		if syscall.Exec(launcher, args, os.Environ()) != nil {
+		// The restarted process names the permission mode of the session and
+		// has variables of Claude Code's own (measured with 2.1.358).
+		started := "auto"
+		if !fileExists(filepath.Join(home, "layout-2135.fixture")) {
+			started = "default"
+		} else if strings.Contains(mode, "manual") {
+			started = "manual"
+		}
+		args = append(args, "--permission-mode", started)
+		env := append(os.Environ(), "CLAUDE_CODE_ENTRYPOINT=cli", fmt.Sprintf("CLAUDE_CODE_OWN_RESTART=%d", os.Getpid()),
+			"CLAUDE_CODE_RELAUNCH_TERMINAL_SIZE=200x50", "CLAUDE_CODE_RELAUNCH_RESUME_HINT_FLAGS=--model opus")
+		if syscall.Exec(launcher, args, env) != nil {
 			os.Exit(6)
 		}
 	}
@@ -473,6 +534,11 @@ func codexConsole(home, profile, version string) {
 			}
 		}
 	}
+	// After /new, /clear or /resume the process holds another conversation
+	// than its arguments name.
+	if held, err := os.ReadFile(filepath.Join(home, "codex-held.fixture")); err == nil {
+		id = strings.TrimSpace(string(held))
+	}
 	// A process whose arguments differ from what its pane's start command
 	// says: it replaces itself with a resume of another conversation.
 	if other, err := os.ReadFile(filepath.Join(home, "codex-swap.fixture")); err == nil && os.Getenv("FIXTURE_SWAPPED") == "" {
@@ -503,7 +569,11 @@ func codexConsole(home, profile, version string) {
 	paint := func() {
 		screen.Lock()
 		defer screen.Unlock()
-		text := "\x1b[2mAsk Codex to do anything\x1b[0m"
+		text := "Ask Codex to do anything"
+		if raw, err := os.ReadFile(filepath.Join(home, "codex-placeholder.fixture")); err == nil {
+			text = string(raw)
+		}
+		text = "\x1b[2m" + text + "\x1b[0m"
 		lines := strings.Split(string(draft), "\n")
 		if len(draft) > 0 {
 			text = strings.Join(lines, "\r\n  ")

@@ -66,7 +66,13 @@ func (s *Store) SaveUsage(ctx context.Context, workerID, expectedOwner string, r
 			}
 			row.ID = ops.UsageID("hub-session", workerID, row.ID)
 			ids = append(ids, row.ID)
-			if err := saveUsageSession(ctx, tx, workerID, row); err != nil {
+			if err := dropFormerAccess(ctx, tx, &row); err != nil {
+				return err
+			}
+			if err := saveUsageSession(ctx, tx, workerID, row, report.ObservedAt); err != nil {
+				return err
+			}
+			if err := rememberMonitor(ctx, tx, workerID, owner, row); err != nil {
 				return err
 			}
 		}
@@ -163,23 +169,53 @@ func revokeMissingClaudePollers(ctx context.Context, tx *sql.Tx, workerID string
 	return err
 }
 
+// dropFormerAccess leaves the account of a process unknown when the report names
+// only API access beside metrics older than the stored ones: an earlier process
+// in the same terminal can have used it. A subscription is always the one of the
+// process itself.
+func dropFormerAccess(ctx context.Context, tx *sql.Tx, row *ops.UsageSession) error {
+	if row.MonitorBinding == "" || row.AccountID == "" || row.AuthMode == "subscription" {
+		return nil
+	}
+	var former bool
+	err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM usage_sessions WHERE id=? AND observed_at>?
+		AND coalesce(json_extract(body,'$.account_id'),'')<>?)`, row.ID, row.ObservedAt, row.AccountID).Scan(&former)
+	if former {
+		row.AccountID, row.AuthMode = "", "unknown"
+	}
+	return err
+}
+
 // saveUsageSession never reopens (or rewrites) an ended row unless the report
 // proves it is the same host session (the same start time): a replayed or
-// reused ID cannot revive an ended session.
-func saveUsageSession(ctx context.Context, tx *sql.Tx, workerID string, row ops.UsageSession) error {
+// reused ID cannot revive an ended session. That it runs is what the Worker saw
+// when it made the report (snapshot), and so is which process it is and its account: SaveUsage
+// takes no older report. Its metrics keep their own time, which can be from
+// before a scan that missed the session or saw only its shell.
+func saveUsageSession(ctx context.Context, tx *sql.Tx, workerID string, row ops.UsageSession, snapshot int64) error {
 	row.Provider = ops.UsageProvider(row.Provider)
 	row.DropEndpoint()
 	at := row.ObservedAt
 	row.ObservedAt = 0 // stored separately; skip a rewrite when only the sample time changed
+	// Kept beside the body, which usage lists return: only the monitor reads them.
+	seat, conversation := row.MonitorSeat, row.MonitorConversation
+	row.MonitorSeat, row.MonitorConversation = "", ""
 	body, err := json.Marshal(row)
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO usage_sessions(id,worker_id,observed_at,ended_at,body) VALUES(?,?,?,?,?)
-		ON CONFLICT(id) DO UPDATE SET observed_at=excluded.observed_at,ended_at=excluded.ended_at,body=excluded.body
-		WHERE excluded.observed_at>=coalesce(usage_sessions.ended_at,usage_sessions.observed_at) AND (excluded.body<>usage_sessions.body OR usage_sessions.ended_at IS NOT excluded.ended_at)
+	_, err = tx.ExecContext(ctx, `INSERT INTO usage_sessions(id,worker_id,observed_at,ended_at,body,monitor_seat,monitor_conversation) VALUES(?,?,?,?,?,?,?)
+		ON CONFLICT(id) DO UPDATE SET observed_at=excluded.observed_at,ended_at=excluded.ended_at,body=excluded.body,
+		 monitor_seat=excluded.monitor_seat,monitor_conversation=excluded.monitor_conversation
+		WHERE CASE WHEN usage_sessions.ended_at IS NOT NULL AND excluded.ended_at IS NULL THEN ?>=usage_sessions.ended_at
+		  ELSE excluded.observed_at>=coalesce(usage_sessions.ended_at,usage_sessions.observed_at)
+		   OR usage_sessions.ended_at IS NULL AND excluded.ended_at IS NULL AND json_extract(excluded.body,'$.monitor_binding')<>''
+		   AND (json_extract(excluded.body,'$.monitor_binding') IS NOT json_extract(usage_sessions.body,'$.monitor_binding')
+		    OR excluded.monitor_seat<>usage_sessions.monitor_seat OR excluded.monitor_conversation NOT IN ('',usage_sessions.monitor_conversation)
+		    OR coalesce(json_extract(excluded.body,'$.account_id'),'') NOT IN ('',coalesce(json_extract(usage_sessions.body,'$.account_id'),''))) END AND (excluded.body<>usage_sessions.body OR usage_sessions.ended_at IS NOT excluded.ended_at
+		  OR excluded.monitor_seat<>usage_sessions.monitor_seat OR excluded.monitor_conversation<>usage_sessions.monitor_conversation)
 		 AND NOT (usage_sessions.ended_at IS NOT NULL AND excluded.ended_at IS NULL
-		  AND coalesce(json_extract(excluded.body,'$.started_at')=json_extract(usage_sessions.body,'$.started_at'),0)=0)`, row.ID, workerID, at, row.StoppedAt, string(body))
+		  AND coalesce(json_extract(excluded.body,'$.started_at')=json_extract(usage_sessions.body,'$.started_at'),0)=0)`, row.ID, workerID, at, row.StoppedAt, string(body), seat, conversation, snapshot)
 	if err != nil {
 		return err
 	}

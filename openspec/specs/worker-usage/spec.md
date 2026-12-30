@@ -222,8 +222,8 @@ The Worker SHALL preserve the source, age and presence of supported measurements
 
 #### Scenario: Keep observed quota freshness across repeated idle snapshots
 
-- **WHEN** a status line repeats a previously seen limit while the session is idle
-- **THEN** the store keeps the prior effective quota observation without making it appear newly sampled
+- **WHEN** a status line repeats a previously seen limit while the session is idle, also with a reset time that differs by a second
+- **THEN** the store keeps the prior effective quota observation without making it appear newly sampled. Without API counters only a window that says something new is dated anew, every other window keeps its age
 
 [Source](../../../internal/worker/store/usage_native.go) · [TestNativeUsageIdleResendDoesNotFlipAccountLimits](../../../internal/worker/store/usage_native_limits_test.go)
 
@@ -250,7 +250,7 @@ The Worker SHALL preserve the source, age and presence of supported measurements
 #### Scenario: Treat an explicit Claude SessionEnd as stopped
 
 - **WHEN** a Claude session emits SessionEnd while the containing terminal remains present
-- **THEN** its harness run becomes stopped while terminal existence remains separate
+- **THEN** its harness run becomes stopped while terminal existence remains separate. A harness process attested in the same report stays live, whatever run the last status line named
 
 [Source](../../../internal/worker/store/usage_native.go) · [TestNativeUsageMarksAClaudeRunStoppedBySessionEnd](../../../internal/worker/store/usage_native_limits_test.go)
 
@@ -321,7 +321,7 @@ A compatible Worker SHALL obtain structured Claude Code quota only for a current
 #### Scenario: Project only usable subscription windows
 
 - **WHEN** the detached response provides recognized subscription windows with zero, exhausted or unknown-reset readings
-- **THEN** the Worker keeps measured percentages and usable future resets, leaves missing resets and pace unknown, and drops other provider content
+- **THEN** the Worker keeps measured percentages and usable future resets, leaves missing resets and pace unknown, and drops other provider content. A provider date that is still to come, or from before the cycle of a window, counts as two minutes old
 
 [Source](../../../internal/worker/agent/usage_claude_quota.go) · [TestClaudeQuotaControlExchange](../../../internal/worker/agent/usage_claude_quota_test.go)
 
@@ -424,6 +424,15 @@ A Linux Worker SHALL obtain fresh proof for the exact known active Claude profil
 [Source](../../../internal/worker/agent/usage_claude_quota.go) · [TestClaudeQuotaRecoversVerifiedProfileAfterRotation](../../../internal/worker/agent/usage_claude_recovery_linux_test.go)
 
 <!-- transition {"id":"worker-usage.claude-recover-empty-quota","from":"worker-usage.usage-reported","to":"worker-usage.usage-reported","actor":"worker","event":"read-native-quota-after-gap","outcome":"measured","expect":{"falseQuotaDuringGap":false,"nextEligibleLeaseSucceeds":true,"userTurns":0},"source":["code:internal/worker/agent/usage_claude_quota.go","op:worker_usage","feature:usage.claude_quota.v1"],"paths":["internal/worker/agent/usage.go"],"test":"internal/worker/agent/usage_claude_recovery_linux_test.go::TestClaudeQuotaRecoversVerifiedProfileAfterRotation","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
+
+#### Scenario: Read past a profile that hangs
+
+- **WHEN** several active Claude profiles hold the requested account and the first one hangs in its login check or its quota query
+- **THEN** the login check takes only its share of the lease while others wait, and the next lease begins with another profile, or with the one that answered
+
+[Source](../../../internal/worker/agent/usage_claude_quota.go) · [TestClaudeQuotaReadsPastASlowProfile](../../../internal/worker/agent/usage_claude_recovery_linux_test.go)
+
+<!-- transition {"id":"worker-usage.claude-slow-profile","from":"worker-usage.usage-reported","to":"worker-usage.usage-reported","actor":"worker","event":"read-native-quota-past-slow-profile","outcome":"measured","expect":{"healthyProfileReadWithinLeases":2,"userTurns":0},"source":["code:internal/worker/agent/usage_claude_quota.go","op:worker_usage","feature:usage.claude_quota.v1"],"paths":["internal/worker/agent/usage.go"],"test":"internal/worker/agent/usage_claude_recovery_linux_test.go::TestClaudeQuotaReadsPastASlowProfile","via":["test"],"logs":[],"noLog":"The fixture observes the operation result and affected local state directly.","stay":"The current context remains available for a later verified request."} -->
 
 ### Requirement: Announce only the usage features the platform implements
 

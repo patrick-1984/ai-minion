@@ -8,7 +8,7 @@ A Worker owner can use an ordinary session to monitor a subscription. The Hub ev
 
 ### Requirement: Designate a monitor without changing console grants
 
-The Hub SHALL allow an authenticated owner acting as themselves to add or remove a monitoring role for one identified session. It SHALL preserve the existing share mode, grant, account selection and ordinary use of the session. The owner SHALL see the costs and limitations before enabling it. An old designation SHALL NOT transfer to a replacement session or owner.
+The Hub SHALL allow an authenticated owner acting as themselves to add or remove a monitoring role for one identified session. It SHALL preserve the existing share mode, grant, account selection and ordinary use of the session. The owner SHALL see the costs and limitations before enabling it. An old designation SHALL NOT transfer to another owner, account, harness or place; it follows its own session through a restart (see "Follow the selected session through a restart").
 
 #### Scenario: Mark a session for an additional purpose
 
@@ -205,8 +205,8 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Cancel on late evidence
 
-- **WHEN** a genuine reading arrives after reservation and before final admission
-- **THEN** the Hub closes the attempt as fresh without delivering a write
+- **WHEN** a genuine reading or real use of the account arrives after reservation, before final admission or while the Worker still prepares the message
+- **THEN** the Hub closes the attempt without delivering a write, or withdraws the running request and keeps its hold when the message may have left already
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorFreshnessAndLateEvidence](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -232,7 +232,7 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Recover on a later reading
 
-- **WHEN** a usable quota measurement newer than the reservation arrives
+- **WHEN** a usable quota value arrives that the provider returned, or a session received, after the reservation
 - **THEN** that measurement releases the uncertainty hold and the account remains protected by freshness and cooldown
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorTurnCannotReleaseAnUnmeasuredPrompt](../../../internal/hub/store/usage_monitor_test.go)
@@ -241,8 +241,8 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Retry a definite refusal after cooldown
 
-- **WHEN** a reserved operation proves it never delivered input
-- **THEN** the account remains paced for fifteen minutes and can become eligible again after the cooldown
+- **WHEN** a reserved operation proves it never delivered input, also when the session was started again meanwhile
+- **THEN** the hold ends, the account remains paced for fifteen minutes and can become eligible again after the cooldown
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorKnownRefusalKeepsCooldownWithoutUncertainty](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -257,14 +257,23 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 <!-- transition {"id":"subscription-monitors.acknowledge","from":"monitor.submitted","to":"monitor.waiting","actor":"hub","event":"receive-receipt","outcome":"awaiting","expect":{"status":"awaiting","loginRequired":false,"submittedCount":1},"source":["code:internal/hub/server/usage_monitor.go","op:send_text","feature:usage.monitor.v1","feature:send_text.agent_only","feature:send_text.submit"],"test":"test/e2e/usage_monitor_linux_test.go::TestLinuxUsageMonitorStaleClaude","via":["test","worker","api"],"logs":["usage_monitor.prompt@hub-audit"],"paths":["internal/hub/store/usage_monitor_prompt.go"],"equal":[["priorObservation","lastEvidence"]]} -->
 
-#### Scenario: Defer an exhausted or unmeasured account
+#### Scenario: Defer an exhausted account
 
-- **WHEN** a quota window is exhausted or no usable initial reading exists
-- **THEN** the Hub withholds the prompt and identifies the condition without charging the account to establish a baseline
+- **WHEN** a quota window is exhausted
+- **THEN** the Hub withholds the prompt and identifies the condition until that window resets or a later reading of the same window says otherwise; a reading of another window changes nothing
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorMeasurementBoundaries](../../../internal/hub/store/usage_monitor_test.go)
 
 <!-- transition {"id":"subscription-monitors.capacity","from":"monitor.eligible","to":"monitor.marked","actor":"hub","event":"qualify","outcome":"insufficient","expect":{"inputAttempts":0,"reserved":false},"source":["code:internal/hub/store/usage_monitor_prompt.go","op:worker_usage"],"test":"internal/hub/store/usage_monitor_test.go::TestUsageMonitorMeasurementBoundaries","via":["test"],"logs":[],"paths":["internal/hub/store/usage_monitor.go"],"noLog":"The monitor stores a closed disposition. No terminal text or provider diagnostic is part of the monitor result."} -->
+
+#### Scenario: Ask once for a first reading
+
+- **WHEN** a permitted monitor has checked its account and no usable reading of it exists at all
+- **THEN** the Hub reserves exactly one refresh message; a second one waits until that message was followed by a measurement, and the row says that the delivery is uncertain
+
+[Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorSendsOneMessageForAFirstReading](../../../internal/hub/store/usage_monitor_follow_test.go)
+
+<!-- transition {"id":"subscription-monitors.first-reading","from":"monitor.eligible","to":"monitor.reserved","actor":"hub","event":"qualify","outcome":"first-message","expect":{"messagesWithoutMeasurement":1},"source":["code:internal/hub/store/usage_monitor_prompt.go","op:worker_usage"],"test":"internal/hub/store/usage_monitor_follow_test.go::TestUsageMonitorSendsOneMessageForAFirstReading","via":["test"],"logs":["usage_monitor.prompt@hub-audit"],"paths":["internal/hub/store/usage_monitor.go"]} -->
 
 #### Scenario: Prevent a retry loop after loss of a reply
 
@@ -286,8 +295,8 @@ The Hub SHALL evaluate active designations on a five-minute cadence. It SHALL pr
 
 #### Scenario: Keep a legacy redraw from rearming a prompt
 
-- **WHEN** a Worker without a matching process-bound source supplies a later cached Claude window
-- **THEN** the Hub may defer additional work but the old source cannot establish a paid baseline or release a potentially delivered prompt
+- **WHEN** a Worker without a matching process-bound source supplies a later cached Claude window, or a bound source one whose age is not known
+- **THEN** the Hub may defer additional work but neither can release a potentially delivered prompt, and the old source cannot establish a paid baseline
 
 [Source](../../../internal/hub/store/usage_monitor_prompt.go) · [TestUsageMonitorLegacyRedrawCannotAuthorizeInput](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -335,7 +344,7 @@ A monitor SHALL identify a verified login requirement privately to the owner, ma
 
 #### Scenario: Clear an authentication warning
 
-- **WHEN** the Worker verifies the selected account again and any prior structured rejection has a subsequent successful turn
+- **WHEN** the Worker verifies the selected account again, and any prior structured rejection has a subsequent successful turn or is older than the stored login that was just verified
 - **THEN** the owner’s warning clears even if local activity still precludes input
 
 [Source](../../../internal/hub/store/usage_monitor.go) · [TestUsageMonitorSignOutSurvivesBlankAccountAndUnavailableCheck](../../../internal/hub/store/usage_monitor_test.go)
@@ -372,7 +381,7 @@ A monitor SHALL identify a verified login requirement privately to the owner, ma
 #### Scenario: Give the current profile precedence
 
 - **WHEN** a prior unresolved authentication failure is still on record and the selected profile explicitly reports a logout or a different account
-- **THEN** the Worker reports the current sign-out or replacement and does not clear a prior rejection merely because a saved login exists
+- **THEN** the Worker reports the current sign-out or replacement and does not clear a prior rejection merely because a saved login exists. Only a login stored after the rejection and verified as the selected account ends it
 
 [Source](../../../internal/worker/agent/usage_monitor.go) · [TestUsageMonitorTmux](../../../internal/worker/agent/usage_monitor_linux_test.go)
 
@@ -532,7 +541,7 @@ A current native Claude account measurement SHALL participate in subscription mo
 
 ### Requirement: Distinguish a missing observation from a replaced monitor
 
-The Hub SHALL defer work on an unrecognized harness without removing the current selection. A confirmed replacement MUST stop the prior selection. An owner MAY explicitly resume a stopped selection for the same verified account and session. The Hub MUST preserve prompt holds and require a separate opt-in for automatic updates.
+The Hub SHALL defer work on an unrecognized harness without removing the current selection. A confirmed replacement that is not the restart of the selected session MUST stop the prior selection. An owner MAY explicitly resume a stopped selection for the same verified account and session. The Hub MUST preserve prompt holds and require a separate opt-in for automatic updates.
 
 #### Scenario: Wait for the same verified process
 
@@ -546,7 +555,7 @@ The Hub SHALL defer work on an unrecognized harness without removing the current
 #### Scenario: Retire a positive contradiction
 
 - **WHEN** a different account, binding, harness or provider is reported, even alongside missing information
-- **THEN** the Hub stops the previous selection and never grants authority to the replacement
+- **THEN** the Hub stops the previous selection and never grants authority to the replacement, unless the report is the restart of the selected session in its own place
 
 [Source](../../../internal/hub/store/usage_monitor.go) · [TestUsageMonitorStillRetiresConfirmedReplacement](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -597,6 +606,46 @@ The Hub SHALL defer work on an unrecognized harness without removing the current
 
 <!-- transition {"id":"subscription-monitors.resume-view","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible","actor":"owner","event":"view-monitor-actions","outcome":"eligible-only","expect":{"extraConfirmation":false,"autoUpdate":false,"wrongAccountOffered":false},"source":["code:internal/hub/web/page_usage_monitors.go","op:usage_monitor_set","web:POST /usage/{action}"],"test":"internal/hub/web/page_usage_monitors_test.go::TestUsageMonitorResumeCurrentSelection","via":["test"],"logs":[],"paths":["internal/hub/web/templates/usage.html","internal/hub/web/page_usage.go"],"noLog":"Verified by reading the saved state, response or rendered controls in the named test.","stay":"Retain the current context for a later verified request."} -->
 
+### Requirement: Follow the selected session through a restart
+
+The Hub SHALL move a selection with its preferences and holds to the process that replaces the selected one in the same attested place (terminal, harness and account profile) once the same subscription is verified. A selection whose session is gone SHALL wait up to 24 hours and authorize nothing meanwhile. A name alone, another place, another account or a restored backup SHALL move nothing.
+
+#### Scenario: Continue after the harness was started again
+
+- **WHEN** the harness of a selected session ends, reports its end or is started again in the same terminal, by a person, by an update or by the Worker, also right after an upgrade or when a report in between saw only the shell
+- **THEN** the selection waits, takes the new process once its account is verified, gets a new revision and an audit entry, and keeps the update, context and private refresh choices
+
+[Source](../../../internal/hub/store/usage_monitor_follow.go) · [TestUsageMonitorFollowsARestartInItsPane](../../../internal/hub/store/usage_monitor_follow_test.go)
+
+<!-- transition {"id":"subscription-monitors.follow-restart","from":"monitor.marked","to":"monitor.marked","actor":"hub","event":"verify-monitor-snapshot","outcome":"followed","guard":"the same seat, harness and verified account","expect":{"revisionRotated":true,"preferencesKept":true,"ownerAction":false},"source":["code:internal/hub/store/usage_monitor_follow.go","op:worker_usage","migration:hub/0077_usage_monitor_follow"],"test":"internal/hub/store/usage_monitor_follow_test.go::TestUsageMonitorFollowsARestartInItsPane","via":["test"],"logs":["usage_monitor.follow@hub-audit"],"paths":["internal/hub/store/usage_monitor.go","internal/hub/server/usage_monitor.go","internal/worker/agent/usage_monitor_linux.go","internal/ops/usage.go"],"stay":"Checks and updates continue with the new process."} -->
+
+#### Scenario: Move nothing to another place or account
+
+- **WHEN** the new process has another terminal, harness, account profile, account or access type, or the selection was restored from a backup or withdrawn
+- **THEN** the selection does not move and the owner sees why
+
+[Source](../../../internal/hub/store/usage_monitor_follow.go) · [TestUsageMonitorDoesNotFollowAnotherPlaceOrAccount](../../../internal/hub/store/usage_monitor_follow_test.go)
+
+<!-- transition {"id":"subscription-monitors.follow-refused","from":"monitor.marked","to":"monitor.stopped","actor":"hub","event":"verify-monitor-snapshot","outcome":"not-followed","guard":"another seat, harness, account or access type","expect":{"adoptedReplacement":false},"source":["code:internal/hub/store/usage_monitor_follow.go","op:worker_usage"],"test":"internal/hub/store/usage_monitor_follow_test.go::TestUsageMonitorDoesNotFollowAnotherPlaceOrAccount","via":["test"],"logs":[],"paths":["internal/hub/store/usage_monitor.go"],"noLog":"Verified by reading the saved state in the named test."} -->
+
+#### Scenario: Continue after the host restarted
+
+- **WHEN** the terminals of a host were created again and exactly one of them holds the conversation last reported in the place of the selected process, by it or by the one that replaced it, under the same name and account
+- **THEN** the selection moves to it; a session that only has the name, or a conversation left before, does not get it. A process that was followed without naming its conversation has none
+
+[Source](../../../internal/hub/store/usage_monitor_follow.go) · [TestUsageMonitorFollowsItsConversationAfterAHostRestart](../../../internal/hub/store/usage_monitor_follow_test.go)
+
+<!-- transition {"id":"subscription-monitors.follow-conversation","from":"monitor.marked","to":"monitor.marked","actor":"hub","event":"verify-monitor-snapshot","outcome":"followed-conversation","guard":"one live session with the same process-proven conversation","expect":{"nameAloneFollowed":false,"waitHours":24},"source":["code:internal/hub/store/usage_monitor_follow.go","op:worker_usage"],"test":"internal/hub/store/usage_monitor_follow_test.go::TestUsageMonitorFollowsItsConversationAfterAHostRestart","via":["test"],"logs":["usage_monitor.follow@hub-audit"],"paths":["internal/hub/store/usage_monitor.go"],"stay":"Checks and updates continue with the new process."} -->
+
+#### Scenario: Show that a selection waits for its session
+
+- **WHEN** the owner looks at a selection whose session is closed or was started again
+- **THEN** its row says what it waits for and when the limits were last read, and asks for no action
+
+[Source](../../../internal/hub/web/page_usage_monitors.go) · [TestUsageMonitorResumeCurrentSelection](../../../internal/hub/web/page_usage_monitors_test.go)
+
+<!-- transition {"id":"subscription-monitors.follow-shown","from":"monitor.marked","to":"monitor.marked","actor":"owner","event":"compare-monitors","outcome":"waiting-shown","expect":{"ownerAction":false,"lastReadingVisible":true},"source":["code:internal/hub/web/page_usage_monitors.go","web:GET /usage"],"test":"internal/hub/web/page_usage_monitors_test.go::TestUsageMonitorResumeCurrentSelection","via":["test"],"logs":[],"paths":["internal/hub/web/templates/usage.html"],"noLog":"Verified by reading the rendered row in the named test.","stay":"The selection stays saved."} -->
+
 ### Requirement: Confirm a recovered selection without sharing its terminal
 
 The Hub SHALL suspend operations during temporary loss of a session or its process proof. The owner MAY activate a verified current selection using its exact revision. An owner MAY authorize a fixed private Claude refresh independently of automatic maintenance. No upgrade or observation alone SHALL create that authority. A different identified account or an unrelated session MUST NOT inherit a selection.
@@ -604,7 +653,7 @@ The Hub SHALL suspend operations during temporary loss of a session or its proce
 #### Scenario: Defer a monitor during a brief omission
 
 - **WHEN** a complete scan omits a session with a verified start time but no explicit stop
-- **THEN** the Hub blocks input and maintenance for up to two monitor intervals while awaiting the identical incarnation. A sustained absence or confirmed end retires it
+- **THEN** the Hub blocks input and maintenance for up to two monitor intervals while awaiting the identical incarnation, which counts as live again whatever the age of its metrics. A sustained absence or confirmed end retires a selection without an attested seat; one with a seat waits as described for a restart
 
 [Source](../../../internal/hub/store/usage_monitor.go) · [TestUsageMonitorInferredSessionAbsence](../../../internal/hub/store/usage_monitor_test.go)
 
@@ -840,8 +889,8 @@ The Hub MUST pause both jobs during an acknowledged restart until the expected s
 
 #### Scenario: Retire incompatible or expired handoffs
 
-- **WHEN** the prior binding persists to the deadline, another process or account appears, or the selection is withdrawn or restored
-- **THEN** no unexpected process can obtain the prior permissions. Disabling maintenance alone cannot authorize a second update
+- **WHEN** the prior binding persists to the deadline, another process or account appears, the successor is gone again, or the selection is withdrawn or restored
+- **THEN** no unexpected process can obtain the prior permissions, and a selection whose successor is gone waits like any other whose session ended. Disabling maintenance alone cannot authorize a second update
 
 [Source](../../../internal/hub/store/usage_maintenance.go) · [TestUsageMaintenanceWaitsForVerifiedHandoffInventory](../../../internal/hub/store/usage_maintenance_test.go)
 
@@ -884,7 +933,7 @@ The Hub SHALL give an already selected, update-enabled session an earlier opport
 
 ### Requirement: Keep the context of a managed conversation small
 
-The Hub SHALL keep a default-on preference to clear the conversation of a managed Claude Code session, switchable in Details without changing another permission. It SHALL schedule at most one clear per selection every 12 hours, independently of other monitor work, and send it only to the owner's capable Linux Worker after an audited reservation. An unconfirmed outcome MUST be held for owner review.
+The Hub SHALL keep a default-on preference to clear the conversation of a managed Claude Code session, switchable in Details without changing another permission. It SHALL schedule at most one clear per selection every 12 hours, independently of other monitor work, and send it only to the owner's capable Linux Worker after an audited reservation. An unconfirmed outcome MUST NOT be repeated before the next interval.
 
 #### Scenario: Keep a managed conversation small by default
 
@@ -940,19 +989,19 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 
 <!-- transition {"id":"subscription-monitors.context-recorded","from":"context.claimed","to":"monitor.marked","actor":"hub","event":"settle-context-clear","outcome":"recorded","expect":{"auditBeforeSend":true,"lastClearRecorded":true,"nextAfterClearSeconds":43200,"nextAfterBusySeconds":600},"source":["code:internal/hub/server/usage_context_clear.go","scheduler:usage_context_clear","feature:usage.context_clear.v1"],"test":"internal/hub/server/usage_context_clear_test.go::TestUsageContextClearSchedulesAndRecordsOutcome","via":["test"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/hub/store/usage_context_clear.go","internal/hub/workers/usage_monitor.go","internal/ops/usage_context_clear.go"],"requires":["not-sent","recorded","uncertain","refused-before-input"]} -->
 
-#### Scenario: Hold an unconfirmed clear
+#### Scenario: Do not repeat an unconfirmed clear early
 
 - **WHEN** the reply is lost, malformed, a withdrawal of access interrupts the running request or the lease expires after the request may have been written
-- **THEN** the selection is held as uncertain with nothing scheduled until the owner switches the preference off and on
+- **THEN** the selection shows the clear as uncertain and the next one is due a full interval later, also when an update waits for a used conversation
 
 [Source](../../../internal/hub/store/usage_context_clear.go) · [TestUsageContextClearHoldsAnUnansweredDispatch](../../../internal/hub/store/usage_context_clear_test.go)
 
-<!-- transition {"id":"subscription-monitors.context-uncertain","from":"context.claimed","to":"context.held","actor":"hub","event":"settle-context-clear","outcome":"uncertain","expect":{"status":"uncertain","nextClear":0,"automaticRetry":false},"source":["code:internal/hub/store/usage_context_clear.go","scheduler:usage_context_clear"],"test":"internal/hub/store/usage_context_clear_test.go::TestUsageContextClearHoldsAnUnansweredDispatch","via":["test"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/hub/server/usage_context_clear.go"],"requires":["not-sent","recorded","uncertain","refused-before-input"]} -->
+<!-- transition {"id":"subscription-monitors.context-uncertain","from":"context.claimed","to":"context.held","actor":"hub","event":"settle-context-clear","outcome":"uncertain","expect":{"status":"uncertain","intervalSeconds":43200,"earlyRetry":false},"source":["code:internal/hub/store/usage_context_clear.go","scheduler:usage_context_clear"],"test":"internal/hub/store/usage_context_clear_test.go::TestUsageContextClearHoldsAnUnansweredDispatch","via":["test"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/hub/server/usage_context_clear.go"],"requires":["not-sent","recorded","uncertain","refused-before-input"]} -->
 
 #### Scenario: Record a refusal that proves nothing was typed
 
 - **WHEN** the Worker answers the sent request with a refusal issued before the clear could run, such as a preview-only Worker, an unshared session or no free operation slot
-- **THEN** the Hub records the typed no-input outcome and tries again later instead of holding the selection
+- **THEN** the Hub records the typed no-input outcome and tries again later without waiting for the full interval
 
 [Source](../../../internal/hub/server/usage_context_clear.go) · [TestUsageContextClearSchedulesAndRecordsOutcome](../../../internal/hub/server/usage_context_clear_test.go)
 
@@ -961,7 +1010,7 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 #### Scenario: Resume after reviewing an unconfirmed clear
 
 - **WHEN** the owner switches the preference off and on again after an uncertain clear
-- **THEN** the hold is released and the next clear is due one interval later
+- **THEN** the uncertain outcome disappears and the next clear is due one interval later
 
 [Source](../../../internal/hub/store/usage_context_clear.go) · [TestUsageContextClearSchedulesAndRecordsOutcome](../../../internal/hub/server/usage_context_clear_test.go)
 
@@ -1003,6 +1052,15 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 
 <!-- transition {"id":"subscription-monitors.context-linux","from":"context.claimed","to":"monitor.marked","actor":"hub","event":"run-context-clear","outcome":"guarded","expect":{"clearCommands":1,"otherSessionInput":0,"draftSubmitted":false},"source":["code:internal/hub/server/usage_context_clear.go","scheduler:usage_context_clear","feature:usage.context_clear.v1"],"test":"test/e2e/usage_context_clear_linux_test.go::TestLinuxUsageContextClearScheduler","via":["test","worker","api"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/worker/agent/usage_context_clear_linux.go","internal/worker/term/tmux/monitor_linux.go","internal/hub/store/usage_context_clear.go"]} -->
 
+#### Scenario: Clear a session that was left alone
+
+- **WHEN** the clear is due for a Claude Code process at least an hour old whose terminal recorded no lifecycle event for an hour and keeps no open work from an older one, and Claude Code's own record of exactly this process names its conversation and calls it idle
+- **THEN** the Worker clears it under every other condition of a clear and confirms it by the hook's report or, when the process stays silent, by that record naming another conversation; a conversation the last clear began and nobody used is left alone, and a missing, foreign or busy record types nothing
+
+[Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearSessionLeftAlone](../../../internal/worker/agent/usage_context_clear_alone_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.context-left-alone","from":"context.claimed","to":"monitor.marked","actor":"worker","event":"run-context-clear","outcome":"cleared-by-record","guard":"the session recorded no lifecycle event for an hour","expect":{"evidenceRequired":false,"clearsOfAnUnusedConversation":0},"source":["code:internal/worker/agent/usage_context_clear_linux.go","scheduler:usage_context_clear","feature:usage.context_clear.v1"],"test":"internal/worker/agent/usage_context_clear_alone_linux_test.go::TestUsageContextClearSessionLeftAlone","via":["test"],"logs":["usage_monitor.context_clear@hub-audit"],"paths":["internal/worker/agent/usage_maintenance_claude_registry_linux.go","internal/worker/agent/usage_maintenance_codex_restart_linux.go","internal/worker/store/usage_maintenance.go"]} -->
+
 ### Requirement: Install a monitored Codex update with the vendor's updater
 
 The maintenance of a managed Codex monitor SHALL ask for the vendor's updater (`codex update`) after the existing identity, policy, account and authority checks instead of staging the package itself. The updater runs in the background with its own bound and reports busy until done; a later pass restarts. Sessions never delay it; a pinned installation, a withdrawal or a switched-off Worker installs nothing.
@@ -1018,7 +1076,7 @@ The maintenance of a managed Codex monitor SHALL ask for the vendor's updater (`
 
 #### Scenario: Install nothing after a withdrawal
 
-- **WHEN** the Worker becomes preview-only or the monitor is withdrawn before the updater runs
+- **WHEN** the Worker becomes preview-only or is paused, the session is no longer shared, the connection to the Hub ends, or the monitor is withdrawn before the updater starts, also after the request got its answer
 - **THEN** no updater runs and the visible executable is unchanged
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_linux.go) · [TestUsageMaintenanceStandaloneCodexPreservesRunningProfile](../../../internal/worker/agent/usage_maintenance_standalone_linux_test.go)
@@ -1027,12 +1085,12 @@ The maintenance of a managed Codex monitor SHALL ask for the vendor's updater (`
 
 ### Requirement: Restart an idle managed Codex on the installed version
 
-A managed Codex on an older release SHALL be restarted only when provably idle in an unattended, shared, single-pane session with an empty editor and lifecycle evidence of the same conversation, under the store write lock. It leaves with /quit; a shell resumes the conversation (an interactive shell with the verified launcher, or the login shell a fresh start script execs with that script's own invocation), or tmux reruns a start command that resumes it.
+A managed Codex on an older release SHALL be restarted only when provably idle in an unattended, shared, single-pane session with an empty editor and lifecycle evidence of the same conversation, under the store write lock. It leaves with /quit; a shell resumes the conversation (an interactive bash or zsh, only at its prompt, with the verified launcher, or the login shell a fresh start script execs with that script's own invocation), or tmux reruns a start command that resumes it.
 
 #### Scenario: Resume the same conversation on the new version
 
 - **WHEN** a managed, idle Codex in an unattended shared pane runs the older release after the install
-- **THEN** Codex receives /quit once, the shell starts the same launcher with resume and the same conversation id, and the Worker reports resumed with the new release and binding
+- **THEN** Codex receives /quit once, the shell starts the same launcher with resume and the id of the conversation Codex holds (also after /new, /clear or /resume in it), and the Worker reports resumed with the new release and binding, by the release proof it verified before the exit and without the network
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartsIdleManagedSession](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
 
@@ -1050,16 +1108,25 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 #### Scenario: Rerun a pane start command that resumes the same conversation
 
 - **WHEN** a managed, idle Codex was started by its pane's own shell -c start command that resumes exactly this conversation once, and leaves after /quit
-- **THEN** tmux reruns the start command in the same pane; the Worker confirms the new process on the new release with the same conversation and reports resumed. Two resumes in the start command or another conversation in the process report installed with a manual-restart reason; a quit that does not end Codex respawns nothing and is uncertain
+- **THEN** tmux reruns the start command in the same pane; the Worker confirms the new process on the new release with the same conversation and reports resumed. Two resumes in the start command or a process launched for another conversation than its start command names report installed with a manual-restart reason; a quit that does not end Codex respawns nothing and is uncertain
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRespawnsWrappedPane](../../../internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go)
 
 <!-- transition {"id":"subscription-monitors.codex-respawn","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"respawn-codex","outcome":"resumed","expect":{"samePane":true,"sameConversation":true,"respawnWithoutExit":false},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/term/tmux/monitor_linux.go","internal/ops/usage_maintenance.go","internal/hub/store/usage_maintenance.go"],"test":"internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go::TestUsageMaintenanceCodexRespawnsWrappedPane","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
 
+#### Scenario: Rerun a pane start command for the conversation Codex holds
+
+- **WHEN** a managed, idle Codex was started by its pane's own start command for one conversation and holds another one open since /new, /clear or /resume
+- **THEN** after /quit tmux runs the start command with the held conversation in place of the old one and the Worker confirms that conversation; lifecycle evidence of another conversation, a Codex that holds none open, or a start command that cannot be changed to resume only the held one types nothing and names what the restart waits for
+
+[Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRespawnsHeldConversation](../../../internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go)
+
+<!-- transition {"id":"subscription-monitors.codex-respawn-held","from":"maintenance.claimed","to":"maintenance.selected","actor":"worker","event":"respawn-codex","outcome":"resumed-held","guard":"the start command names a conversation that was left","expect":{"samePane":true,"heldConversationResumed":true,"leftConversationResumed":false,"waitingReasonNamed":true},"source":["code:internal/worker/agent/usage_maintenance_codex_restart_linux.go","scheduler:usage_maintenance"],"paths":["internal/worker/term/tmux/monitor_linux.go","internal/worker/agent/usage_maintenance_claude_registry_linux.go"],"test":"internal/worker/agent/usage_maintenance_codex_respawn_linux_test.go::TestUsageMaintenanceCodexRespawnsHeldConversation","via":["test"],"logs":["usage_monitor.maintenance@hub-audit"]} -->
+
 #### Scenario: Type nothing into an unverified, replaced or differently scoped Codex
 
-- **WHEN** the installed release fails its signature check, the Codex process is replaced between the checks and the keys, or the original launch set a profile the shell would not set again
-- **THEN** nothing is typed and the result is installed, with the manual-restart reason for the scoped launch
+- **WHEN** the installed release fails its signature check, the Codex process is replaced between the checks and the keys, the original launch set a profile the shell would not set again, the shell runs a background job, or it has no line editor
+- **THEN** nothing is typed and the result is installed, with the manual-restart reason for the scoped launch; a bash or zsh that after /quit is not at its prompt (canonical mode and echo off, for example a read builtin) gets no further keys and the result is uncertain
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexRestartRefusesUnverifiedReplacedOrScoped](../../../internal/worker/agent/usage_maintenance_codex_restart_linux_test.go)
 
@@ -1077,7 +1144,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 #### Scenario: Resume a Codex that its start script started fresh
 
 - **WHEN** the pane's start script ran Codex once without a conversation, directly or through a nested login shell, and ends in exec of a login shell, and the idle Codex holds exactly one conversation that the lifecycle evidence confirms
-- **THEN** after /quit the login shell runs the script's invocation with resume and that conversation, through the user's own shell setup, and the Worker confirms it; a prompt (also one the user's shell adds), an assignment or wrapper before the command, env -S, two invocations or a nested string with two commands type nothing, and a Codex that does not leave or a busy shell get no further keys
+- **THEN** after /quit the login shell runs the script's invocation with resume and that conversation, through the user's own shell setup, and the Worker confirms it; a prompt (also one the user's shell adds), an assignment or wrapper before the command, env -S, two invocations, a nested string with two commands or a login shell other than bash or zsh type nothing, a Codex that does not leave, a busy shell or one that is not at its prompt get no further keys, and a new Codex with other launch options than the old one stays uncertain
 
 [Source](../../../internal/worker/agent/usage_maintenance_codex_restart_linux.go) · [TestUsageMaintenanceCodexFreshStartPane](../../../internal/worker/agent/usage_maintenance_codex_fresh_linux_test.go)
 
@@ -1122,7 +1189,7 @@ A managed Codex on an older release SHALL be restarted only when provably idle i
 #### Scenario: Start Claude Code again with the model and effort it had
 
 - **WHEN** a managed Claude Code without a restart offer leaves through its exit command so that its terminal's start command runs again
-- **THEN** the start command names the model and effort shown in the session's status row directly after the resumed conversation, exactly once, and the new process is confirmed only with these; a status row that cannot be read, or a start command that names another model or effort, types nothing
+- **THEN** the start command names the model and effort shown in the session's status row directly after the resumed conversation, exactly once and in place of others it names (an alias stays an alias; an explicit id stays only while it is the version shown, otherwise the id of that version takes its place), and the new process is confirmed only with these; a status row that cannot be read types nothing. The same holds when Claude Code leaves after its own restart command: without the permission mode, model and effort of the session the terminal is not started again. The mode is that of the start command and the settings, or `auto` when only the running process's own command line names it, read again right before the start
 
 [Source](../../../internal/worker/agent/usage_maintenance_claude_registry_linux.go) · [TestClaudeStartCommandKeepsModelAndEffort](../../../internal/worker/agent/usage_maintenance_claude_registry_linux_test.go)
 
@@ -1171,7 +1238,7 @@ A managed Claude Code SHALL also get the verified native restart when its pane s
 #### Scenario: Restart a wrapped Claude in place or through its start command
 
 - **WHEN** the scheduled updater installed a newer Claude Code and a managed, idle Claude in a wrapped pane restarts in place, leaves (also at once after the keys), names another conversation than its start command, shares the start command with a second invocation, runs from a script that does not end in a shell, holds another conversation after /clear, leaves a shell that runs a program, or neither restarts nor leaves
-- **THEN** the Worker reports resumed (same pane, a new pane process when it left); launch_config for the mismatched shapes; installed with no keys after /clear; uncertain without a respawn for the last two
+- **THEN** the Worker reports resumed (same pane, a new pane process when it left); launch_config for the mismatched shapes; installed with no keys after /clear; uncertain without a respawn for the last two. Once Claude Code left, nothing is fetched, and a lost connection to the Hub does not stop the start: the owner, the pause, the sharing and the enrollment still do
 
 [Source](../../../internal/worker/agent/usage_maintenance_respawn_linux.go) · [TestUsageMaintenanceClaudeWrappedPane](../../../internal/worker/agent/usage_maintenance_claude_wrapped_linux_test.go)
 
@@ -1180,7 +1247,7 @@ A managed Claude Code SHALL also get the verified native restart when its pane s
 #### Scenario: Start Claude Code again from the plain shell it was typed into
 
 - **WHEN** a managed Claude Code without a restart offer is the job of its pane's own interactive bash or zsh (the start command is empty or names only that shell), directly below it and leading the foreground group, in the shell's directory, started as `claude` or by an absolute path to it with options the maintenance types
-- **THEN** Claude Code leaves by its exit command and, once the terminal is in the shell's line-editor mode (canonical mode and echo off), the same shell gets the program as it was started with its settings and permission mode, for the conversation, model and effort the session holds now (a --model, --effort or --resume of the command line takes the held value, except a pinned model id of the held family, --continue goes, a missing one is added), typed once; a prompt or an option the maintenance does not type, a word that cannot be typed literally, another shell, a shell in another directory or a wrapper between them types nothing and names its waiting reason, and a shell that reads a line itself after Claude Code left gets nothing and the restart is uncertain
+- **THEN** Claude Code leaves by its exit command and, once the terminal is in the shell's line-editor mode (canonical mode and echo off), the same shell gets the program as it was started with its settings and permission mode, for the conversation, model and effort the session holds now (a --model, --effort or --resume of the command line takes the held value, an explicit model id that of the shown version, --continue goes, a missing one is added) and in the profile it was started with (named again when it was given to that one command), typed once; a prompt or an option the maintenance does not type, a word that cannot be typed literally, another shell, a shell in another directory or a wrapper between them types nothing and names its waiting reason, and a shell that reads a line itself after Claude Code left gets nothing and the restart is uncertain
 
 [Source](../../../internal/worker/agent/usage_maintenance_claude_fresh_linux.go) · [TestUsageMaintenanceClaudePlainShell](../../../internal/worker/agent/usage_maintenance_claude_fresh_linux_test.go)
 

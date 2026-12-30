@@ -84,6 +84,11 @@ func TestMonitorNamesWhatTheRestartWaitsFor(t *testing.T) {
 		}
 		seen[label] = true
 	}
+	claude := view("wait_start_shape")
+	claude.Harness = "claude"
+	if label := claude.MaintenanceLabel(); !strings.Contains(label, "then leaves a login shell") {
+		t.Fatalf("Claude Code: %q", label)
+	}
 	// What a pane without the restart offer waits for is told apart.
 	for code, part := range map[string]string{
 		"wait_terminal":      "terminal host cannot make it leave",
@@ -91,7 +96,7 @@ func TestMonitorNamesWhatTheRestartWaitsFor(t *testing.T) {
 		"wait_status_row":    "status row cannot be read",
 		"wait_start_model":   "another model or effort",
 		"wait_start_command": "cannot be extended safely",
-		"wait_start_shape":   "then leaves a login shell",
+		"wait_start_shape":   "neither bash nor zsh",
 		"wait_unused":        "no conversation to resume yet",
 	} {
 		if label := view(code).MaintenanceLabel(); !strings.Contains(label, part) {
