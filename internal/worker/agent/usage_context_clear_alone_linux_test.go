@@ -1,0 +1,192 @@
+//go:build linux && !android
+
+package agent
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/patrick-1984/ai-minion/internal/ops"
+	"github.com/patrick-1984/ai-minion/internal/testutil/tmuxtest"
+	"github.com/patrick-1984/ai-minion/internal/worker/store"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/tmux"
+)
+
+// A session left alone records nothing for longer than the Worker keeps its
+// lifecycle state: Claude Code's own registry then names its conversation,
+// before the clear and after it. Anything that speaks against a rest (a
+// young process, a busy entry, work an older event left open, no entry)
+// types nothing.
+func TestUsageContextClearSessionLeftAlone(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	fixture := maintenanceFixtureVersion(binary, maintenanceClaudeOld)
+	const thread, next = "f1643221-937d-4479-a6c5-ec9f3a5cc00b", "0b0f2f7e-5a53-4f0e-9a53-6a1c0c1d2e3f"
+	for _, tc := range []struct {
+		name, wanted string
+		cleared      bool
+	}{
+		{"hook_reports", "cleared", true},
+		{"silent", "cleared", true},
+		{"never_used", "cleared", true},
+		{"same_conversation", "uncertain", true},
+		{"other_event", "uncertain", true},
+		{"young", "recent", false},
+		{"busy_entry", "busy", false},
+		{"unregistered", "needs_turn", false},
+		{"open_schedule", "recent", false},
+		{"began_unused", "fresh", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alone, confirm := restartAloneAfter, usageContextClearConfirm
+			t.Cleanup(func() { restartAloneAfter, usageContextClearConfirm = alone, confirm })
+			restartAloneAfter, usageContextClearConfirm = 300*time.Millisecond, 2*time.Second
+			if tc.name == "young" {
+				restartAloneAfter = time.Hour
+			}
+			var host *usageContextClearTestHost
+			ex, srv := realExecutorWith(t, func(_ *tmuxtest.Server, h term.SessionHost) term.SessionHost {
+				host = &usageContextClearTestHost{Host: h.(*tmux.Host)}
+				return host
+			})
+			workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+			ex.registerUsageContextClear()
+			home := privateMonitorFixtureDir(t)
+			profile := filepath.Join(home, ".claude")
+			installed := filepath.Join(home, ".local", "share", "claude", "versions", maintenanceClaudeOld)
+			launcher := filepath.Join(home, ".local", "bin", "claude")
+			maintenanceTestWrite(t, filepath.Join(profile, "settings.json"), []byte(`{"statusLine":{"command":"minion _claude-export"}}`), 0o600)
+			maintenanceTestWrite(t, filepath.Join(profile, ".credentials.json"), []byte("{}"), 0o600)
+			maintenanceTestWrite(t, filepath.Join(home, ".usage-maintenance-fixture"), nil, 0o600)
+			maintenanceTestWrite(t, installed, fixture, 0o700)
+			if err := os.MkdirAll(filepath.Dir(launcher), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(installed, launcher); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("PATH", filepath.Dir(launcher)+string(os.PathListSeparator)+os.Getenv("PATH"))
+			pane := srv.NewSession("context", "env", "-i", "HOME="+home, "PATH=/usr/bin:/bin", "TERM=xterm-256color",
+				"/bin/sh", "-c", `cd "$HOME" && exec "$@"`, "context-fixture", launcher)
+			srv.WaitFor(pane, "Claude fixture "+maintenanceClaudeOld, 5*time.Second)
+			m, current := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "context")
+			a := ops.UsageContextClearArgs{Target: m.Target, Monitor: m.Monitor, Revision: m.Revision, AttemptID: m.AttemptID}
+			transcript := func(id string) string {
+				return filepath.Join(profile, "projects", claudeProjectDir(procCwd(current.process.pid)), id+".jsonl")
+			}
+			register := func(id, status string) {
+				t.Helper()
+				_, started, _ := cutLast(current.process.birth, ":")
+				maintenanceTestWrite(t, filepath.Join(profile, "sessions", fmt.Sprint(current.process.pid)+".json"),
+					fmt.Appendf(nil, `{"pid":%d,"sessionId":%q,"procStart":%q,"version":%q,"status":%q}`,
+						current.process.pid, id, started, maintenanceClaudeOld, status), 0o600)
+			}
+			record := func(kind, entity, conversation string, ago time.Duration) {
+				t.Helper()
+				event := store.HarnessEvent{Harness: "claude", Session: current.session.Name, Pane: current.pane.ID,
+					Created: current.session.Created.Unix(), ProcessPID: current.process.pid, ProcessBirth: current.process.birth,
+					NativeID: ops.UsageID("claude-state-session", grant, conversation), At: time.Now(), Kind: kind, Entity: entity}
+				if kind == "turn_succeeded" {
+					event.Registry, event.SchedulesKnown, event.PendingSchedules = map[string]string{}, true, true
+				}
+				if err := state.RecordHarnessEvent(context.Background(), grant, event); err != nil {
+					t.Error(err)
+					return
+				}
+				if ago > 0 {
+					if _, err := state.DB().ExecContext(context.Background(), `UPDATE harness_events SET at=at-?`, ago.Nanoseconds()); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			switch tc.name {
+			case "unregistered":
+			case "busy_entry":
+				register(thread, "busy")
+			default:
+				register(thread, "idle")
+			}
+			if tc.name != "never_used" {
+				maintenanceTestWrite(t, transcript(thread), []byte("{}\n"), 0o600)
+			}
+			switch tc.name {
+			case "open_schedule":
+				// The last turn ended two hours ago and left a wake-up.
+				record("turn_succeeded", "", thread, 2*time.Hour)
+			case "began_unused":
+				record("session_start", store.HarnessClearStart, thread, 2*time.Hour)
+			default:
+				// The status line repaints on a timer: not an activity.
+				record("heartbeat", "", thread, 0)
+			}
+			if tc.name != "young" {
+				time.Sleep(restartAloneAfter + 150*time.Millisecond)
+			}
+			// The hooks of the harness run in other processes. They commit
+			// after the Worker releases the store's write lock.
+			var hooks sync.WaitGroup
+			t.Cleanup(hooks.Wait)
+			host.afterClear = func() {
+				if tc.name == "same_conversation" {
+					return
+				}
+				register(next, "idle")
+				// Claude Code writes the command it ran into the new
+				// conversation's transcript.
+				maintenanceTestWrite(t, transcript(next), []byte("{}\n"), 0o600)
+				switch tc.name {
+				case "hook_reports":
+					hooks.Go(func() { record("session_start", store.HarnessClearStart, next, 0) })
+				case "other_event":
+					// Its hooks do report, and not a clear.
+					hooks.Go(func() { record("session_start", "", next, 0) })
+				}
+			}
+			got := contextClearTestCall(t, ex, owner, a)
+			if got.Status != tc.wanted {
+				t.Fatalf("result = %q, want %q", got.Status, tc.wanted)
+			}
+			assertMaintenanceFixtureFile(t, filepath.Join(home, "clear.fixture"), tc.cleared, "/clear\n")
+			receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, usageContextClearKey(a.Monitor.SessionID))
+			if err != nil {
+				t.Fatal(err)
+			}
+			began := ""
+			if tc.wanted == "cleared" {
+				began = ops.UsageID("claude-state-session", grant, next)
+			}
+			if !tc.cleared && receipt != (store.UsageMaintenanceReceipt{}) ||
+				tc.cleared && (receipt.Phase != tc.wanted || receipt.Conversation != ops.UsageID("claude-state-session", grant, thread) || receipt.Cleared != began) {
+				t.Fatalf("local record = %+v", receipt)
+			}
+			if tc.wanted != "cleared" {
+				return
+			}
+			// What the clear began is left alone while nobody uses it, and
+			// cleared again after it was used.
+			time.Sleep(restartAloneAfter + 150*time.Millisecond)
+			a.AttemptID = ops.NewUUIDv7()
+			if again := contextClearTestCall(t, ex, owner, a); again.Status != "fresh" {
+				t.Fatalf("second attempt on the new conversation = %q", again.Status)
+			}
+			assertMaintenanceFixtureFile(t, filepath.Join(home, "clear.fixture"), true, "/clear\n")
+			if tc.name != "silent" {
+				return
+			}
+			used := time.Now().Add(2 * time.Minute)
+			if err := os.Chtimes(transcript(next), used, used); err != nil {
+				t.Fatal(err)
+			}
+			host.afterClear = func() { register(thread, "idle") }
+			a.AttemptID = ops.NewUUIDv7()
+			if again := contextClearTestCall(t, ex, owner, a); again.Status != "cleared" {
+				t.Fatalf("attempt after the conversation was used = %q", again.Status)
+			}
+		})
+	}
+}

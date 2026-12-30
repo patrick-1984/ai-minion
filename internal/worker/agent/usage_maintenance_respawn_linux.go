@@ -428,8 +428,11 @@ func shellCommands(script string) ([][]string, bool) {
 // the start command with that conversation in place of the old one, and
 // that command becomes the pane's start command. Empty: the start command
 // runs as it is. keeps names the model and effort the start command has to
-// name as well (after Claude Code's exit command); zero leaves them.
-func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original monitorSession, plan paneRespawn, resume string, keeps claudeStartOptions, unlock func()) ops.UsageMaintenanceResult {
+// name as well; zero leaves them. respawns is false when a start by tmux
+// could give the session another permission mode, model or effort: then only
+// a restart in place is confirmed, and a pane left at its shell stays there
+// with an uncertain result.
+func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original monitorSession, plan paneRespawn, resume string, keeps claudeStartOptions, respawns bool, unlock func()) ops.UsageMaintenanceResult {
 	r := m.receipt
 	uncertain := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: r.Running, AvailableVersion: r.Available}
 	host, hostOK := original.starts.(paneRespawnHost)
@@ -437,7 +440,7 @@ func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original 
 	if resume == "" {
 		resume = plan.id
 	}
-	if resume != plan.id || keeps != (claudeStartOptions{}) {
+	if respawns && (resume != plan.id || keeps != (claudeStartOptions{})) {
 		words, ok := plan.restarting("claude", resume, keeps, claudeResumeOf)
 		if _, replaces := original.starts.(paneReplaceHost); !ok || words != nil && !replaces {
 			return uncertain
@@ -464,6 +467,9 @@ func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original 
 			return uncertain
 		}
 		if agentdetect.ProcessBirth(original.process.pid) != original.process.birth && paneStartFinished(wait, plan) {
+			if !respawns {
+				return uncertain
+			}
 			break
 		}
 		select {

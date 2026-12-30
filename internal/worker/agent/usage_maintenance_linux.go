@@ -586,6 +586,26 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	// conversation that was never used has nothing to resume: Claude Code
 	// would end with "No conversation found" and leave the terminal at a
 	// shell. So nothing is typed before its transcript is seen.
+	// Claude Code's own /restart may still end in the shell of a pane that
+	// tmux can start again. That start is under the rules of the exit: the
+	// mode on the screen, the session's own model and effort. Where they are
+	// not all known, only a restart in place counts.
+	fallback := func(screen ops.Screen, row int, install claudeMaintenanceProcess) (claudeStartOptions, bool) {
+		if !isWrapped || offer == "" {
+			return keeps, isWrapped
+		}
+		shown, ok := claudeStatusOptions(screen, row)
+		if !ok || !startsInMode(install) {
+			return claudeStartOptions{}, false
+		}
+		words, ok := wrapped.restarting("claude", held, shown, claudeResumeOf)
+		if _, replaces := current.starts.(paneReplaceHost); !ok || words != nil && !replaces {
+			return claudeStartOptions{}, false
+		}
+		return shown, true
+	}
+	var again claudeStartOptions
+	respawns := false
 	resumable := func(install claudeMaintenanceProcess) bool {
 		return claudeTranscript(install.profile, install.cwd, held)
 	}
@@ -687,6 +707,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 				return false
 			}
 		}
+		again, respawns = fallback(screen, now.cursor.Row, checkedInstall)
 		if offer != "" {
 			return true
 		}
@@ -727,7 +748,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		return result
 	}
 	if isWrapped {
-		return m.finishWrappedClaude(ctx, current, wrapped, target.respawn, keeps, unlock)
+		return m.finishWrappedClaude(ctx, current, wrapped, target.respawn, again, respawns, unlock)
 	}
 	if typed {
 		return m.finishFreshClaude(ctx, current, started, line, unlock)

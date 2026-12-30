@@ -135,6 +135,11 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 		{"apostrophe_dir", "unsupported", "launch_config"},
 		{"busy_shell", "uncertain", ""},
 		{"stuck", "uncertain", ""},
+		// Claude left after its own restart command, and the start command
+		// would give another mode than the screen showed, or the session's
+		// model and effort are not known: tmux does not start it.
+		{"left_mode_unknown", "uncertain", ""},
+		{"left_status_unknown", "uncertain", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			thread := "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
@@ -144,6 +149,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			exits := strings.HasSuffix(tc.name, "exits")
 			leaves := strings.HasSuffix(tc.name, "leaves") || exits
 			late := strings.HasPrefix(tc.name, "late_")
+			// The start by tmux gives the mode the screen shows.
+			sameMode := leaves && tc.name != "no_offer_mode_equal_exits" || tc.name == "fast_exit" || tc.name == "left_status_unknown"
 			if alone && tc.name != "alone_young" {
 				// The fixture process is a moment old, not an hour.
 				previous := restartAloneAfter
@@ -176,7 +183,7 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 			launcher := filepath.Join(home, ".local", "bin", "claude")
 			versions := filepath.Join(home, ".local", "share", "claude", "versions")
 			settings := `{"statusLine":{"command":"minion _claude-export"}}`
-			if strings.HasSuffix(tc.name, "exits") && tc.name != "no_offer_mode_equal_exits" {
+			if sameMode {
 				// The mode a start without the option gives is configured.
 				settings = `{"statusLine":{"command":"minion _claude-export"},"permissions":{"defaultMode":"auto"}}`
 			}
@@ -220,10 +227,10 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				kept = "haiku"
 				maintenanceTestWrite(t, filepath.Join(home, "status-row.fixture"), []byte("  Haiku 5.5 medium · project"), 0o600)
 			}
-			if tc.name == "no_offer_status_unknown" {
+			if tc.name == "no_offer_status_unknown" || tc.name == "left_status_unknown" {
 				maintenanceTestWrite(t, filepath.Join(home, "status-row.fixture"), []byte("  Opus 5.5 (1M context) medium · project"), 0o600)
 			}
-			if exits || tc.name == "no_offer_status_unknown" || tc.name == "no_offer_command_fixed" {
+			if exits || sameMode || tc.name == "no_offer_status_unknown" || tc.name == "no_offer_command_fixed" {
 				// This layout has the status row and shows "auto mode on".
 				maintenanceTestWrite(t, filepath.Join(home, "layout-2135.fixture"), nil, 0o600)
 			}
@@ -235,7 +242,8 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 				maintenanceTestWrite(t, filepath.Join(home, "claude-swap.fixture"), []byte("ebcf1a65-b9f8-4656-8ca0-646e581ff55b"), 0o600)
 			case "layout_2135":
 				maintenanceTestWrite(t, filepath.Join(home, "layout-2135.fixture"), nil, 0o600)
-			case "leaves", "fast_exit", "cleared_leaves", "alone_leaves", "alone_cleared_leaves", "alone_cleared_line_leaves", "late_respawned_leaves":
+			case "leaves", "fast_exit", "cleared_leaves", "alone_leaves", "alone_cleared_leaves", "alone_cleared_line_leaves", "late_respawned_leaves",
+				"left_mode_unknown", "left_status_unknown":
 				maintenanceTestWrite(t, filepath.Join(home, "restart-exits.fixture"), nil, 0o600)
 			case "late_retry", "late_stuck":
 				// The first restart is typed and does nothing.
@@ -517,6 +525,14 @@ func TestUsageMaintenanceClaudeWrappedPane(t *testing.T) {
 					t.Fatalf("the pane was respawned over a shell that runs a program (pane pid %q)", out)
 				}
 				assertMaintenanceFixtureFile(t, filepath.Join(home, "restart.fixture"), true, "/restart\n")
+				return
+			}
+			if strings.HasPrefix(tc.name, "left_") {
+				out, err := srv.Tmux("display-message", "-p", "-t", pane, "#{pane_pid}")
+				raw, _ := os.ReadFile(filepath.Join(home, "claude-start.fixture"))
+				if err != nil || strings.TrimSpace(out) != fmt.Sprint(before.pane.PID) || strings.Contains(string(raw), "@"+maintenanceClaudeNew) {
+					t.Fatalf("tmux started the session again (pane pid %q, starts %q)", out, raw)
+				}
 				return
 			}
 			_, after := maintenanceTestTarget(t, ex, workerID, "claude", "Anthropic", "maintenance")

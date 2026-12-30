@@ -18,13 +18,14 @@ const (
 	// usageContextClearIdle is the minimum time without lifecycle activity
 	// (turn, task, subagent, dialog or idle notice) in the conversation.
 	usageContextClearIdle = ops.UsageContextClearIdle
-	// usageContextClearConfirm bounds the wait for the new conversation
-	// after the clear command. A later observation cannot turn the outcome
-	// into a success: the attempt stays uncertain.
-	usageContextClearConfirm = 10 * time.Second
 	// usageContextClearCommand is the only text this operation types.
 	usageContextClearCommand = "/clear"
 )
+
+// usageContextClearConfirm bounds the wait for the new conversation after
+// the clear command. A later observation cannot turn the outcome into a
+// success: the attempt stays uncertain. A variable for the tests only.
+var usageContextClearConfirm = 10 * time.Second
 
 // usageContextClearState adds the store's write lock, held across the final
 // checks and the keys.
