@@ -563,14 +563,43 @@ func (h *Host) sendGuarded(ctx context.Context, tgt, predicate, command, what st
 // be literal words (term.LiteralLineValid); the caller builds it from a
 // verified launcher and options. A refusal sends nothing.
 func (h *Host) ResumeUsageMonitorShell(ctx context.Context, shell term.PaneRef, sid, name, line string) error {
-	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) || line == "" || hasControl(line) ||
-		!term.LiteralLineValid(line) ||
-		checkPaneID(shell.ID) != nil || shell.Command == "" || hasControl(shell.Command) || shell.PID <= 0 {
+	if line == "" || hasControl(line) || !term.LiteralLineValid(line) {
 		return term.ErrPaneChanged
+	}
+	_, predicate, err := h.monitorShellGuard(ctx, shell, sid, name)
+	if err != nil {
+		return err
+	}
+	return h.sendGuardedLine(ctx, shell, predicate, line, "harness start command")
+}
+
+// EmptyUsageMonitorShell presses Ctrl-U in the shell that
+// [Host.ResumeUsageMonitorShell] types into, under the same guards. At a
+// prompt it takes out what the editor already holds and nobody typed for this
+// (bash's Ctrl-O puts the next line of the history there); a question that
+// reads one key takes it instead of the first character of the line.
+func (h *Host) EmptyUsageMonitorShell(ctx context.Context, shell term.PaneRef, sid, name string) error {
+	tgt, predicate, err := h.monitorShellGuard(ctx, shell, sid, name)
+	if err != nil {
+		return err
+	}
+	quoted, err := quoteCommandArg(tgt)
+	if err != nil {
+		return err
+	}
+	return h.sendGuarded(ctx, tgt, predicate, "send-keys -t "+quoted+" C-u", "empty command line")
+}
+
+// monitorShellGuard is the target and the predicate for keys into the shell
+// that a monitored harness left.
+func (h *Host) monitorShellGuard(ctx context.Context, shell term.PaneRef, sid, name string) (string, string, error) {
+	if !h.UsageMonitorInputSupported() || sid == "" || name == "" || hasControl(name) ||
+		checkPaneID(shell.ID) != nil || shell.Command == "" || hasControl(shell.Command) || shell.PID <= 0 {
+		return "", "", term.ErrPaneChanged
 	}
 	tgt, err := h.paneTarget(shell)
 	if err != nil {
-		return err
+		return "", "", err
 	}
 	conditions := []string{
 		keepPredicate(shell), "#{==:#{session_id}," + formatEscape(sid) + "}",
@@ -578,8 +607,7 @@ func (h *Host) ResumeUsageMonitorShell(ctx context.Context, shell term.PaneRef, 
 		h.unattendedCondition(ctx, tgt), "#{==:#{window_linked},0}", "#{==:#{window_panes},1}", "#{==:#{session_windows},1}",
 		"#{==:#{window_active},1}", "#{==:#{pane_active},1}", "#{==:#{pane_in_mode},0}", "#{==:#{pane_synchronized},0}",
 	}
-	predicate := "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}"
-	return h.sendGuardedLine(ctx, shell, predicate, line, "harness start command")
+	return tgt, "#{==:" + strings.Join(conditions, "") + "," + strings.Repeat("1", len(conditions)) + "}", nil
 }
 
 // quoteLiteralArg quotes a value for a tmux command string like

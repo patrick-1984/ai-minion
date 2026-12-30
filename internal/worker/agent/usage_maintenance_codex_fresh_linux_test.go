@@ -99,6 +99,7 @@ else
 fi
 if [ -f "$HOME/busy-login.fixture" ]; then sleep 30; fi
 if [ -f "$HOME/asking-login.fixture" ]; then read -r answer; echo "read:<$answer>"; fi
+if [ -f "$HOME/key-login.fixture" ]; then read -rsn1 -p "Press any key"; fi
 `), 0o600)
 	saved := codexRestartQuiet
 	codexRestartQuiet = 200 * time.Millisecond
@@ -153,6 +154,8 @@ if [ -f "$HOME/asking-login.fixture" ]; then read -r answer; echo "read:<$answer
 	busy := start("codex-busy", `bash -lic 'codex'`)
 	asking := start("codex-asking", `bash -lic 'codex'`)
 	changed := start("codex-changed", `bash -lic 'codex'`)
+	start("codex-key", `bash -lic 'codex'`)
+	start("codex-job", `sleep 90 & bash -lic 'codex'`)
 	shell = "/bin/sh"
 	start("codex-sh-login", `bash -lic 'codex'`)
 
@@ -168,6 +171,13 @@ if [ -f "$HOME/asking-login.fixture" ]; then read -r answer; echo "read:<$answer
 	a, _ := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-sh-login")
 	if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "installed" || got.Reason != "wait_start_shape" || quits() != 0 {
 		t.Fatalf("login shell without a line editor = %+v (quits %d)", got, quits())
+	}
+
+	// A background job of the start script stays with the login shell, which
+	// would then get nothing typed: Codex is not asked to leave.
+	a, _ = maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-job")
+	if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "installed" || got.Reason != "wait_activity" || quits() != 0 {
+		t.Fatalf("shell with a background job = %+v (quits %d)", got, quits())
 	}
 
 	// The documented shape end to end.
@@ -278,6 +288,18 @@ if [ -f "$HOME/asking-login.fixture" ]; then read -r answer; echo "read:<$answer
 		t.Fatal(err)
 	}
 
+	// The login shell waits for any key: it does not get the first character
+	// of the start command, which then runs as a whole.
+	maintenanceTestWrite(t, filepath.Join(home, "key-login.fixture"), nil, 0o600)
+	call("codex-key")
+	if last := starts(); quits() != 5 || len(last) != count+1 || last[count] != "-m gpt-6.2-sol resume "+codexRestartConversation+" @"+available {
+		t.Fatalf("shell that waits for a key: quits %d, starts %q", quits(), last)
+	}
+	count++
+	if err := os.Remove(filepath.Join(home, "key-login.fixture")); err != nil {
+		t.Fatal(err)
+	}
+
 	// The user's shell function gives Codex another model now than the
 	// process that was stopped had: that is not the restart of the receipt,
 	// neither at once nor for a later attempt.
@@ -285,7 +307,7 @@ if [ -f "$HOME/asking-login.fixture" ]; then read -r answer; echo "read:<$answer
 	a, _ = maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-changed")
 	for range 2 {
 		a.AttemptID, a.Monitor.ExpiresAt = ops.NewUUIDv7(), time.Now().Add(45*time.Second).UnixMilli()
-		if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "uncertain" || got.Binding != "" || quits() != 5 || len(starts()) != count+1 {
+		if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "uncertain" || got.Binding != "" || quits() != 6 || len(starts()) != count+1 {
 			t.Fatalf("restart with another model = %+v (quits %d, starts %q)", got, quits(), starts())
 		}
 	}

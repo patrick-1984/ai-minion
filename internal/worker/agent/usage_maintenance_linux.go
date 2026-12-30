@@ -148,7 +148,7 @@ type usageMaintenanceRun struct {
 // time must not leave its terminal at a shell. The owner, the pause, the
 // sharing and the enrollment still decide every step.
 func (m *usageMaintenanceRun) finishing(ctx context.Context) (context.Context, context.CancelFunc) {
-	least, until := time.Now().Add(harnessRestartExit+harnessShellReady+harnessRespawnConfirmMin+3*time.Second), time.Time{}
+	least, until := time.Now().Add(harnessRestartExit+2*harnessShellReady+harnessRespawnConfirmMin+3*time.Second), time.Time{}
 	if deadline, ok := ctx.Deadline(); ok {
 		until = deadline
 	}
@@ -406,7 +406,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		started, startWait = claudeShellStart(ctx, original)
 		isFresh = startWait == ""
 	}
-	if deadline, _ := ctx.Deadline(); (isWrapped || isFresh) && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirmMin+5*time.Second {
+	if deadline, _ := ctx.Deadline(); (isWrapped || isFresh) && time.Until(deadline) < harnessRestartLeast+harnessRespawnConfirmMin+5*time.Second {
 		return result
 	}
 	unlock, err := m.executor.locks.Lock(ctx, PaneKey(original.pane.ID), 0)

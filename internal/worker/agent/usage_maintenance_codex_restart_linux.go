@@ -32,9 +32,10 @@ const (
 	// codexRestartIdle is the shortest time without lifecycle activity
 	// (a turn start or end, a session start) before a restart.
 	codexRestartIdle = 2 * time.Minute
-	// harnessRestartExit bounds the wait for a harness to leave after its
-	// exit command.
-	harnessRestartExit = 5 * time.Second
+	// harnessRestartLeast is the time a request must leave for the exit when
+	// it starts. Once the harness was asked to leave, the Worker takes the
+	// time it needs (finishing).
+	harnessRestartLeast = 5 * time.Second
 	// codexRestartConfirm bounds the wait for the resumed conversation.
 	codexRestartConfirm = 10 * time.Second
 	// harnessRespawnConfirmMin is the least time a request must leave for
@@ -48,6 +49,7 @@ type codexRestartHost interface {
 	usageMonitorHost
 	QuitUsageMonitor(context.Context, term.PaneRef, string, string, ops.Cursor, string) error
 	ResumeUsageMonitorShell(context.Context, term.PaneRef, string, string, string) error
+	EmptyUsageMonitorShell(context.Context, term.PaneRef, string, string) error
 	UsageMonitorStart(context.Context, term.PaneRef) (string, string, bool)
 	RespawnUsageMonitor(context.Context, term.PaneRef, string, string, string, string) error
 }
@@ -101,6 +103,12 @@ func respawnConfirmWindow(ctx context.Context) time.Duration {
 	}
 	return max(window, min(harnessRespawnConfirm, harnessRespawnConfirmMin))
 }
+
+// harnessRestartExit bounds the wait for a harness to leave after its exit
+// command. It ends its own work first (the hooks for the end of a session, a
+// busy host): giving up early would leave the terminal at a shell that nothing
+// starts again. Tests shorten it.
+var harnessRestartExit = 30 * time.Second
 
 // harnessShellReady bounds the wait, once the harness left, for what it
 // leaves in the terminal: the end of a start script, a login shell that first
@@ -373,6 +381,9 @@ func (m *usageMaintenanceRun) planCodexRestart(ctx context.Context, current moni
 		plan.args[slices.Index(args, resumed)] = plan.conversation
 	default:
 		return refuse("lineage")
+	}
+	if !plan.respawn && shellRunsMore(lineage) {
+		return refuse("wait_activity")
 	}
 	plan.native = ops.UsageID("codex-thread", m.grant, plan.conversation)
 	evidence, wait := m.codexIdleEvidence(ctx, current, plan.native, plan.conversation)
@@ -941,7 +952,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	if !m.executor.monitorUnattended(ctx, original) {
 		return m.waiting(result, "wait_typing")
 	}
-	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < harnessRestartExit+codexRestartConfirm+5*time.Second {
+	if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) < harnessRestartLeast+codexRestartConfirm+5*time.Second {
 		return result
 	}
 	inst := codexHarnessInstallation(c, "")
@@ -971,7 +982,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	if !shared(ctx, original.session.Name) {
 		return m.waiting(result, "wait_shared")
 	}
-	if deadline, _ := ctx.Deadline(); plan.respawn && time.Until(deadline) < harnessRestartExit+harnessRespawnConfirmMin+5*time.Second {
+	if deadline, _ := ctx.Deadline(); plan.respawn && time.Until(deadline) < harnessRestartLeast+harnessRespawnConfirmMin+5*time.Second {
 		return result
 	}
 	unlock, err := m.executor.locks.Lock(ctx, PaneKey(original.pane.ID), 0)
@@ -1082,6 +1093,10 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		// Codex did not leave: nothing more is sent.
 		return result
 	}
+	if !plan.respawn && !emptyShellLine(ctx, host, holder, plan.shell, checked.session, func() bool { return shared(ctx, checked.session.Name) },
+		func() bool { return m.codexShellReady(ctx, plan) }) {
+		return result
+	}
 	release, err = holder.HoldWrites(ctx)
 	if err != nil {
 		return result
@@ -1134,6 +1149,46 @@ func (m *usageMaintenanceRun) awaitCodexExit(ctx context.Context, original monit
 	return false
 }
 
+// emptyShellLine empties the command line of a shell that waits at its prompt
+// before the start command is typed into it, and waits until the shell is
+// there again: a question that took the key for its answer goes on first.
+// allowed is asked under the store's write lock, like for every key.
+func emptyShellLine(ctx context.Context, host interface {
+	EmptyUsageMonitorShell(context.Context, term.PaneRef, string, string) error
+}, holder interface {
+	HoldWrites(context.Context) (func(), error)
+}, shell term.PaneRef, session term.Session, allowed, ready func() bool) bool {
+	release, err := holder.HoldWrites(ctx)
+	if err != nil {
+		return false
+	}
+	if !allowed() || !ready() {
+		release()
+		return false
+	}
+	err = host.EmptyUsageMonitorShell(ctx, shell, session.HostID, session.Name)
+	release()
+	if err != nil {
+		return false
+	}
+	const settled = 3
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for calm, until := 0, time.Now().Add(harnessShellReady); time.Now().Before(until); {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-tick.C:
+		}
+		if !ready() {
+			calm = 0
+		} else if calm++; calm == settled {
+			return true
+		}
+	}
+	return false
+}
+
 // codexShellReady: what Codex left in the pane can start it again. The
 // start script of a respawn plan has finished; otherwise the shell waits
 // (shellWaiting) and its terminal is in the mode of a line editor
@@ -1160,9 +1215,27 @@ func shellWaiting(ctx context.Context, plan codexRestartPlan) bool {
 	if err != nil || len(lineage) != 1 || !lineage[0].Foreground() || !lineage[0].Running() || !shellInteractive(lineage[0].Args) {
 		return false
 	}
-	pid := strconv.Itoa(plan.shell.PID)
+	children, ok := shellChildren(plan.shell.PID)
+	return ok && len(children) == 0
+}
+
+// shellChildren are the process ids of a shell's children.
+func shellChildren(shell int) ([]string, bool) {
+	pid := strconv.Itoa(shell)
 	children, err := os.ReadFile(filepath.Join(procRoot, pid, "task", pid, "children"))
-	return err == nil && strings.TrimSpace(string(children)) == ""
+	return strings.Fields(string(children)), err == nil
+}
+
+// shellRunsMore: the pane's shell has another child than the one that leads
+// to the harness, a background job for example. It would still be there after
+// the harness left, and shellWaiting then types nothing: the restart has to
+// wait before the exit, not after it.
+func shellRunsMore(lineage []agentdetect.Proc) bool {
+	if len(lineage) < 2 {
+		return true
+	}
+	children, ok := shellChildren(lineage[len(lineage)-1].PID)
+	return !ok || len(children) != 1 || children[0] != strconv.Itoa(lineage[len(lineage)-2].PID)
 }
 
 // confirmCodexResume accepts only the new process of the same verified

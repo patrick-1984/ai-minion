@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -34,6 +35,13 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 		{"hook_reports", "cleared", true},
 		{"silent", "cleared", true},
 		{"never_used", "cleared", true},
+		{"began_without_transcript", "cleared", true},
+		// Nothing tells whether it was used: its events are gone, and Claude
+		// Code last changed its status long after the start.
+		{"unknown_without_transcript", "needs_turn", false},
+		// Its events are recent and complete, its transcript is not there.
+		{"turn_without_transcript", "needs_turn", false},
+		{"turn_unreadable", "needs_turn", false},
 		// What was said cannot be opened again, or may not be.
 		{"unreadable", "needs_turn", false},
 		{"used_without_transcript", "needs_turn", false},
@@ -90,8 +98,8 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 				t.Helper()
 				_, started, _ := cutLast(current.process.birth, ":")
 				maintenanceTestWrite(t, filepath.Join(profile, "sessions", fmt.Sprint(current.process.pid)+".json"),
-					fmt.Appendf(nil, `{"pid":%d,"sessionId":%q,"procStart":%q,"version":%q,"status":%q}`,
-						current.process.pid, id, started, maintenanceClaudeOld, status), 0o600)
+					fmt.Appendf(nil, `{"pid":%d,"sessionId":%q,"procStart":%q,"version":%q,"status":%q,"startedAt":1000000,"statusUpdatedAt":%d}`,
+						current.process.pid, id, started, maintenanceClaudeOld, status, map[bool]int{true: 1000733, false: 9000000}[tc.name == "never_used"]), 0o600)
 			}
 			record := func(kind, entity, conversation string, ago time.Duration) {
 				t.Helper()
@@ -99,7 +107,7 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 					Created: current.session.Created.Unix(), ProcessPID: current.process.pid, ProcessBirth: current.process.birth,
 					NativeID: ops.UsageID("claude-state-session", grant, conversation), At: time.Now(), Kind: kind, Entity: entity}
 				if kind == "turn_succeeded" {
-					event.Registry, event.SchedulesKnown, event.PendingSchedules = map[string]string{}, true, true
+					event.Registry, event.SchedulesKnown, event.PendingSchedules = map[string]string{}, true, strings.Contains(tc.name, "schedule")
 				}
 				if err := state.RecordHarnessEvent(context.Background(), grant, event); err != nil {
 					t.Error(err)
@@ -119,17 +127,19 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 				register(thread, "idle")
 			}
 			switch tc.name {
-			case "never_used", "used_without_transcript":
+			case "never_used", "used_without_transcript", "began_without_transcript", "unknown_without_transcript", "turn_without_transcript":
 			case "moved":
 				maintenanceTestWrite(t, filepath.Join(profile, "projects", "-elsewhere", thread+".jsonl"), []byte("{}\n"), 0o600)
 			default:
 				maintenanceTestWrite(t, transcript(thread), []byte("{}\n"), 0o600)
 			}
 			switch tc.name {
-			case "unreadable":
+			case "unreadable", "turn_unreadable":
 				if err := os.Chmod(transcript(thread), 0); err != nil {
 					t.Fatal(err)
 				}
+			case "began_without_transcript":
+				record("session_start", "", thread, 2*time.Hour)
 			case "used_without_transcript":
 				record("turn_start", "", thread, 0)
 				record("turn_end", "", thread, 2*time.Hour)
@@ -144,6 +154,17 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 			default:
 				// The status line repaints on a timer: not an activity.
 				record("heartbeat", "", thread, 0)
+			}
+			switch tc.name {
+			case "turn_without_transcript", "turn_unreadable":
+				// The turn ended eleven minutes ago, the status line still
+				// reports: the ordinary evidence.
+				if _, err := state.DB().ExecContext(t.Context(), `DELETE FROM harness_events`); err != nil {
+					t.Fatal(err)
+				}
+				record("turn_start", "", thread, 0)
+				record("turn_succeeded", "", thread, 0)
+				record("heartbeat", "", thread, usageContextClearIdle+time.Minute)
 			}
 			if tc.name != "young" {
 				time.Sleep(restartAloneAfter + 150*time.Millisecond)

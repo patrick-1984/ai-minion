@@ -49,6 +49,7 @@ type claudeFreshStart struct {
 // left.
 type claudeShellHost interface {
 	ResumeUsageMonitorShell(context.Context, term.PaneRef, string, string, string) error
+	EmptyUsageMonitorShell(context.Context, term.PaneRef, string, string) error
 }
 
 // claudeFreshPane accepts a Claude Code whose pane was started by a script
@@ -134,10 +135,16 @@ func claudeFreshPane(ctx context.Context, current monitorSession) (claudeFreshSt
 // Code again after its exit command: a fresh-start pane (claudeFreshPane) or
 // a plain shell (claudePlainPane). The waiting code tells why there is none.
 func claudeShellStart(ctx context.Context, current monitorSession) (claudeFreshStart, string) {
-	if start, ok := claudeFreshPane(ctx, current); ok {
-		return start, ""
+	start, wait := claudeFreshStart{}, ""
+	if fresh, ok := claudeFreshPane(ctx, current); ok {
+		start = fresh
+	} else if start, wait = claudePlainPane(ctx, current); wait != "" {
+		return claudeFreshStart{}, wait
 	}
-	return claudePlainPane(ctx, current)
+	if shellRunsMore(maintenanceForegroundLineage(ctx, current)) {
+		return claudeFreshStart{}, "wait_activity"
+	}
+	return start, ""
 }
 
 // claudePlainPane accepts a Claude Code that the pane's own interactive
@@ -230,7 +237,7 @@ func shellEnvironment(process, shell int) (string, bool) {
 	if !ok || !shellOK {
 		return "", false
 	}
-	words := []string{"env"}
+	var words []string
 	for _, name := range []string{"HOME", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR"} {
 		value, given := procEnvValue(runs, name), procEnvValue(starts, name)
 		switch {
@@ -241,10 +248,15 @@ func shellEnvironment(process, shell int) (string, bool) {
 			words = append(words, name+"="+value)
 		}
 	}
-	if len(words) == 1 {
+	if len(words) == 0 {
 		return "", true
 	}
-	return term.LiteralLine(words)
+	// The shell still finds the command the way the person's own line did, by
+	// an alias or a function. Only a value that must be quoted needs env.
+	if line, ok := term.ProfileAssignments(words); ok {
+		return line, true
+	}
+	return term.LiteralLine(append([]string{"env"}, words...))
 }
 
 // plainShellInvocation is the command line an interactive shell ran to
@@ -531,11 +543,16 @@ func (m *usageMaintenanceRun) finishFreshClaude(ctx context.Context, original mo
 		case <-tick.C:
 		}
 	}
+	allowed := func() bool { return m.check(ctx) == "" && m.ordinaryInput(ctx, original) && sameStart() }
+	ready := func() bool { return shellWaiting(ctx, start.waits()) && start.shellPrompt(ctx, m.host) }
+	if !emptyShellLine(ctx, host, holder, start.shell, original.session, allowed, ready) {
+		return uncertain
+	}
 	release, err := holder.HoldWrites(ctx)
 	if err != nil {
 		return uncertain
 	}
-	if m.check(ctx) != "" || !m.ordinaryInput(ctx, original) || !shellWaiting(ctx, start.waits()) || !start.shellPrompt(ctx, m.host) || !sameStart() {
+	if !allowed() || !ready() {
 		release()
 		return uncertain
 	}

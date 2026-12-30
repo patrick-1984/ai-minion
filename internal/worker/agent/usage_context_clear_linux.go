@@ -256,9 +256,8 @@ const clearLeftAlone = "claude-registry"
 // registry alone. "fresh": nothing was said in it since it began, and it can
 // be resumed. A conversation without a transcript is not fresh in that
 // sense: Claude Code writes none before the first input, and cannot resume
-// it after an update. Its clear command counts as input and loses nothing.
-// That holds only while nothing says otherwise: a transcript that cannot be
-// read, or a turn recorded in a conversation without one, refuses.
+// it after an update. Its clear command counts as input and loses nothing,
+// when its events show that it was never used (recoverable).
 func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSession, now time.Time) (store.HarnessState, string) {
 	none := store.HarnessState{}
 	evidence, ok, err := r.state.MonitorHarnessState(ctx, found.session.Name, found.pane.ID, "claude", found.session.Created.Unix(), now)
@@ -281,6 +280,9 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 			// Claude Code itself does not call the session idle, or the
 			// events are behind the conversation it holds.
 			return none, "busy"
+		}
+		if known && !recoverable(transcript, registered.Untouched, evidence) {
+			return none, "needs_turn"
 		}
 		if !evidence.SessionStarted.IsZero() && !evidence.TurnSeen && evidence.State == ops.PaneStateStable &&
 			(!known || transcript != transcriptAbsent || untouched) {
@@ -307,14 +309,26 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 		return none, "unavailable"
 	}
 	seen = seen && old.NativeID == held && old.ProcessBirth == found.process.birth
-	if transcript == transcriptUnknown || transcript == transcriptAbsent && seen && old.TurnSeen {
-		// It was used, or may have been, and could not be opened again.
+	if !seen {
+		old = store.HarnessState{}
+	}
+	if !recoverable(transcript, registered.Untouched, old) {
 		return none, "needs_turn"
 	}
 	if transcript == transcriptPresent && seen && !old.SessionStarted.IsZero() && !old.TurnSeen {
 		return evidence, "fresh"
 	}
 	return evidence, ""
+}
+
+// recoverable: a clear loses nothing. The conversation has a transcript and
+// can be opened again, or it has none and was never used: Claude Code's own
+// registry shows an untouched process, or the events of the conversation its
+// beginning and no turn. A transcript that cannot be read, or a conversation
+// without one that nothing is known about, may have been used.
+func recoverable(transcript transcriptState, untouched bool, events store.HarnessState) bool {
+	return transcript == transcriptPresent ||
+		transcript == transcriptAbsent && !events.TurnSeen && (untouched || !events.SessionStarted.IsZero())
 }
 
 // clearedMark names a conversation together with its transcript as it stood
