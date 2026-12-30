@@ -296,6 +296,15 @@ The Worker SHALL prefer native reads. An optional Claude turn MUST use the verif
 
 <!-- transition {"id":"subscription-monitors.scheduled","from":"monitor.checking","to":"monitor.marked","actor":"worker","event":"check-activity","outcome":"defer","expect":{"ordinaryStateUnchanged":true,"scheduleBlocksInput":true},"source":["code:internal/worker/store/harness_state.go","op:worker_usage","feature:usage.monitor.v1"],"test":"internal/worker/store/harness_state_test.go::TestUsageMonitorSchedulesDoNotChangeOrdinaryState","via":["test"],"logs":[],"paths":["internal/cli/harness_claude.go","internal/worker/agent/usage_monitor.go"],"noLog":"The monitor stores a closed disposition. No terminal text or provider diagnostic is part of the monitor result."} -->
 
+#### Scenario: Keep evidence of open work until it is over
+
+- **WHEN** the last report of a conversation named a wake-up still to come or work running in the background, and the events of that day are removed
+- **THEN** the Worker keeps that report, and shows the open work to its idle checks, until a later report, another conversation or another process in the pane ends it. An open turn, dialog or planning item is not kept
+
+[Source](../../../internal/worker/store/harness_state.go) · [TestHarnessOpenWorkOutlivesTheJournal](../../../internal/worker/store/harness_state_test.go)
+
+<!-- transition {"id":"subscription-monitors.open-work-kept","from":"monitor.checking","to":"monitor.checking","actor":"worker","event":"prune-lifecycle-events","outcome":"open-work-kept","expect":{"pendingScheduleKept":true,"backgroundWorkKept":true,"resolvedWorkKept":false,"openTurnKept":false},"source":["code:internal/worker/store/harness_state.go","op:worker_usage","feature:usage.monitor.v1"],"test":"internal/worker/store/harness_state_test.go::TestHarnessOpenWorkOutlivesTheJournal","via":["test"],"logs":[],"paths":["internal/cli/harness_claude.go"],"noLog":"The fixture reads the projected state and the journal rows.","stay":"The next check reads the same evidence until a later report resolves it."} -->
+
 #### Scenario: Accept a silent but corroborated session
 
 - **WHEN** an idle session’s last complete hook and status line have aged past the quota freshness window

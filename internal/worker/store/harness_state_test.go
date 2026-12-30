@@ -204,6 +204,98 @@ func TestUsageMonitorSchedulesDoNotChangeOrdinaryState(t *testing.T) {
 	check(true, false)
 }
 
+// Lifecycle events are kept for a day. A wake-up or running background work
+// that the last report of a conversation named is kept until a later report
+// says otherwise, or another conversation or process takes the pane.
+func TestHarnessOpenWorkOutlivesTheJournal(t *testing.T) {
+	birth := agentdetect.ProcessBirth(os.Getpid())
+	if birth == "" {
+		t.Skip("process lifetime unavailable on this platform")
+	}
+	shell := map[string]string{ops.UsageID("entity", "shell"): "shell"}
+	type report struct {
+		ago            time.Duration
+		kind           string
+		registry       map[string]string
+		known, pending bool
+		native, birth  string
+		pane, entity   string
+	}
+	hour := time.Hour
+	for _, tc := range []struct {
+		name            string
+		events          []report
+		pending, active bool
+	}{
+		{"wake-up", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: map[string]string{}, known: true, pending: true}}, true, false},
+		{"wake-up of a subagent", []report{{ago: 72 * hour, kind: "turn_start"}, {ago: 71 * hour, kind: "subagent_end", entity: ops.UsageID("entity", "agent"), known: true, pending: true}}, true, false},
+		{"wake-up, then a report without schedules", []report{{ago: 72 * hour, kind: "turn_succeeded", known: true, pending: true},
+			{ago: 48 * hour, kind: "turn_succeeded", registry: map[string]string{}}}, true, false},
+		{"background shell", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true}}, false, true},
+		{"resolved", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true},
+			{ago: 48 * hour, kind: "turn_succeeded", registry: map[string]string{}, known: true}}, false, false},
+		{"at rest", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: map[string]string{}, known: true}}, false, false},
+		// Escape ends a turn without a report and a planning list has no
+		// end: neither may hold a session for good.
+		{"open turn and planning item", []report{{ago: 72 * hour, kind: "task_start", entity: ops.UsageID("entity", "plan")}, {ago: 71 * hour, kind: "turn_start"}}, false, false},
+		{"another conversation", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true, native: "left"},
+			{ago: 48 * hour, kind: "session_start"}}, false, false},
+		{"ended", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true}, {ago: 48 * hour, kind: "session_end"}}, false, false},
+		{"another process", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true, birth: "gone"}}, false, false},
+		{"another pane", []report{{ago: 72 * hour, kind: "turn_succeeded", registry: shell, known: true, pending: true, pane: "%2"}}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			st, en := limitsStore(t)
+			grant, err := st.UsageGrantID(ctx, en.WorkerID)
+			if err != nil || grant == "" {
+				t.Fatalf("no usage grant: %v", err)
+			}
+			now := time.Now()
+			created := now.Add(-96 * hour).Unix()
+			record := func(r report) {
+				t.Helper()
+				e := HarnessEvent{Session: "alone", Pane: "%1", Created: created, Harness: "claude", ProcessPID: os.Getpid(), ProcessBirth: birth,
+					NativeID: ops.UsageID("native"), At: now.Add(-r.ago), Kind: r.kind, Entity: r.entity, Registry: r.registry,
+					SchedulesKnown: r.known, PendingSchedules: r.pending}
+				if r.native != "" {
+					e.NativeID = ops.UsageID(r.native)
+				}
+				if r.birth != "" {
+					e.ProcessBirth = r.birth
+				}
+				if r.pane != "" {
+					e.Pane = r.pane
+				}
+				if err := st.RecordHarnessEvent(ctx, grant, e); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, r := range tc.events {
+				record(r)
+			}
+			// The status line goes on repainting with nobody there.
+			for range 3 {
+				record(report{kind: "heartbeat"})
+			}
+			got, _, err := st.MonitorHarnessStateRetained(ctx, "alone", "%1", "claude", created, now)
+			if err != nil || got.PendingSchedules != tc.pending || (got.State == ops.PaneStateBusy) != tc.active || tc.active && got.Reason != "1 shell" {
+				t.Fatalf("retained state = %+v, %v; want pending=%t active=%t", got, err, tc.pending, tc.active)
+			}
+			if _, ok, err := st.MonitorHarnessState(ctx, "alone", "%1", "claude", created, now); err != nil || ok {
+				t.Fatalf("old evidence was taken for the current state: %t, %v", ok, err)
+			}
+			var kept int
+			if err := st.db.QueryRowContext(ctx, "SELECT count(*) FROM harness_events WHERE pane='%1' AND kind<>'heartbeat'").Scan(&kept); err != nil {
+				t.Fatal(err)
+			}
+			if want := tc.pending || tc.active; kept > 1 || (kept == 1) != want {
+				t.Fatalf("%d old events were kept", kept)
+			}
+		})
+	}
+}
+
 func TestHarnessJournalConsentRestartAndPaneGeneration(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()
