@@ -33,11 +33,16 @@ func RecordNative(previous []NativeWindow, raw ops.UsageAccount, checkedAt int64
 	out := make([]NativeWindow, 0, len(raw.Windows))
 windows:
 	for _, w := range raw.Windows {
-		if w.Period != "rolling" || !w.InMeasuredCycle(checkedAt, checkedAt) ||
-			w.MeasuredAt != 0 && w.MeasuredAt != checkedAt {
+		// The provider's own date, when the reply carries one. Without it
+		// the time of the check stands in, and a repeat may be a cached one.
+		at, dated := checkedAt, w.MeasuredAt > 0
+		if dated {
+			at = w.MeasuredAt
+		}
+		if w.Period != "rolling" || at > checkedAt || !w.InMeasuredCycle(at, checkedAt) {
 			continue
 		}
-		point := Point{At: checkedAt, Used: *w.UsedPercent, NativeRepeat: new(false)}
+		point := Point{At: at, Used: *w.UsedPercent, NativeRepeat: new(false)}
 		series := NativeWindow{
 			AccountID: raw.ID, Plan: raw.Plan, Scope: w.Scope, Unit: w.Unit, Period: w.Period,
 			Duration: *w.DurationMS, Reset: *w.ResetsAt, Points: []Point{point},
@@ -47,11 +52,18 @@ windows:
 				continue
 			}
 			last := n.Points[len(n.Points)-1]
-			if last.At >= checkedAt || last.Used > point.Used {
+			switch {
+			case last.At >= checkedAt:
 				continue windows
+			case dated && last.At >= at:
+				// The same or an earlier answer again adds no point.
+				series.Points = n.Points
+			case last.Used > point.Used:
+				// A corrected balance begins a new history.
+			default:
+				point.NativeRepeat = new(!dated && last.Used == point.Used)
+				series.Points = checkpoints(n.Points, last, point)
 			}
-			point.NativeRepeat = new(last.Used == point.Used)
-			series.Points = checkpoints(n.Points, last, point)
 			break
 		}
 		out = append(out, series)

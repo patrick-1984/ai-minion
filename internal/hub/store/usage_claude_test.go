@@ -538,3 +538,120 @@ func TestClaudeLegacyUnavailableCollectorRecoversOnCurrentInventory(t *testing.T
 		})
 	}
 }
+
+// The amount a session displayed before the provider corrected it stayed on
+// the Hub until the weekly reset: 31% used was shown as 69% available while
+// the account itself said 21% used.
+func TestClaudeCorrectedBalanceReplacesTheOldOne(t *testing.T) {
+	for _, dated := range []bool{false, true} {
+		t.Run(map[bool]string{false: "Worker without provider dates", true: "provider dates"}[dated], func(t *testing.T) {
+			s := openTest(t)
+			ctx := t.Context()
+			now, a, session := nativeCheckAccountFixture()
+			w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-corrected", 1), OwnerID: "usage-corrected", Online: true}
+			peer := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-corrected-peer", 2), OwnerID: "usage-corrected-peer", Online: true}
+			const week = 7 * 24 * time.Hour
+			reset := time.UnixMilli(*a.Windows[1].ResetsAt)
+			a.Windows = []ops.UsageWindow{limitWindow(week, 31, reset)}
+			seedNativeCheckAccount(t, s, w, now, a, session)
+			// The same old amount, displayed by an idle session elsewhere.
+			seedNativeCheckAccount(t, s, peer, now.Add(24*time.Minute), a, session)
+			poll := func(at time.Time, used float64) {
+				t.Helper()
+				lease := claimNativeCheck(t, s, w, a.ID, at)
+				reply := a
+				reply.Windows, reply.ObservedAt = []ops.UsageWindow{limitWindow(week, used, reset)}, at.UnixMilli()
+				if dated {
+					reply.Windows[0].MeasuredAt = at.Add(-2 * time.Second).UnixMilli()
+				}
+				if err := s.CompleteUsagePoll(t.Context(), lease, &reply, "ready", 0, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			check := func(at time.Time, used float64, measured time.Time) {
+				t.Helper()
+				if dated {
+					measured = measured.Add(-2 * time.Second)
+				}
+				workers := []ops.WorkerInfo{w, peer}
+				got, err := s.ReadUsage(ctx, workers, w.OwnerID, ops.UsageListArgs{Section: "accounts"}, at)
+				if err != nil || len(got.Accounts) != 1 || len(got.Accounts[0].Windows) != 1 {
+					t.Fatalf("%+v, %v", got.Accounts, err)
+				}
+				row := got.Accounts[0]
+				if v := *row.Windows[0].UsedPercent; v != used || row.WindowInsights[0].MeasuredAt != measured.UnixMilli() {
+					t.Fatalf("shown %v%% used of %d, want %v%% of %d", v, row.WindowInsights[0].MeasuredAt, used, measured.UnixMilli())
+				}
+				view, err := s.ReadUsage(ctx, workers, w.OwnerID, ops.UsageListArgs{Section: "overview"}, at)
+				if err != nil || len(view.Overview.Groups) != 1 || view.Overview.Groups[0].MeanUsedPercent == nil || *view.Overview.Groups[0].MeanUsedPercent != used {
+					t.Fatalf("overview: %+v, %v", view.Overview, err)
+				}
+				pairs := []usageSourcePair{{a.ID, w.ID}, {a.ID, peer.ID}}
+				back, err := readUsageAccounts(ctx, s.db, pairs)
+				if err != nil || len(back) != 1 || *back[0].Windows[0].UsedPercent != used {
+					t.Fatalf("readback: %+v, %v", back, err)
+				}
+			}
+			at := now.Add(26 * time.Minute)
+			poll(at, 21)
+			check(at, 21, at)
+			// The idle sessions go on displaying the old amount.
+			line := a
+			line.Source, line.SourceSessionID, line.TimeSource = "claude-statusline", session.ID, ""
+			saveInsightReport(t, s, w, at.Add(time.Minute), []ops.UsageSession{session}, line)
+			saveInsightReport(t, s, peer, at.Add(2*time.Minute), []ops.UsageSession{session}, line)
+			check(at.Add(2*time.Minute), 21, at)
+			// An unchanged amount is a new measurement once the provider dates it.
+			again := at.Add(6 * time.Minute)
+			poll(again, 21)
+			if dated {
+				check(again, 21, again)
+			} else {
+				check(again, 21, at)
+			}
+			last := again.Add(6 * time.Minute)
+			poll(last, 23)
+			check(last, 23, last)
+		})
+	}
+}
+
+// A session that was chosen as the only source and has ended reports nothing
+// any more. It must not keep the account from its native reader for good.
+func TestClaudeEndedSourceSessionReturnsToTheNativeReader(t *testing.T) {
+	s := openTest(t)
+	now, a, session := nativeCheckAccountFixture()
+	w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-ended-source", 1), OwnerID: "usage-ended-source", Online: true}
+	live := session
+	live.ID, live.Name = ops.UsageID("another live session"), "another"
+	seedNativeCheckAccount(t, s, w, now, a, session)
+	saveInsightReport(t, s, w, now.Add(time.Second), []ops.UsageSession{session, live})
+	var stored string
+	if err := s.db.QueryRowContext(t.Context(), `SELECT id FROM usage_sessions WHERE worker_id=? AND json_extract(body,'$.name')=?`, w.ID, session.Name).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SetUsageCollector(t.Context(), []ops.WorkerInfo{w}, ops.UsageCollectorSetArgs{AccountID: a.ID, WorkerID: w.ID, SessionID: stored}); err != nil {
+		t.Fatal(err)
+	}
+	ended := now.Add(time.Hour)
+	claim := func(at time.Time) string {
+		t.Helper()
+		lease, err := s.ClaimUsagePollFor(t.Context(), w.ID, w.OwnerID, at, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return lease.ID
+	}
+	if claim(ended) != "" {
+		t.Fatal("a live chosen session lost its account")
+	}
+	if _, err := s.db.ExecContext(t.Context(), `UPDATE usage_sessions SET ended_at=? WHERE id=?`, ended.UnixMilli(), stored); err != nil {
+		t.Fatal(err)
+	}
+	if claim(ended.Add(time.Minute)) != "" {
+		t.Fatal("a short gap already gave the choice up")
+	}
+	if claim(ended.Add(16*time.Minute)) == "" {
+		t.Fatal("the account still waits for a session that has ended")
+	}
+}

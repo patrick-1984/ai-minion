@@ -411,8 +411,9 @@ func claudeMonitorQuotaUnmeasured(raw json.RawMessage, now time.Time) bool {
 	return json.Unmarshal(raw, &all) == nil && !claudeRunningWindow(all, now, 0)
 }
 
-// claudeRunningWindow reports whether a decoded value holds, at any depth, an
-// object with a share used and a reset that is still to come.
+// claudeRunningWindow reports whether a decoded value holds, at any depth, a
+// reset that is still to come or that cannot be read: a limit under any name
+// that may be running is a reason not to spend.
 func claudeRunningWindow(value any, now time.Time, depth int) bool {
 	if depth > 8 {
 		return true
@@ -421,17 +422,15 @@ func claudeRunningWindow(value any, now time.Time, depth int) bool {
 	case []any:
 		return slices.ContainsFunc(value, func(v any) bool { return claudeRunningWindow(v, now, depth+1) })
 	case map[string]any:
-		used := false
-		for _, name := range []string{"utilization", "utilization_precise", "percent", "percent_precise", "used_percent"} {
-			_, number := value[name].(float64)
-			used = used || number
-		}
-		if text, ok := value["resets_at"].(string); ok && used {
-			if reset, err := time.Parse(time.RFC3339Nano, text); err == nil && reset.UnixMilli() > now.UnixMilli() {
+		for name, v := range value {
+			if text, ok := v.(string); ok && strings.Contains(strings.ToLower(name), "reset") {
+				if reset, err := time.Parse(time.RFC3339Nano, text); err != nil || reset.UnixMilli() > now.UnixMilli() {
+					return true
+				}
+			}
+			if number, ok := v.(float64); ok && strings.Contains(strings.ToLower(name), "reset") && number != 0 {
 				return true
 			}
-		}
-		for _, v := range value {
 			if claudeRunningWindow(v, now, depth+1) {
 				return true
 			}

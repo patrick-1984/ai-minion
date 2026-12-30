@@ -199,8 +199,21 @@ func TestNativeCheckCannotCrossEvidenceBoundaries(t *testing.T) {
 		t.Fatal("status line became a native check")
 	}
 	b = nativeAccount(instant+hourMS, 10)
-	if n := RecordNative(series, b, b.ObservedAt); len(n) != 0 {
-		t.Fatal("regression established a new baseline")
+	if n := RecordNative(series, b, b.ObservedAt); len(n) != 1 || len(n[0].Points) != 1 || n[0].Points[0].Used != 10 {
+		t.Fatalf("a corrected balance must begin a history of its own: %+v", n)
+	}
+	// The same answer again, from the reader's cache, adds no point. A later
+	// one with the same amount is a measurement and no guess.
+	dated := nativeAccount(instant+hourMS, 25)
+	dated.Windows[0].MeasuredAt = instant + hourMS - 1000
+	first := RecordNative(series, dated, dated.ObservedAt)
+	dated.ObservedAt += 30_000
+	again := RecordNative(first, dated, dated.ObservedAt)
+	if len(first) != 1 || len(again) != 1 || !slices.Equal(first[0].Points, again[0].Points) {
+		t.Fatalf("a cached answer changed the history: %+v / %+v", first, again)
+	}
+	if last := first[0].Points[len(first[0].Points)-1]; last.At != instant+hourMS-1000 || last.NativeRepeat == nil || *last.NativeRepeat {
+		t.Fatalf("a dated answer was recorded as a possible repeat: %+v", last)
 	}
 }
 

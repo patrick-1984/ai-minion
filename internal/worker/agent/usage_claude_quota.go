@@ -370,6 +370,24 @@ type claudePlanLimits struct {
 	Opus   *claudePlanWindow  `json:"seven_day_opus"`
 	Sonnet *claudePlanWindow  `json:"seven_day_sonnet"`
 	Models []claudePlanWindow `json:"model_scoped"`
+	// Breakdown carries the time of the provider's answer. Claude Code keeps
+	// one whole answer for about a minute and returns it again.
+	Breakdown *struct {
+		AsOf string `json:"as_of"`
+	} `json:"seven_day_breakdown"`
+}
+
+// measuredAt is when the provider answered, zero when the reply does not say
+// so or the clocks disagree. An answer cannot be younger than its arrival.
+func (l claudePlanLimits) measuredAt(now time.Time) int64 {
+	if l.Breakdown == nil {
+		return 0
+	}
+	at, err := time.Parse(time.RFC3339Nano, l.Breakdown.AsOf)
+	if err != nil || at.UnixMilli() <= 0 || at.After(now.Add(2*time.Minute)) {
+		return 0
+	}
+	return min(at.UnixMilli(), now.UnixMilli())
 }
 
 type claudePlanUsage struct {
@@ -383,11 +401,12 @@ func claudePlanWindows(data claudePlanUsage, now time.Time) []ops.UsageWindow {
 		return nil
 	}
 	var result []ops.UsageWindow
+	measured := data.Limits.measuredAt(now)
 	appendWindow := func(label string, hours int, w *claudePlanWindow) {
 		if w == nil || w.Utilization == nil || *w.Utilization < 0 || *w.Utilization > 100 || len(result) >= 32 {
 			return
 		}
-		row := ops.UsageWindow{Scope: label, Period: "rolling", UsedPercent: w.Utilization}
+		row := ops.UsageWindow{Scope: label, Period: "rolling", UsedPercent: w.Utilization, MeasuredAt: measured}
 		if w.Reset != nil {
 			reset, err := time.Parse(time.RFC3339Nano, *w.Reset)
 			if err != nil || reset.UnixMilli() <= now.UnixMilli() {

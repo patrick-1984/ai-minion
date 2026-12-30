@@ -1,6 +1,8 @@
 package ops
 
 import (
+	"math/rand/v2"
+	"reflect"
 	"testing"
 	"time"
 )
@@ -46,5 +48,90 @@ func TestMergeableUsageAccountsNeedsTheSamePlanAndStatusLine(t *testing.T) {
 	c.Source = "native-account"
 	if MergeableUsageAccounts(a, b) || MergeableUsageAccounts(a, c) {
 		t.Fatal("another plan or a discovery row must not merge")
+	}
+}
+
+// The winner among readings of one window is the same in every order and in
+// however many steps they are merged.
+func TestMergeUsageWindowsDoesNotDependOnTheOrder(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 7, 0, 0, time.UTC)
+	week := (7 * 24 * time.Hour).Milliseconds()
+	reset := now.Add(3 * 24 * time.Hour)
+	w := func(basis string, ago time.Duration, used float64, reset time.Time) UsageWindow {
+		out := UsageWindow{Scope: "general", Period: "rolling", DurationMS: &week, UsedPercent: &used, Basis: basis, MeasuredAt: now.Add(-ago).UnixMilli()}
+		if !reset.IsZero() {
+			out.ResetsAt = new(reset.UnixMilli())
+		}
+		return out
+	}
+	var kinds []UsageWindow
+	for _, basis := range []string{UsageBasisAccount, UsageBasisSession, ""} {
+		for _, ago := range []time.Duration{0, 8 * time.Minute, 16 * time.Minute, 40 * time.Minute, 30 * time.Hour} {
+			for _, used := range []float64{1, 31, 60} {
+				for _, end := range []time.Time{reset, reset.Add(time.Second), reset.Add(-time.Hour), now.Add(-time.Minute), {}} {
+					kinds = append(kinds, w(basis, ago, used, end))
+				}
+			}
+		}
+	}
+	r := rand.New(rand.NewPCG(1, 2))
+	for range 20000 {
+		set := make([]UsageWindow, 3+r.IntN(3))
+		for i := range set {
+			set[i] = kinds[r.IntN(len(kinds))]
+		}
+		var want []UsageWindow
+		for try := range 6 {
+			r.Shuffle(len(set), func(i, j int) { set[i], set[j] = set[j], set[i] })
+			var got []UsageWindow
+			for _, w := range set {
+				got = LatestUsageWindows(now, got, []UsageWindow{w})
+			}
+			if try == 0 {
+				want = got
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("order changed the result for %+v: %+v, then %+v", set, want, got)
+			}
+		}
+	}
+}
+
+func TestMergeUsageWindowsPrefersTheLaterMeasurement(t *testing.T) {
+	now := time.Date(2026, 12, 30, 12, 7, 0, 0, time.UTC)
+	week := (7 * 24 * time.Hour).Milliseconds()
+	reset := now.Add(3 * 24 * time.Hour).UnixMilli()
+	w := func(basis string, ago time.Duration, used float64) UsageWindow {
+		return UsageWindow{Scope: "general", Period: "rolling", DurationMS: &week, UsedPercent: &used, ResetsAt: &reset, Basis: basis, MeasuredAt: now.Add(-ago).UnixMilli()}
+	}
+	early := w(UsageBasisAccount, time.Minute, 21)
+	early.ResetsAt = new(reset - time.Hour.Milliseconds())
+	ended := w(UsageBasisAccount, time.Hour, 90)
+	ended.ResetsAt = new(now.Add(-time.Minute).UnixMilli())
+	none := w(UsageBasisAccount, time.Minute, 0)
+	none.ResetsAt = nil
+	for name, c := range map[string]struct {
+		a, b UsageWindow
+		want float64
+	}{
+		"the provider corrected the balance":          {w(UsageBasisAccount, time.Hour, 31), w(UsageBasisAccount, 0, 21), 21},
+		"an old session display after a correction":   {w(UsageBasisSession, 26*time.Hour, 31), w(UsageBasisAccount, 5*time.Minute, 21), 21},
+		"an old display that a Worker cannot date":    {w("", 0, 31), w(UsageBasisAccount, 5*time.Minute, 21), 21},
+		"a corrected balance with an earlier reset":   {w(UsageBasisSession, time.Hour, 31), early, 21},
+		"the provider names no running cycle":         {w(UsageBasisSession, time.Hour, 31), none, 0},
+		"a session a moment later":                    {w(UsageBasisAccount, 5*time.Minute, 21), w(UsageBasisSession, 0, 20), 21},
+		"a session long after the last direct answer": {w(UsageBasisAccount, 2*time.Hour, 21), w(UsageBasisSession, 0, 34), 34},
+		"two sessions within minutes":                 {w(UsageBasisSession, 2*time.Minute, 34), w(UsageBasisSession, 0, 33), 34},
+		"a session much later with a lower value":     {w(UsageBasisSession, 5*time.Hour, 34), w(UsageBasisSession, 0, 12), 12},
+		"any running cycle over one that has ended":   {ended, w("", 0, 2), 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, order := range [][2]UsageWindow{{c.a, c.b}, {c.b, c.a}} {
+				got := MergeUsageWindows(now, order[:1], order[1:])
+				if len(got) != 1 || *got[0].UsedPercent != c.want {
+					t.Fatalf("got %+v, want %v%% used", got, c.want)
+				}
+			}
+		})
 	}
 }

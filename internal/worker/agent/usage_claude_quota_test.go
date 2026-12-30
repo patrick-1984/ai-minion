@@ -174,8 +174,45 @@ func TestClaudeQuotaControlExchange(t *testing.T) {
 				second.UsedPercent == nil || *second.UsedPercent != 100 || second.ResetsAt == nil || *second.ResetsAt != future.UnixMilli() {
 				t.Fatal("lost real zero, unknown reset or hard exhaustion")
 			}
+			for _, w := range a.Windows {
+				if w.MeasuredAt != 0 {
+					t.Fatalf("a reply without a date was dated: %+v", w)
+				}
+			}
 			if err := (ops.UsageReport{Version: ops.UsageVersion, ObservedAt: a.ObservedAt, Accounts: []ops.UsageAccount{a}}).Check(time.Now()); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Claude Code answers from a copy of up to about a minute. The provider's own
+// date tells how old the amounts are, whichever clock the Worker has.
+func TestClaudeQuotaCarriesTheProviderDate(t *testing.T) {
+	now := time.UnixMilli(1798650000000)
+	reset := now.Add(time.Hour).UTC().Format(time.RFC3339Nano)
+	for name, c := range map[string]struct {
+		asOf string
+		want int64
+	}{
+		"fresh":                  {now.Add(-60 * time.Millisecond).UTC().Format(time.RFC3339Nano), now.UnixMilli() - 60},
+		"from the reader's copy": {now.Add(-55 * time.Second).UTC().Format(time.RFC3339Nano), now.UnixMilli() - 55000},
+		"hours old":              {now.Add(-3 * time.Hour).UTC().Format(time.RFC3339Nano), now.UnixMilli() - 3*time.Hour.Milliseconds()},
+		"Worker clock behind":    {now.Add(4 * time.Second).UTC().Format(time.RFC3339Nano), now.UnixMilli()},
+		"clocks disagree":        {now.Add(5 * time.Minute).UTC().Format(time.RFC3339Nano), 0},
+		"no date":                {"", 0},
+		"unreadable":             {"yesterday", 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var data claudePlanUsage
+			raw := `{"subscription_type":"max","rate_limits_available":true,"rate_limits":{"five_hour":{"utilization":3,"resets_at":"` + reset +
+				`"},"seven_day":{"utilization":21,"resets_at":"` + reset + `"},"seven_day_breakdown":{"as_of":"` + c.asOf + `"}}}`
+			if err := json.Unmarshal([]byte(raw), &data); err != nil {
+				t.Fatal(err)
+			}
+			windows := claudePlanWindows(data, now)
+			if len(windows) != 2 || windows[0].MeasuredAt != c.want || windows[1].MeasuredAt != c.want {
+				t.Fatalf("want %d: %+v", c.want, windows)
 			}
 		})
 	}

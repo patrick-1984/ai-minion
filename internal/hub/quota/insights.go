@@ -89,8 +89,9 @@ func Record(prior ops.UsageAccount, trends []Trend, incoming, merged ops.UsageAc
 	if merged.AuthMode != "subscription" || len(merged.Windows) == 0 {
 		return nil
 	}
-	sameSource := prior.ID != "" && prior.ID == merged.ID && prior.Plan == merged.Plan && prior.Provider == merged.Provider &&
-		prior.Source == merged.Source && prior.SourceSessionID == merged.SourceSessionID && prior.AuthMode == merged.AuthMode
+	sameAccount := prior.ID != "" && prior.ID == merged.ID && prior.Plan == merged.Plan && prior.Provider == merged.Provider &&
+		prior.AuthMode == merged.AuthMode
+	sameReporter := prior.Source == merged.Source && prior.SourceSessionID == merged.SourceSessionID
 	var out []Trend
 	for i, w := range merged.Windows {
 		at := w.MeasurementTime(merged.ObservedAt)
@@ -105,9 +106,14 @@ func Record(prior ops.UsageAccount, trends []Trend, incoming, merged ops.UsageAc
 			}
 		}
 		var tr Trend
-		if sameSource {
+		if sameAccount {
 			for j, old := range prior.Windows {
 				if j >= len(trends) || len(trends[j].Points) == 0 || !sameCycle(w, old) {
+					continue
+				}
+				// The provider's own answers are one source, whichever
+				// session reported to this row in between.
+				if w.Basis != old.Basis || w.Basis != ops.UsageBasisAccount && !sameReporter {
 					continue
 				}
 				prev := trends[j]

@@ -166,7 +166,11 @@ func (s *UsageSession) DropEndpoint() {
 type UsageWindow struct {
 	// MeasuredAt preserves the age of an individual subscription window
 	// when another window in the same account has changed more recently.
-	MeasuredAt  int64    `json:"measured_at,omitempty"`
+	MeasuredAt int64 `json:"measured_at,omitempty"`
+	// Basis says what MeasuredAt rests on: UsageBasisAccount or
+	// UsageBasisSession. Empty: a value whose age is not known, only when it
+	// was last seen.
+	Basis       string   `json:"basis,omitempty"`
 	Used        *float64 `json:"used"`
 	Limit       *float64 `json:"limit"`
 	Remaining   *float64 `json:"remaining"`
@@ -177,6 +181,14 @@ type UsageWindow struct {
 	ResetsAt    *int64   `json:"resets_at"`
 	UsedPercent *float64 `json:"used_percent"`
 }
+
+const (
+	// UsageBasisAccount: the provider's own answer to an account query.
+	UsageBasisAccount = "account"
+	// UsageBasisSession: a limit a session received with an API response
+	// the Worker saw it make.
+	UsageBasisSession = "session"
+)
 
 type UsageAccount struct {
 	// CustomEndpoint marks an API account reached through a custom endpoint.
@@ -448,6 +460,7 @@ func checkUsageWindows(windows []UsageWindow) error {
 			key += "\x00" + strconv.FormatInt(*w.DurationMS, 10)
 		}
 		if windowKeys[key] || w.MeasuredAt < 0 ||
+			w.Basis != "" && w.Basis != UsageBasisAccount && w.Basis != UsageBasisSession ||
 			w.Scope == "" ||
 			!usageText(w.Scope, 96) ||
 			!usageText(w.Unit, 32) ||

@@ -466,7 +466,7 @@ func mergeWorkerLimits(ctx context.Context, q usageQuerier, workerScope string, 
 		if err != nil {
 			return err
 		}
-		readings := [][]ops.UsageWindow{a.Windows}
+		readings := [][]ops.UsageWindow{a.DatedWindows()}
 		latest := a.ObservedAt
 		for rows.Next() {
 			var body string
@@ -478,7 +478,7 @@ func mergeWorkerLimits(ctx context.Context, q usageQuerier, workerScope string, 
 			if json.Unmarshal([]byte(body), &other) != nil || !ops.MergeableUsageAccounts(a.UsageAccount, other) {
 				continue
 			}
-			readings = append(readings, other.Windows)
+			readings = append(readings, other.DatedWindows())
 			latest = max(latest, other.ObservedAt)
 		}
 		err = rows.Err()
@@ -713,7 +713,7 @@ func readUsageAccounts(ctx context.Context, q usageQuerier, pairs []usageSourceP
 			best := &out[len(out)-1]
 			if eligible && ops.MergeableUsageAccounts(*best, a) {
 				// The meters judge expiry against their own clock.
-				best.Windows = ops.MergeUsageWindows(time.Time{}, best.Windows, a.Windows)
+				best.Windows = ops.LatestUsageWindows(time.Now(), best.DatedWindows(), a.DatedWindows())
 				best.ObservedAt = max(best.ObservedAt, a.ObservedAt)
 			}
 			continue

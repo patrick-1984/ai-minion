@@ -1,6 +1,7 @@
 package ops
 
 import (
+	"cmp"
 	"slices"
 	"strings"
 	"time"
@@ -20,43 +21,107 @@ func windowKey(w UsageWindow) usageWindowKey {
 	return k
 }
 
-// moreInformativeWindow reports whether reading b of a window says more about
-// the current state than reading a. A later reset is a later window. Within
-// the same window usage only grows, so the higher percentage is the newer
-// reading. Prefer a known reset until a measured reading establishes that
-// the previous window is over. Undated legacy observations cannot do so.
-func moreInformativeWindow(a, b UsageWindow) bool {
-	switch {
-	case a.ResetsAt != nil && b.ResetsAt != nil && *a.ResetsAt != *b.ResetsAt:
-		return *b.ResetsAt > *a.ResetsAt
-	case a.ResetsAt != nil && b.ResetsAt == nil:
-		return b.UsedPercent != nil && b.MeasuredAt > 0 && b.MeasuredAt >= *a.ResetsAt
-	case a.ResetsAt == nil && b.ResetsAt != nil:
-		return a.UsedPercent == nil || a.MeasuredAt <= 0 || a.MeasuredAt < *b.ResetsAt
-	case a.UsedPercent == nil || b.UsedPercent == nil:
-		return a.UsedPercent == nil && b.UsedPercent != nil
-	case a.ResetsAt == nil && a.MeasuredAt > 0 && b.MeasuredAt > 0 && a.DurationMS != nil && *a.DurationMS > 0 &&
-		*a.UsedPercent != *b.UsedPercent && max(a.MeasuredAt, b.MeasuredAt)-min(a.MeasuredAt, b.MeasuredAt) >= *a.DurationMS:
-		// When neither reply includes a reset, observations a full window
-		// apart cannot be in the same interval. Keep repeated values dated.
-		return b.MeasuredAt > a.MeasuredAt
-	default:
-		return *b.UsedPercent > *a.UsedPercent
+// windowRank is the position of one reading of a window among all others. It
+// depends on that reading and the clock alone, so the winner of any number of
+// readings is the same in whatever order and in however many steps they are
+// combined.
+type windowRank struct {
+	known   bool  // it has a used percentage
+	current bool  // its allowance cycle still runs
+	at      int64 // the time it speaks for, zero when that is unknown
+	account bool
+	reset   int64
+	used    float64
+	seen    int64
+	basis   string
+	ends    int64
+}
+
+const windowDisplaySpan = 15 * time.Minute
+
+func rankWindow(w UsageWindow, now int64) windowRank {
+	r := windowRank{account: w.Basis == UsageBasisAccount, seen: w.MeasuredAt, reset: resetSlot(w), basis: w.Basis}
+	if w.UsedPercent != nil {
+		r.known, r.used = true, *w.UsedPercent
 	}
+	switch {
+	case w.ResetsAt != nil:
+		r.current, r.ends = *w.ResetsAt > now, *w.ResetsAt
+	case r.account:
+		// The provider names no reset while no cycle runs.
+		r.current = w.DurationMS == nil || w.MeasuredAt+*w.DurationMS > now
+	}
+	switch {
+	case !r.current && w.ResetsAt != nil:
+		// It says that nothing was used at the reset.
+		r.at = *w.ResetsAt
+	case !r.current || r.account:
+		r.at = w.MeasuredAt
+	case w.Basis == UsageBasisSession:
+		// The provider's own answer is preferred for as long as it counts
+		// as fresh. Sessions answer in any order while usage grows, so
+		// within one span the higher of their values counts.
+		span := windowDisplaySpan.Milliseconds()
+		r.at = (w.MeasuredAt - UsageMeterMaxAge.Milliseconds()) / span * span
+	}
+	return r
+}
+
+// resetSlot rounds a reset time: replies of one cycle can differ by a second.
+func resetSlot(w UsageWindow) int64 {
+	if w.ResetsAt == nil {
+		return 0
+	}
+	const slot = int64(10 * time.Minute / time.Millisecond)
+	return (*w.ResetsAt + slot/2) / slot
+}
+
+func (a windowRank) compare(b windowRank) int {
+	flag := func(a, b bool) int {
+		switch {
+		case a == b:
+			return 0
+		case a:
+			return 1
+		}
+		return -1
+	}
+	return cmp.Or(flag(a.known, b.known), flag(a.current, b.current), cmp.Compare(a.at, b.at), flag(a.account, b.account),
+		cmp.Compare(a.reset, b.reset), cmp.Compare(a.used, b.used), cmp.Compare(a.seen, b.seen),
+		cmp.Compare(a.basis, b.basis), cmp.Compare(a.ends, b.ends))
+}
+
+// newerWindow reports whether reading b of a window says more about its
+// current state than reading a. The later measurement wins, also with a lower
+// value: a provider corrects a balance or resets an allowance early.
+func newerWindow(a, b UsageWindow, now int64) bool {
+	return rankWindow(b, now).compare(rankWindow(a, now)) > 0
 }
 
 // MergeUsageWindows combines readings of one subscription account's quota
 // windows (several sessions, several Workers, or a stored and a new reading)
-// per window: the reading with the later reset wins, and within the same reset
-// the higher used percentage wins, because usage within a window only grows.
-// It never takes "the latest row": an idle session that re-sends an old
+// per window, by the time each was measured (UsageWindow.Basis). The
+// provider's own answer outranks what a session displays until that is
+// clearly later. Of readings whose age is not known the later reset wins,
+// then the higher used percentage: an idle session that re-sends an old
 // reading cannot hide a newer one. A window missing from one reading is kept
 // from another. A window whose reset has passed reads as reset (0% since the
 // reset, reset time unchanged); one that has been over for longer than its
-// own duration says nothing any more and is dropped; a zero now skips both
-// (the reader judges expiry itself). The result has at most 32 windows and a
-// stable order.
+// own duration says nothing any more and is dropped. The result has at most
+// 32 windows and a stable order. Callers pass dated windows
+// (UsageAccount.DatedWindows).
 func MergeUsageWindows(now time.Time, readings ...[]UsageWindow) []UsageWindow {
+	return mergeUsageWindows(now, true, readings)
+}
+
+// LatestUsageWindows is MergeUsageWindows for a reader that judges expiry
+// itself: a window whose reset has passed keeps its reported values.
+func LatestUsageWindows(now time.Time, readings ...[]UsageWindow) []UsageWindow {
+	return mergeUsageWindows(now, false, readings)
+}
+
+func mergeUsageWindows(now time.Time, expire bool, readings [][]UsageWindow) []UsageWindow {
+	nowMS := now.UnixMilli()
 	best := map[usageWindowKey]UsageWindow{}
 	var order []usageWindowKey
 	for _, windows := range readings {
@@ -68,16 +133,15 @@ func MergeUsageWindows(now time.Time, readings ...[]UsageWindow) []UsageWindow {
 				best[k] = w
 				continue
 			}
-			if moreInformativeWindow(old, w) {
+			if newerWindow(old, w, nowMS) {
 				best[k] = w
 			}
 		}
 	}
-	nowMS := now.UnixMilli()
 	out := make([]UsageWindow, 0, len(order))
 	for _, k := range order {
 		w := best[k]
-		if !now.IsZero() && w.ResetsAt != nil && *w.ResetsAt <= nowMS {
+		if expire && w.ResetsAt != nil && *w.ResetsAt <= nowMS {
 			if w.DurationMS != nil && *w.DurationMS > 0 && *w.ResetsAt+*w.DurationMS <= nowMS {
 				continue
 			}
@@ -130,36 +194,91 @@ func (w UsageWindow) MeasurementTime(accountTime int64) int64 {
 	return accountTime
 }
 
-// DateClaudeWindows preserves the age of a previous window when a partial
-// native reply repeats it or contains only a less informative value.
-// The signed-in reader reports no server-side fetch time. A successful
-// check is tracked independently by the Hub's account lease.
+// DatedWindows returns the account's windows, each with its own measurement
+// time, ready to be merged with another reading.
+func (a UsageAccount) DatedWindows() []UsageWindow { return DateUsageWindows(a.Windows, a.ObservedAt) }
+
+// DateUsageWindows returns a copy in which a window without a time of its own
+// carries the time of its account.
+func DateUsageWindows(windows []UsageWindow, accountTime int64) []UsageWindow {
+	out := slices.Clone(windows)
+	for i := range out {
+		out[i].MeasuredAt = out[i].MeasurementTime(accountTime)
+	}
+	return out
+}
+
+// UndatedUsageWindows returns a copy that says nothing about its age.
+func UndatedUsageWindows(windows []UsageWindow) []UsageWindow {
+	out := slices.Clone(windows)
+	for i := range out {
+		out[i].MeasuredAt, out[i].Basis = 0, ""
+	}
+	return out
+}
+
+// SameUsageValue reports whether two readings say the same about one window.
+func SameUsageValue(a, b UsageWindow) bool {
+	return windowKey(a) == windowKey(b) && a.UsedPercent != nil && b.UsedPercent != nil && *a.UsedPercent == *b.UsedPercent &&
+		(a.ResetsAt == nil) == (b.ResetsAt == nil) && resetSlot(a) == resetSlot(b)
+}
+
+// DateClaudeWindows dates every window of a new reading and records what the
+// date rests on. A Worker that knows when a window was measured says so per
+// window. Without that date a repeated value keeps the age it had: the reply
+// may come from a cache. A successful check is tracked independently by the
+// Hub's account lease.
 func DateClaudeWindows(a *UsageAccount, prior *UsageAccount, boundSource bool) {
 	if !a.ClaudeQuotaSource() || a.AuthMode != "subscription" {
 		return
 	}
+	account := a.Source == "claude-usage"
 	// Legacy status lines can put the time of a redraw on a cached value.
 	// Only a process-bound exporter can establish a repeat measurement.
-	cached := a.Source == "claude-usage" || a.Source == "claude-statusline" && !boundSource
+	cached := account || !boundSource
 	previous := map[usageWindowKey]UsageWindow{}
 	if MergeableUsageAccounts(*prior, *a) {
-		for i := range prior.Windows {
-			w := &prior.Windows[i]
-			w.MeasuredAt = w.MeasurementTime(prior.ObservedAt)
-			previous[windowKey(*w)] = *w
+		prior.Windows = prior.DatedWindows()
+		for _, w := range prior.Windows {
+			previous[windowKey(w)] = w
 		}
 	}
 	a.Windows = slices.Clone(a.Windows)
 	var newest int64
 	for i := range a.Windows {
 		w := &a.Windows[i]
-		w.MeasuredAt = a.ObservedAt
-		if old, ok := previous[windowKey(*w)]; ok && cached && !moreInformativeWindow(old, *w) {
-			w.MeasuredAt = min(old.MeasuredAt, w.MeasuredAt)
+		dated := w.MeasuredAt > 0 && w.MeasuredAt <= a.ObservedAt &&
+			(account || boundSource && w.Basis == UsageBasisSession)
+		if !dated {
+			w.MeasuredAt = a.ObservedAt
+			if old, ok := previous[windowKey(*w)]; ok && cached && repeatsWindow(old, *w, account) {
+				w.MeasuredAt = min(old.MeasuredAt, w.MeasuredAt)
+			}
+		}
+		switch {
+		case account:
+			w.Basis = UsageBasisAccount
+		case dated:
+			w.Basis = UsageBasisSession
+		default:
+			w.Basis = ""
 		}
 		newest = max(newest, w.MeasuredAt)
 	}
-	if a.Source == "claude-usage" && newest > 0 {
+	if account && newest > 0 {
 		a.ObservedAt = newest
 	}
+}
+
+// repeatsWindow reports whether an undated reading adds nothing to the stored
+// one. The provider's own answer does with any other value, what a session
+// displays only with more use or a later reset.
+func repeatsWindow(old, w UsageWindow, account bool) bool {
+	if old.UsedPercent == nil || w.UsedPercent == nil {
+		return w.UsedPercent == nil
+	}
+	if account {
+		return *old.UsedPercent == *w.UsedPercent && resetSlot(old) == resetSlot(w)
+	}
+	return cmp.Or(cmp.Compare(resetSlot(w), resetSlot(old)), cmp.Compare(*w.UsedPercent, *old.UsedPercent)) <= 0
 }

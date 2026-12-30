@@ -546,6 +546,11 @@ func mergeSessionLimits(rows map[string]ops.UsageAccount, now time.Time) {
 	groups := map[string][]string{}
 	for key, a := range rows {
 		if a.AuthMode == "subscription" && a.Source == "claude-statusline" {
+			// A window carried from another session can be the newer one.
+			for _, w := range a.Windows {
+				a.ObservedAt = max(a.ObservedAt, w.MeasuredAt)
+			}
+			rows[key] = a
 			groups[a.ID+"\x00"+a.Plan] = append(groups[a.ID+"\x00"+a.Plan], key)
 		}
 	}
@@ -557,7 +562,7 @@ func mergeSessionLimits(rows map[string]ops.UsageAccount, now time.Time) {
 		readings := make([][]ops.UsageWindow, 0, len(keys))
 		var latest int64
 		for _, k := range keys {
-			readings = append(readings, rows[k].Windows)
+			readings = append(readings, rows[k].DatedWindows())
 			latest = max(latest, rows[k].ObservedAt)
 		}
 		merged := ops.MergeUsageWindows(now, readings...)
@@ -622,19 +627,35 @@ func keepLimitsTime(ctx context.Context, tx *sql.Tx, row ops.UsageSession, a *op
 		len(a.Windows) == 0 || len(previous.Windows) == 0 || previous.ClaudeScope != scope {
 		return nil
 	}
+	// A new API response of a session the Worker already follows dates its
+	// limits. The first sight of a session does not: it may have been idle.
+	measured := func() error {
+		for i := range a.Windows {
+			a.Windows[i].MeasuredAt, a.Windows[i].Basis = a.ObservedAt, ops.UsageBasisSession
+		}
+		return nil
+	}
 	activity, ok := apiActivity(row)
 	before, known := apiActivity(old)
 	if ok && known {
 		if activity != before {
-			return nil
+			return measured()
 		}
 	} else {
 		// A missing counter cannot attest a new response. A newly measured
 		// window still can. Compare the same set of windows at the same time
 		// to avoid treating expiry or a subset of old data as a measurement.
 		at := time.UnixMilli(a.ObservedAt)
-		if !reflect.DeepEqual(ops.MergeUsageWindows(at, previous.Windows), ops.MergeUsageWindows(at, previous.Windows, a.Windows)) {
-			return nil
+		before := ops.UndatedUsageWindows(previous.Windows)
+		if !reflect.DeepEqual(ops.MergeUsageWindows(at, before), ops.MergeUsageWindows(at, before, a.Windows)) {
+			return measured()
+		}
+	}
+	for i := range a.Windows {
+		for _, w := range previous.Windows {
+			if w.MeasuredAt <= a.ObservedAt && ops.SameUsageValue(w, a.Windows[i]) {
+				a.Windows[i].MeasuredAt, a.Windows[i].Basis = w.MeasuredAt, w.Basis
+			}
 		}
 	}
 	if previous.ObservedAt > 0 && previous.ObservedAt < a.ObservedAt {
@@ -696,8 +717,8 @@ func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now
 	if err != nil {
 		return nil, err
 	}
-	readings := [][]ops.UsageWindow{a.Windows}
-	marked := [][]ops.UsageWindow{a.Windows}
+	readings := [][]ops.UsageWindow{a.DatedWindows()}
+	marked := [][]ops.UsageWindow{a.DatedWindows()}
 	carrying := len(a.Windows) == 0
 	var carriedAt int64
 	for _, text := range previous {
@@ -706,9 +727,9 @@ func keepClaudeWindows(ctx context.Context, tx *sql.Tx, a *ops.UsageAccount, now
 			continue // another plan: its limits no longer apply
 		}
 		if old.Explicit && len(old.ExplicitWindows) > 0 {
-			marked = append(marked, old.ExplicitWindows)
+			marked = append(marked, ops.DateUsageWindows(old.ExplicitWindows, old.ObservedAt))
 		}
-		readings = append(readings, old.Windows)
+		readings = append(readings, old.DatedWindows())
 		carriedAt = max(carriedAt, old.ObservedAt)
 	}
 	explicit = a.Windows

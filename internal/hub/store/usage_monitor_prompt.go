@@ -46,10 +46,11 @@ func saveMonitorReading(ctx context.Context, tx *sql.Tx, workerID string, a ops.
 	if valid == 0 {
 		return nil
 	}
-	// A legacy reading may suppress work. It may never establish a
-	// fallback baseline or re-arm a potentially delivered prompt.
+	// A legacy status line may suppress work. It may never establish a
+	// fallback baseline or re-arm a potentially delivered prompt. The
+	// provider's own answer can: it is dated by its measurement.
 	var measured int64
-	if boundSource || a.Provider == "OpenAI" {
+	if boundSource || a.Provider == "OpenAI" || a.Source == "claude-usage" {
 		measured = a.ObservedAt
 	}
 	_, err := tx.ExecContext(ctx, `INSERT INTO usage_monitor_readings

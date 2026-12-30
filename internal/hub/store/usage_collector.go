@@ -111,12 +111,12 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	if a.Source == "claude-usage" {
 		measurement = a
 	}
-	// Status-line limits merge per window with the stored reading of this
-	// Worker (the later reset wins, then the higher percentage) instead of
-	// the latest write replacing it: sessions re-send old readings.
+	// The limits merge per window with the stored reading of this Worker,
+	// by the time each was measured, instead of the latest write replacing
+	// it: sessions re-send old readings.
 	merged := false
 	if stored != "" && ops.MergeableUsageAccounts(old.UsageAccount, a) {
-		a.Windows = ops.MergeUsageWindows(now, a.Windows, old.Windows)
+		a.Windows = ops.MergeUsageWindows(now, a.Windows, old.DatedWindows())
 		a.ObservedAt = max(a.ObservedAt, old.ObservedAt)
 		merged = true
 	}
@@ -195,6 +195,15 @@ const automaticReaderGrace = 15 * time.Second
 // Its fallback paths never ask an older Worker to probe an unknown profile.
 func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, now time.Time, claude bool) (lease UsageLease, err error) {
 	err = s.Tx(ctx, func(tx *sql.Tx) error {
+		// A session chosen as the only source that has ended reports
+		// nothing any more. The account returns to its native reader.
+		if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors AS c SET preferred_session='',status='waiting'
+			WHERE preferred_session<>'' AND lease_id=''
+			AND EXISTS(SELECT 1 FROM usage_accounts a WHERE a.worker_id=? AND a.account_id=c.account_id AND a.can_poll=1)
+			AND NOT EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=c.preferred_session AND (s.ended_at IS NULL OR s.ended_at>?))`,
+			workerID, now.Add(-ops.UsageMeterMaxAge).UnixMilli()); err != nil {
+			return err
+		}
 		var account, provider string
 		// The early retry applies only to the same Worker's rejected profile.
 		// Keep the shared deadline intact for every other source.
@@ -260,14 +269,21 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 	return s.Tx(ctx, func(tx *sql.Tx) error {
 		var failures int
 		var probeAt, leaseUntil int64
-		err := tx.QueryRowContext(ctx, `SELECT failures,last_probe,lease_until FROM usage_collectors c JOIN workers w ON w.id=c.active_worker
-			WHERE c.account_id=? AND lease_id=? AND w.id=? AND w.owner_id=? AND w.approval='approved'`,
-			lease.AccountID, lease.ID, lease.WorkerID, lease.OwnerID).Scan(&failures, &probeAt, &leaseUntil)
+		var reader bool
+		err := tx.QueryRowContext(ctx, `SELECT failures,last_probe,lease_until,
+			EXISTS(SELECT 1 FROM usage_accounts a WHERE a.worker_id=w.id AND a.account_id=c.account_id AND a.can_poll=1)
+			FROM usage_collectors c JOIN workers w ON w.id=c.active_worker
+			WHERE c.account_id=? AND lease_id=? AND lease_until>? AND w.id=? AND w.owner_id=? AND w.approval='approved'`,
+			lease.AccountID, lease.ID, now.UnixMilli(), lease.WorkerID, lease.OwnerID).Scan(&failures, &probeAt, &leaseUntil, &reader)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
+		}
+		if a != nil && !reader {
+			// A newer inventory found this login gone from the Worker.
+			a, status = nil, "unavailable"
 		}
 		// The receipt dates only what the provider returned in this check.
 		// Account saving may carry an omitted window or retain an old date.

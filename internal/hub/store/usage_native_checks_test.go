@@ -97,8 +97,8 @@ func TestUsageNativeChecksTrackOnlyReturnedWindows(t *testing.T) {
 	if failed.NativeCheck != nil || failed.MeasuredAt != now.UnixMilli() {
 		t.Fatalf("a failed check retained conditional evidence or erased the reading: %+v", failed)
 	}
-	// A lower native balance in the same interval loses to the stored
-	// balance. It cannot supply any historical point for a later rebound.
+	// A lower native balance in the same interval is a correction by the
+	// provider. It replaces the stored one and begins a new history.
 	at = at.Add(6 * time.Minute)
 	lease = claimNativeCheck(t, s, w, account.ID, at)
 	reply.Windows[0].UsedPercent, reply.ObservedAt = new(25.0), at.UnixMilli()
@@ -106,12 +106,12 @@ func TestUsageNativeChecksTrackOnlyReturnedWindows(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, stored, lower := readInsightWindow(t, s, w, at, account.ID, week)
-	if lower.NativeCheck != nil || stored.UsedPercent == nil || *stored.UsedPercent != 45 {
-		t.Fatalf("the lower, rejected reply replaced the stored allowance: %+v", lower)
+	if stored.UsedPercent == nil || *stored.UsedPercent != 25 || lower.MeasuredAt != at.UnixMilli() || lower.Reading != "current" {
+		t.Fatalf("the corrected balance is not shown: %+v / %+v", stored, lower)
 	}
 	var points int
-	if err := s.db.QueryRowContext(t.Context(), `SELECT count(*) FROM usage_native_checks WHERE account_id=?`, account.ID).Scan(&points); err != nil || points != 0 {
-		t.Fatalf("the rejected lower reply seeded private check history: %d / %v", points, err)
+	if err := s.db.QueryRowContext(t.Context(), `SELECT json_array_length(windows,'$[0].points') FROM usage_native_checks WHERE account_id=?`, account.ID).Scan(&points); err != nil || points != 1 {
+		t.Fatalf("the corrected balance kept points of the old one: %d / %v", points, err)
 	}
 }
 
@@ -169,7 +169,7 @@ func TestUsageNativeChecksFollowAuthorizedActiveSource(t *testing.T) {
 }
 
 func TestUsageNativeChecksRejectInvalidReceipts(t *testing.T) {
-	for _, name := range []string{"before lease", "future account", "expired lease", "old window", "future window", "unverified clock", "superseded lease"} {
+	for _, name := range []string{"before lease", "future account", "expired lease", "window of an ended cycle", "future window", "unverified clock", "superseded lease"} {
 		t.Run(name, func(t *testing.T) {
 			s := openTest(t)
 			now, a, session := nativeCheckAccountFixture()
@@ -186,8 +186,8 @@ func TestUsageNativeChecksRejectInvalidReceipts(t *testing.T) {
 				a.ObservedAt = at.Add(time.Millisecond).UnixMilli()
 			case "expired lease":
 				at = probe.Add(time.Minute)
-			case "old window":
-				a.Windows[1].MeasuredAt = a.ObservedAt - 1
+			case "window of an ended cycle":
+				a.Windows[1].MeasuredAt = *a.Windows[1].ResetsAt - *a.Windows[1].DurationMS - 1
 			case "future window":
 				a.Windows[1].MeasuredAt = a.ObservedAt + 1
 			case "unverified clock":
@@ -198,9 +198,9 @@ func TestUsageNativeChecksRejectInvalidReceipts(t *testing.T) {
 			a.Windows = a.Windows[1:]
 			err := s.CompleteUsagePoll(t.Context(), lease, &a, "ready", 0, at)
 			switch name {
-			case "superseded lease":
+			case "superseded lease", "expired lease":
 				if !errors.Is(err, ErrNotFound) {
-					t.Fatalf("a superseded lease was accepted: %v", err)
+					t.Fatalf("the %s was accepted: %v", name, err)
 				}
 			case "future account":
 				if err == nil {
