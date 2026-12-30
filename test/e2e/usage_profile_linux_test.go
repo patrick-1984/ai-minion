@@ -182,9 +182,13 @@ if [ -f "$profile/account" ]; then cat "$profile/account"; else echo '{"authMeth
 	}
 	aliasAccount := ops.UsageID("subscription", "OpenAI", "dev-red", "")
 	alias := "My local account alias"
-	if status, _ := h.do("POST", "/api/v1/ops/"+ops.OpUsageAccountSet,
-		map[string]any{"account_id": aliasAccount, "label": alias}, headers); status != 200 {
-		t.Fatalf("private account alias update returned %d", status)
+	// The label of an older client was private: it never becomes the name
+	// that everyone sees.
+	for field, want := range map[string]int{"label": 400, "description": 200} {
+		if status, _ := h.do("POST", "/api/v1/ops/"+ops.OpUsageAccountSet,
+			map[string]any{"account_id": aliasAccount, field: alias}, headers); status != want {
+			t.Fatalf("account name sent as %s returned %d, want %d", field, status, want)
+		}
 	}
 	var aliasVerified, sessionVerified bool
 	for _, a := range get("accounts").Accounts {
