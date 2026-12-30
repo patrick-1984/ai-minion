@@ -808,8 +808,8 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 
 #### Scenario: Clear an idle conversation once
 
-- **WHEN** a due clear reaches the managed Claude session, which has been idle for the minimum time with an empty editor
-- **THEN** the Worker types `/clear` once in the same tmux command queue as the final check of the editor and the session name, confirms the conversation start that the harness reports as its clear in the same process, keeps a local record and answers a repeated attempt from that record
+- **WHEN** a due clear reaches the managed Claude session, which has been idle for the minimum time with an empty editor, also one that shows only Claude Code's own dimmed suggestion
+- **THEN** the Worker types `/clear` once in the same tmux command queue as the final check of the editor and the session name (behind a suggestion it types the command first and sends Enter only when the editor shows exactly that command), confirms the conversation start that the harness reports as its clear in the same process, keeps a local record and answers a repeated attempt from that record
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)
 
@@ -817,8 +817,8 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 
 #### Scenario: Refuse a busy, private or different session without typing
 
-- **WHEN** the editor has a draft, a turn is running or begins while the receipt is written, a wakeup is pending, a client is attached, the session is unshared, preview-only or renamed to an unshared name before the keys, the profile is signed out or reports another login, or the request names another session or binding
-- **THEN** the Worker types nothing and answers busy, not shared, signed out or changed. A share change or hook event that arrives during the final checks waits for the store's write lock and lands after the keys
+- **WHEN** the editor has a draft, also one a person made of the suggestion right before the keys, a turn is running or begins while the receipt is written, a wakeup is pending, a client is attached, the session is unshared, preview-only or renamed to an unshared name before the keys, the profile is signed out or reports another login, or the request names another session or binding
+- **THEN** the Worker submits nothing, leaves the draft as it was and answers busy, not shared, signed out or changed. A share change or hook event that arrives during the final checks waits for the store's write lock and lands after the keys
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)
 
@@ -826,8 +826,8 @@ A Linux Worker SHALL accept a scheduled clear only from the owner's authenticate
 
 #### Scenario: Leave a new or recently active conversation alone
 
-- **WHEN** the conversation has had no turn since it started, or its last lifecycle event is younger than the idle minimum
-- **THEN** the Worker answers fresh or recent without typing
+- **WHEN** the conversation has had no turn since it started, its last lifecycle event is younger than the idle minimum, or its transcript cannot be read or is missing although a turn was reported
+- **THEN** the Worker answers fresh, recent or that a turn is needed first, without typing
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearClaudeTmux](../../../internal/worker/agent/usage_context_clear_linux_test.go)
 
