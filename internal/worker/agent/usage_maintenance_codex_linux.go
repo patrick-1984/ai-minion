@@ -578,17 +578,13 @@ func (m *usageMaintenanceRun) runCodex(ctx context.Context) ops.UsageMaintenance
 			result.Status = status
 			return result
 		}
-		workerID, owner, grant, e, state := m.args.Target.WorkerID, m.executor.policy.OwnerID(), m.grant, m.executor, m.state
-		monitor := m.args.Monitor
-		allowed := func(ctx context.Context) bool {
-			// The Hub's word that the monitor is selected ends with its
-			// lease; the version probe before the updater takes time.
-			if !monitor.Live(time.Now()) || e.policy.WorkerID() != workerID || e.policy.OwnerID() != owner || e.usageRestricted.Load() != nil {
-				return false
-			}
-			current, err := state.UsageMonitorGrantID(ctx, workerID, owner)
-			return err == nil && current == grant
-		}
+		// The version probe before the updater takes time, and this request
+		// has its answer by then. Everything that allowed the request is
+		// asked again right before the updater starts: the Hub's lease on
+		// the selected monitor and its connection, the pause, preview-only,
+		// the sharing, the access map and the enrollment.
+		check, request := m.check, context.WithoutCancel(ctx)
+		allowed := func(ctx context.Context) bool { return ctx.Err() == nil && check(request) == "" }
 		if updater.Request(inst, workerCodexInstallation(ctx, inst.Key), allowed) {
 			result.Status, result.AvailableVersion = "busy", latest
 			return result
