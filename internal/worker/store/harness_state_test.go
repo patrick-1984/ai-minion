@@ -351,6 +351,48 @@ func TestHarnessOpenWorkShowsAfterABusyDay(t *testing.T) {
 	}
 }
 
+// The conversation the caller takes for the held one decides only where the
+// start of a conversation is not kept any more: an entry of Claude Code's that
+// is behind hides no work of the conversation that started last.
+func TestHarnessStateRetainedOfTheHeldConversation(t *testing.T) {
+	ctx := t.Context()
+	st, en := limitsStore(t)
+	grant, err := st.UsageGrantID(ctx, en.WorkerID)
+	if err != nil || grant == "" {
+		t.Fatalf("no usage grant: %v", err)
+	}
+	now := time.Now()
+	record := func(native, kind string, ago time.Duration, pending bool) {
+		t.Helper()
+		e := HarnessEvent{Session: "held", Pane: "%1", Created: now.Add(-48 * time.Hour).Unix(), Harness: "claude", ProcessPID: os.Getpid(),
+			ProcessBirth: agentdetect.ProcessBirth(os.Getpid()), NativeID: ops.UsageID(native), At: now.Add(-ago), Kind: kind}
+		if kind == "turn_succeeded" {
+			e.Registry, e.SchedulesKnown, e.PendingSchedules = map[string]string{}, true, pending
+		}
+		if err := st.RecordHarnessEvent(ctx, grant, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	check := func(held string, native string, pending bool) {
+		t.Helper()
+		got, _, err := st.MonitorHarnessStateRetained(ctx, "held", "%1", "claude", held, now.Add(-48*time.Hour).Unix(), now)
+		if err != nil || got.NativeID != ops.UsageID(native) || got.PendingSchedules != pending {
+			t.Fatalf("held %.8s: %+v, %v; want the state of %s, pending %t", held, got, err, native, pending)
+		}
+	}
+	record("first", "turn_succeeded", 5*time.Hour, false)
+	record("second", "session_start", 4*time.Hour, false)
+	record("second", "turn_succeeded", 3*time.Hour, true)
+	check(ops.UsageID("first"), "second", true)
+	if _, err := st.db.ExecContext(ctx, `DELETE FROM harness_events WHERE kind='session_start'`); err != nil {
+		t.Fatal(err)
+	}
+	record("first", "heartbeat", 0, false)
+	check(ops.UsageID("second"), "second", true)
+	check("", "first", false)
+	check(ops.UsageID("unknown"), "first", false)
+}
+
 func TestHarnessJournalConsentRestartAndPaneGeneration(t *testing.T) {
 	ctx := t.Context()
 	dir := t.TempDir()

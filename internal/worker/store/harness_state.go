@@ -279,10 +279,9 @@ const harnessKept = time.Duration(math.MaxInt64)
 // (PendingSchedules) and background work (Reason) counts however old it is.
 // State is empty when only a pending schedule is known.
 //
-// held is the conversation the process holds, when the caller knows it. Its
-// own events count then, if there are any: a late report of the conversation
-// before it can be the newest one, once the start of this one is not kept
-// any more.
+// held is the conversation the process holds, when the caller knows it. Once
+// no start of a conversation is kept any more, its own events count, if there
+// are any: a late report of the conversation before it can be the newest one.
 func (s *Store) MonitorHarnessStateRetained(ctx context.Context, session, pane, harness, held string, created int64, now time.Time) (HarnessState, bool, error) {
 	return s.harnessStateWithin(ctx, session, pane, harness, held, created, now, harnessKept, harnessKept)
 }
@@ -305,7 +304,6 @@ func (s *Store) harnessStateWithin(ctx context.Context, session, pane, harness, 
     ), generation AS (
       SELECT e.native,e.at,e.seq FROM harness_events e JOIN latest l USING(pid,birth)
       WHERE session=?1 AND pane=?2 AND created=?3 AND harness=?4 AND kind='session_start' AND at<=?5
-        AND e.native=coalesce((SELECT native FROM held),e.native)
       ORDER BY at DESC,seq DESC LIMIT 1
     )
     SELECT e.native,e.kind,e.entity,e.registry,e.at,e.pid,e.birth FROM harness_events e

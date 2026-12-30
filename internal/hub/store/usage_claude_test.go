@@ -692,11 +692,12 @@ func TestClaudeEndedSourceSessionFreesTheOtherWorkers(t *testing.T) {
 // first one no more. A passing change, or one the account still has readings
 // from, keeps the choice.
 func TestClaudeSourceSessionWithAnotherAccountIsGivenUp(t *testing.T) {
-	t.Run("another account", func(t *testing.T) { testClaudeSourceGivenUp(t, false) })
-	t.Run("only a shell", func(t *testing.T) { testClaudeSourceGivenUp(t, true) })
+	for _, name := range []string{"another account", "only a shell", "stopped"} {
+		t.Run(name, func(t *testing.T) { testClaudeSourceGivenUp(t, name) })
+	}
 }
 
-func testClaudeSourceGivenUp(t *testing.T, left bool) {
+func testClaudeSourceGivenUp(t *testing.T, name string) {
 	s := openTest(t)
 	now, a, session := nativeCheckAccountFixture()
 	w := ops.WorkerInfo{ID: monitorWorker(t, s, "usage-moved-pin", 1), OwnerID: "usage-moved-pin", Online: true}
@@ -710,7 +711,8 @@ func testClaudeSourceGivenUp(t *testing.T, left bool) {
 	unknown.AccountID, moved.AccountID = "", ops.UsageID("another-account")
 	// The harness was left; its terminal and the shell in it stay.
 	shell.AccountID, shell.Harness, shell.Provider, shell.AuthMode, shell.NativeID = "", "", "", "unknown", ""
-	last := map[bool]ops.UsageSession{true: shell, false: moved}[left]
+	last := map[string]ops.UsageSession{"only a shell": shell, "another account": moved}[name]
+	started := now.Add(-time.Hour).UnixMilli()
 	// A harness that starts again shows neither for some seconds, however old
 	// its last measurement is. A report without an account proves no return.
 	for _, c := range []struct {
@@ -720,6 +722,10 @@ func testClaudeSourceGivenUp(t *testing.T, left bool) {
 	}{{time.Minute, last, false}, {20 * time.Minute, session, false}, {21 * time.Minute, unknown, false}, {22 * time.Minute, last, false},
 		{23 * time.Minute, session, false}, {24 * time.Minute, last, false}, {30 * time.Minute, unknown, false}, {38 * time.Minute, last, false}, {40 * time.Minute, unknown, true}} {
 		at := now.Add(c.after)
+		if c.row.StartedAt = &started; name == "stopped" && c.row.ID == "" {
+			c.row = session
+			c.row.StartedAt, c.row.StoppedAt = &started, new(at.UnixMilli())
+		}
 		saveInsightReport(t, s, w, at, []ops.UsageSession{c.row})
 		lease, err := s.ClaimUsagePollFor(t.Context(), peer.ID, peer.OwnerID, at, true)
 		if err != nil || (lease.ID != "") != c.freed {

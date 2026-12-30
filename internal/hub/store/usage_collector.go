@@ -266,10 +266,10 @@ func (s *Store) ClaimUsagePollFor(ctx context.Context, workerID, owner string, n
 		// or session left to read it with, so it does not stay chosen on its
 		// own.
 		if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors AS c SET source_lost_at=CASE source_lost_at WHEN 0 THEN ?1 ELSE 0 END
-			WHERE preferred_session<>'' AND EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=c.preferred_session AND s.ended_at IS NULL
-				AND CASE source_lost_at WHEN 0 THEN coalesce(json_extract(s.body,'$.harness'),'')=''
+			WHERE preferred_session<>'' AND EXISTS(SELECT 1 FROM usage_sessions s WHERE s.id=c.preferred_session
+				AND CASE source_lost_at WHEN 0 THEN s.ended_at IS NOT NULL OR coalesce(json_extract(s.body,'$.harness'),'')=''
 				  OR coalesce(json_extract(s.body,'$.account_id'),'') NOT IN ('',c.account_id)
-				 ELSE coalesce(json_extract(s.body,'$.account_id'),'')=c.account_id END)`, now.UnixMilli()); err != nil {
+				 ELSE s.ended_at IS NULL AND coalesce(json_extract(s.body,'$.account_id'),'')=c.account_id END)`, now.UnixMilli()); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE usage_collectors AS c SET preferred_session='',preferred_worker=NULL,status='waiting',source_lost_at=0

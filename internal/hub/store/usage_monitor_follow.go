@@ -67,16 +67,16 @@ func awaitsReturn(job MonitorJob, ended sql.NullInt64, now time.Time) bool {
 // process has taken the same seat, only what that one holds counts: a later
 // report can show no more than the shell it left. After it named another
 // account it holds nothing for the selection until it names the selected one:
-// a report that leaves the account out takes nothing back. During a verified
-// restart a late report still shows the process before it, which took no
-// place.
+// a report that leaves the account out takes nothing back. After a verified
+// restart a late report can still show the process before it: that one took no
+// place, and what it held last is what the restart resumed.
 func rememberMonitor(ctx context.Context, tx *sql.Tx, workerID, owner string, row ops.UsageSession) error {
 	if row.MonitorBinding == "" || row.MonitorSeat == "" {
 		return nil
 	}
 	_, err := tx.ExecContext(ctx, `UPDATE usage_monitors SET seat=?1,conversation_binding='',conversation_foreign=0,
 		conversation=CASE WHEN ?2<>'' THEN ?2 WHEN conversation_binding<>'' THEN '' ELSE conversation END
-		WHERE session_id=?3 AND worker_id=?4 AND owner_id=?5 AND binding=?6 AND ?7 IN ('',account_id) AND next_check>0
+		WHERE session_id=?3 AND worker_id=?4 AND owner_id=?5 AND ?6 IN (binding,handoff_previous_binding) AND ?7 IN ('',account_id) AND next_check>0
 		AND (seat<>?1 OR ?2 NOT IN ('',conversation) OR conversation_binding<>'')`,
 		row.MonitorSeat, row.MonitorConversation, row.ID, workerID, owner, row.MonitorBinding, row.AccountID)
 	if err != nil {

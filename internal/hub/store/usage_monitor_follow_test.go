@@ -752,13 +752,13 @@ func TestUsageMonitorKeepsWhatAReplacementProved(t *testing.T) {
 			if ok, err := s.DispatchMaintenance(t.Context(), job, at); err != nil || !ok {
 				t.Fatalf("not dispatched: %v, %v", ok, err)
 			}
-			held := func(row *ops.UsageSession) { row.MonitorConversation = conversation }
-			saveMonitorIdentityObservation(t, s, f, at.Add(time.Second), held)
 			if err := s.FinishUsageMaintenance(t.Context(), job, ops.UsageMaintenanceResult{Status: "resumed", Binding: ops.UsageID("restarted-process"),
 				RunningVersion: "2.1.353", AvailableVersion: "2.1.353"}, at.Add(2*time.Second)); err != nil {
 				t.Fatal(err)
 			}
-			saveMonitorIdentityObservation(t, s, f, at.Add(3*time.Second), held)
+			// The scan was made before the restart, right after the person
+			// had changed the conversation.
+			saveMonitorIdentityObservation(t, s, f, at.Add(3*time.Second), func(row *ops.UsageSession) { row.MonitorConversation = conversation })
 			save(at.Add(4*time.Second), f.session.AccountID, "")
 			return at.Add(2 * usageHandoffGrace)
 		},
@@ -782,19 +782,29 @@ func TestUsageMonitorKeepsWhatAReplacementProved(t *testing.T) {
 
 // While the account of the process is not known for a moment, the report shows
 // the metrics of an earlier process in the same terminal, with the API access
-// that one used. That does not end the selection.
+// that one used. That does not end the selection, also not when the person
+// just began another conversation or restarted the harness.
 func TestUsageMonitorKeepsItsProcessBesideMetricsOfAnEarlierOne(t *testing.T) {
-	s := openTest(t)
-	f, before := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
-	at := due(before)
-	saveMonitorIdentityObservation(t, s, f, at, func(row *ops.UsageSession) {
-		row.ObservedAt = at.Add(-time.Hour).Add(time.Second).UnixMilli()
-		row.Source, row.AuthMode, row.AccountID = "claude-statusline", "api", ops.UsageID("earlier-api-access")
-	})
-	if _, err := s.ClaimUsageMonitor(t.Context(), at); err != nil {
-		t.Fatal(err)
-	}
-	if m := getMonitor(t, s, f); m.NextCheck == 0 || !m.AutoUpdate {
-		t.Fatalf("the selection ended: %+v", m)
+	for name, change := range map[string]func(*ops.UsageSession){
+		"same":              func(*ops.UsageSession) {},
+		"next conversation": func(row *ops.UsageSession) { row.MonitorConversation = ops.UsageID("next-conversation") },
+		"restarted":         restarted,
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTest(t)
+			f, before := seatedMonitor(t, s, time.Now().UTC().Truncate(time.Millisecond))
+			at := due(before)
+			saveMonitorIdentityObservation(t, s, f, at, func(row *ops.UsageSession) {
+				change(row)
+				row.ObservedAt = at.Add(-time.Hour).Add(time.Second).UnixMilli()
+				row.Source, row.AuthMode, row.AccountID = "claude-statusline", "api", ops.UsageID("earlier-api-access")
+			})
+			if _, err := s.ClaimUsageMonitor(t.Context(), at); err != nil {
+				t.Fatal(err)
+			}
+			if m := getMonitor(t, s, f); m.NextCheck == 0 || !m.AutoUpdate {
+				t.Fatalf("the selection ended: %+v", m)
+			}
+		})
 	}
 }
