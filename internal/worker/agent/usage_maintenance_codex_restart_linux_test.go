@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -18,6 +19,8 @@ import (
 	"github.com/patrick-1984/ai-minion/internal/policymap"
 	"github.com/patrick-1984/ai-minion/internal/proto"
 	"github.com/patrick-1984/ai-minion/internal/worker/store"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
+	"github.com/patrick-1984/ai-minion/internal/worker/term/tmux"
 )
 
 const codexRestartConversation = "f1643221-937d-4479-a6c5-ec9f3a5cc00b"
@@ -777,6 +780,64 @@ func TestUsageMaintenanceCodexRestartsHeldConversation(t *testing.T) {
 	if got := call(codexRestartConversation); got.Status != "resumed" || got.RunningVersion != available ||
 		len(starts()) != 2 || starts()[1] != "resume "+codexRestartConversation+" @"+available {
 		t.Fatalf("restart on the held conversation = %+v, starts %q, screen:\n%s", got, starts(), srv.Capture(session))
+	}
+}
+
+// codexQuitTestHost runs afterQuit once the exit command was submitted.
+type codexQuitTestHost struct {
+	*tmux.Host
+	afterQuit func()
+}
+
+func (h *codexQuitTestHost) QuitUsageMonitor(ctx context.Context, p term.PaneRef, sid, name string, cursor ops.Cursor, row string) error {
+	err := h.Host.QuitUsageMonitor(ctx, p, sid, name, cursor, row)
+	if err == nil {
+		h.afterQuit()
+	}
+	return err
+}
+
+// The network is gone from the moment Codex was asked to leave: the restart
+// is finished and confirmed with what was verified before, without a second
+// proof of the release from the network.
+func TestUsageMaintenanceCodexRestartNeedsNoNetworkAfterTheExit(t *testing.T) {
+	binary := maintenanceTestBinary(t)
+	ex, srv := realExecutor(t)
+	host := &codexQuitTestHost{Host: ex.host.(*tmux.Host)}
+	ex.host = host
+	workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
+	home := maintenanceFixtureHome(t, "")
+	profile, binDir := filepath.Join(home, ".codex"), filepath.Join(home, ".local", "bin")
+	const running, available = "0.178.1", "0.179.1"
+	_, launcher, triple := writeStandaloneFixture(t, profile, binDir, running, maintenanceFixtureVersion(binary, running))
+	fakeCodexStandaloneRelease(t, available, triple, maintenanceFixtureVersion(binary, available))
+	for _, f := range []string{".usage-maintenance-fixture", "codex-tui.fixture"} {
+		maintenanceTestWrite(t, filepath.Join(home, f), nil, 0o600)
+	}
+	maintenanceTestWrite(t, filepath.Join(home, "codex-update.fixture"), []byte(available), 0o600)
+	saved := codexRestartQuiet
+	codexRestartQuiet = 200 * time.Millisecond
+	t.Cleanup(func() { codexRestartQuiet = saved })
+	var offline atomic.Bool
+	host.afterQuit = func() { offline.Store(true) }
+	online := verifyCodexStandaloneAsset
+	verifyCodexStandaloneAsset = func(ctx context.Context, release, asset string, digest [sha256.Size]byte, file *os.File) bool {
+		return !offline.Load() && online(ctx, release, asset, digest, file)
+	}
+	t.Cleanup(func() { verifyCodexStandaloneAsset = online })
+	session := srv.NewSession("codex-offline", "env", "-i", "HOME="+home, "PATH="+binDir+":/usr/bin:/bin", "TERM=xterm-256color", "/bin/bash", "-i")
+	srv.WaitFor(session, "$", 5*time.Second)
+	srv.SendKeys(session, launcher, "Enter")
+	srv.WaitFor(session, "Codex fixture "+running, 5*time.Second)
+	a, before := maintenanceTestTarget(t, ex, workerID, "codex", "OpenAI", "codex-offline")
+	if err := state.RecordHarnessEvent(t.Context(), grant, store.HarnessEvent{ProcessPID: before.process.pid, ProcessBirth: before.process.birth,
+		Session: "codex-offline", Pane: before.pane.ID, Harness: "codex", NativeID: ops.UsageID("codex-thread", grant, codexRestartConversation),
+		Kind: "session_start", Created: before.session.Created.Unix(), At: time.Now()}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(300 * time.Millisecond)
+	if got := maintenanceAfterInstall(t, ex, owner, a); got.Status != "resumed" || got.RunningVersion != available || !offline.Load() {
+		t.Fatalf("restart without a network after the exit = %+v (offline %v), screen:\n%s", got, offline.Load(), srv.Capture(session))
 	}
 }
 

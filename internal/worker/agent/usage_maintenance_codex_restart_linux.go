@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -74,6 +75,9 @@ type codexRestartPlan struct {
 	// running Codex, with what the user's shell setup added.
 	fresh   bool
 	options []string
+	// proven is the installed standalone executable whose release signature
+	// was verified before Codex was asked to leave.
+	proven os.FileInfo
 }
 
 // codexBeforeFinalCheck runs, in tests only, between the verification and
@@ -922,6 +926,9 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 		return result
 	}
 	inst := codexHarnessInstallation(c, "")
+	// Read before the verification: a file that changes after this is no
+	// longer the proven one.
+	proven := c.installedFile(result.AvailableVersion)
 	if inst.Skip != "" || c.installedVersion(ctx) != result.AvailableVersion ||
 		inst.Verify == nil || !inst.Verify(ctx, result.AvailableVersion) {
 		// Only a verified installation is worth a restart.
@@ -941,6 +948,7 @@ func (m *usageMaintenanceRun) restartCodex(ctx context.Context, original monitor
 	if reason != "" {
 		return m.waiting(result, reason)
 	}
+	plan.proven = proven
 	if !shared(ctx, original.session.Name) {
 		return m.waiting(result, "wait_shared")
 	}
@@ -1218,10 +1226,15 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 	}
 	defer func() { _ = running.Close() }()
 	version := ""
-	if c.standalone() {
-		version, _ = c.standaloneRunningVersion(ctx, running)
-	} else {
+	switch info, err := running.Stat(); {
+	case !c.standalone():
 		version = c.version(ctx, running)
+	case err == nil && sameUntouchedFile(info, plan.proven):
+		// The release proof comes from the network, which may be gone by
+		// now. This is the very file it was made for before the exit.
+		version = m.receipt.Available
+	default:
+		version, _ = c.standaloneRunningVersion(ctx, running)
 	}
 	if version != m.receipt.Available || c.confirmAccount(ctx, running, current.process.profile, m.args.Monitor) != "" {
 		return ""
@@ -1230,6 +1243,35 @@ func (m *usageMaintenanceRun) resumedCodexBinding(ctx context.Context, original 
 		return ""
 	}
 	return current.process.binding(current.session, current.pane, "codex")
+}
+
+// installedFile describes the executable of the selected standalone release,
+// nil when another release than version is selected.
+func (c codexMaintenanceInstall) installedFile(version string) os.FileInfo {
+	if !c.standalone() {
+		return nil
+	}
+	f, selected, ok := c.standaloneInstalledBinary(c.packageDir)
+	if !ok {
+		return nil
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil || selected != version {
+		return nil
+	}
+	return info
+}
+
+// sameUntouchedFile: b is the file of a, and nothing wrote to it, replaced
+// it or changed its attributes in between.
+func sameUntouchedFile(a, b os.FileInfo) bool {
+	if a == nil || b == nil || !os.SameFile(a, b) || a.Size() != b.Size() || !a.ModTime().Equal(b.ModTime()) {
+		return false
+	}
+	x, ok := a.Sys().(*syscall.Stat_t)
+	y, ok2 := b.Sys().(*syscall.Stat_t)
+	return ok && ok2 && x.Ctim == y.Ctim
 }
 
 // launch is what the receipt keeps of the command line this plan starts (its
