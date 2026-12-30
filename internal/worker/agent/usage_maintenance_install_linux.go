@@ -284,14 +284,6 @@ func claudeMaintenanceDataHome(raw []byte, home, profile string) (string, bool) 
 	return dataHome, true
 }
 
-func claudeMaintenanceForeground(ctx context.Context, current monitorSession) bool {
-	if claudeForegroundCommand(maintenanceForegroundLineage(ctx, current), current) {
-		return true
-	}
-	_, wrapped := claudeWrappedPane(ctx, current)
-	return wrapped
-}
-
 // claudeWrappedPane accepts a Claude Code started by its pane's own start
 // command (a system shell -c script) that resumes exactly this
 // conversation once, in the terminal's foreground group, below the pane
@@ -890,6 +882,20 @@ func lockMaintenanceDirectory(path string) (func(), bool) {
 	return func() { _ = unix.Close(fd) }, true
 }
 
+// claudeRestartVariable names what Claude Code's own /restart sets for the
+// process that takes its place (measured with 2.1.358). It is not the
+// operator's configuration and differs after every restart.
+func claudeRestartVariable(name string) bool {
+	switch name {
+	case "CLAUDE_CODE_OWN_RESTART", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_PERSONS_COREDUMP_FILTER":
+		return true
+	}
+	return strings.HasPrefix(name, "CLAUDE_CODE_RELAUNCH_") || strings.HasPrefix(name, "CLAUDE_RELAUNCH_")
+}
+
+// readPolicy collects the configuration a restart must not change. PATH is
+// not part of it: a launcher puts its own directory first for the process it
+// starts, and the program that runs is verified by its content.
 func (m *claudeMaintenanceProcess) readPolicy(raw []byte) bool {
 	// Managed policy may come from several sources. Treat a managed host as
 	// outside the direct native install adapter.
@@ -908,8 +914,11 @@ func (m *claudeMaintenanceProcess) readPolicy(raw []byte) bool {
 	}
 	for entry := range bytes.SplitSeq(raw, []byte{0}) {
 		k, _, _ := bytes.Cut(entry, []byte{'='})
+		if claudeRestartVariable(string(k)) {
+			continue
+		}
 		if bytes.HasPrefix(k, []byte("CLAUDE_")) || bytes.HasPrefix(k, []byte("ANTHROPIC_")) || bytes.HasPrefix(k, []byte("DISABLE_")) ||
-			bytes.Equal(k, []byte("PATH")) || bytes.Equal(k, []byte("SHELL")) {
+			bytes.Equal(k, []byte("SHELL")) {
 			policy = append(policy, string(entry))
 		}
 	}

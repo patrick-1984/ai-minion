@@ -194,14 +194,38 @@ func (p paneRespawn) resuming(command, id string, resumeOf func([]string) (strin
 
 // claudeStartOptions are the model and the effort a session uses, as the
 // options of the CLI: what Claude Code's own /restart adds to its command
-// line, and what a start by tmux has to name to keep them.
-type claudeStartOptions struct{ model, effort string }
+// line, and what a start by tmux has to name to keep them. version is the
+// model's version as the status row shows it ("5.5"); empty when not known.
+type claudeStartOptions struct{ model, version, effort string }
+
+// modelFor is the model a new command line names in place of current, the one
+// the earlier line named ("" for none). A person follows a family by its
+// alias, and so does the new line. An explicit id stays while the session
+// uses exactly that model; when the session has moved to another version of
+// the family, the line names that version instead.
+func (o claudeStartOptions) modelFor(current string) string {
+	digits, pinned := strings.CutPrefix(strings.ToLower(current), "claude-"+o.model+"-")
+	if !pinned || !claudeMaintenanceModel.MatchString(current) {
+		return o.model
+	}
+	if o.version == "" {
+		return current
+	}
+	shown := strings.ReplaceAll(o.version, ".", "-")
+	if dated, ok := strings.CutPrefix(digits, shown); ok && (dated == "" || claudeModelDate.MatchString(dated)) {
+		return current
+	}
+	return "claude-" + o.model + "-" + shown
+}
+
+// claudeModelDate is the release date at the end of a full model id.
+var claudeModelDate = regexp.MustCompile(`^-[0-9]{8}$`)
 
 // claudeStatusRow is Claude Code's status row under the editor: the model
 // family, its version, the effort, then " · " and the session's name. A
 // marker for another context size, an unknown family or a missing effort
 // does not match.
-var claudeStatusRow = regexp.MustCompile(`^(Haiku|Sonnet|Opus|Fable) [0-9]+(?:\.[0-9]+)* (auto|low|medium|high|xhigh|max|ultracode) · \S`)
+var claudeStatusRow = regexp.MustCompile(`^(Haiku|Sonnet|Opus|Fable) ([0-9]+(?:\.[0-9]+)*) (auto|low|medium|high|xhigh|max|ultracode) · \S`)
 
 // claudeStatusOptions reads the model and the effort of the session from the
 // status row, the row directly above the permission-mode row under the
@@ -216,7 +240,7 @@ func claudeStatusOptions(screen ops.Screen, composerRow int) (claudeStartOptions
 		if m == nil {
 			return claudeStartOptions{}, false
 		}
-		return claudeStartOptions{model: strings.ToLower(m[1]), effort: m[2]}, true
+		return claudeStartOptions{model: strings.ToLower(m[1]), version: m[2], effort: m[3]}, true
 	}
 	return claudeStartOptions{}, false
 }
@@ -230,7 +254,7 @@ func claudeStatusOptions(screen ops.Screen, composerRow int) (claudeStartOptions
 // " --model <alias> --effort <level>" is inserted directly after its resume
 // id. Nothing else changes: the words of the invocation are then exactly the
 // earlier ones with those four after the resume argument. A model id pinned
-// in the script stays while the session uses its family (claudePinnedModel).
+// in the script stays while the session uses that model (modelFor).
 // It returns nil when the pane's own start command already does all of it.
 func (p paneRespawn) restarting(command, id string, options claudeStartOptions, resumeOf func([]string) (string, bool)) ([]string, bool) {
 	if id == p.id && options == (claudeStartOptions{}) {
@@ -280,10 +304,7 @@ func (p paneRespawn) restarting(command, id string, options claudeStartOptions, 
 		if !ok || !parsed || !claudeMaintenanceModel.MatchString(options.model) || !slices.Contains(claudeLaunchEfforts, options.effort) {
 			return nil, false
 		}
-		if claudePinnedModel(launch.model, options.model) {
-			// The status row names only the family of a pinned model id.
-			options.model = launch.model
-		}
+		options.model = options.modelFor(launch.model)
 		if launch.model != options.model || launch.effort != options.effort {
 			head, rest = script[:len(head)], script[len(head):]
 			kept := before
@@ -348,27 +369,15 @@ func dropStartOption(script string, words []string, flag, value string) (string,
 	return before + after, slices.Concat(words[:at], words[at+drop:]), true
 }
 
-// startCommandMode is the permission mode a Claude Code started again by the
-// pane's start command will have, by the names of claudePermissionMode: the
-// --permission-mode of the script's one invocation, or else the default mode
-// the settings configure (permissions.defaultMode) in the files this
-// maintenance reads and validates: the profile's settings, the project's,
-// and the settings the script passes. Settings that name different defaults,
-// a file that cannot be read and a mode this maintenance does not restart into
-// (bypass, don't ask, plan) are unknown. No configured mode at all is "" and
-// known.
-func (m claudeMaintenanceProcess) startCommandMode(plan paneRespawn) (string, bool) {
-	words, ok := startInvocation(plan.script, "claude")
-	if !ok {
-		return "", false
-	}
-	return m.invocationMode(words)
-}
-
-// invocationMode is startCommandMode for the words of the one Claude Code
-// invocation a start will run, command first.
+// invocationMode is the permission mode a start of these words (the one Claude
+// Code invocation of a start, command first) will have, by the names of
+// claudePermissionMode: their --permission-mode, or else the default mode the
+// settings configure (permissions.defaultMode) in the files this maintenance
+// reads and validates: the profile's settings, the project's, and the
+// settings the words pass. Settings that name different defaults, a file that
+// cannot be read and a mode this maintenance does not restart into (bypass,
+// don't ask, plan) are unknown. No configured mode at all is "" and known.
 func (m claudeMaintenanceProcess) invocationMode(words []string) (string, bool) {
-	screen := map[string]string{"default": "default", "manual": "manual", "acceptEdits": "accept-edits", "auto": "auto"}
 	if len(words) == 0 {
 		return "", false
 	}
@@ -376,6 +385,12 @@ func (m claudeMaintenanceProcess) invocationMode(words []string) (string, bool) 
 	if !ok {
 		return "", false
 	}
+	return m.launchMode(launch)
+}
+
+// launchMode is invocationMode for parsed options.
+func (m claudeMaintenanceProcess) launchMode(launch claudeMaintenanceArgs) (string, bool) {
+	screen := map[string]string{"default": "default", "manual": "manual", "acceptEdits": "accept-edits", "auto": "auto"}
 	if launch.permissionMode != "" {
 		mode, ok := screen[launch.permissionMode]
 		return mode, ok
@@ -425,4 +440,41 @@ func (m claudeMaintenanceProcess) invocationMode(words []string) (string, bool) 
 	// where this session got its own at its start (the launcher, managed
 	// settings). That is known as "not named here": "" and true.
 	return configured, true
+}
+
+// startsInMode reports whether a start of these words, the script's one Claude
+// Code invocation, gives the session the mode on the screen and never a more
+// permissive one.
+//
+// The program the words name may be a launcher that adds options of its own.
+// They show only in the command line of a process it started. Claude Code's
+// own /restart always writes the mode of that moment into the new command
+// line, so a process whose command line names no mode was started by the
+// launcher, which then adds none. When the command line names a mode that the
+// words do not, either of the two may have written it, and a launcher's own
+// option may be hidden behind it: only the most permissive mode this
+// maintenance accepts is certain then.
+func (m claudeMaintenanceProcess) startsInMode(words []string, mode string) bool {
+	gives := func(started string, known bool) bool {
+		if known && started == "" {
+			// Neither the options nor the settings name a mode. The session
+			// then starts as its launcher makes every session start; a
+			// person who lowered the mode since must not get that back.
+			return mode == "auto"
+		}
+		return known && sameClaudeMode(started, mode)
+	}
+	if !gives(m.invocationMode(words)) {
+		return false
+	}
+	named, ok := parseClaudeMaintenanceArgs(append([]string{"claude"}, words[1:]...))
+	switch {
+	case !ok:
+		return false
+	case named.permissionMode != "":
+		return true
+	case m.launch.permissionMode != "":
+		return mode == "auto"
+	}
+	return gives(m.launchMode(m.launch))
 }

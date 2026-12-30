@@ -11,6 +11,7 @@ import (
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
 	"github.com/patrick-1984/ai-minion/internal/worker/agentdetect"
+	"github.com/patrick-1984/ai-minion/internal/worker/term"
 )
 
 // The start scripts measured on restored workbench panes (neutral paths and
@@ -150,7 +151,7 @@ func TestMeasuredEditorScreens(t *testing.T) {
 	suggested.Lines = append([]string(nil), claude.Lines...)
 	suggested.Lines[4] = "❯\u00a0check whether the release is live"
 	suggested.Spans = []ops.StyleSpan{{Line: 4, Start: 2, End: 35, Dim: true}}
-	if c, scrubbed, reason := claudeMonitorComposer(suggested, ""); reason != "" || c.row != suggested.Lines[4] || c.digest != composer.digest || scrubbed.Lines[4] != "❯" {
+	if c, scrubbed, reason := claudeMonitorComposer(suggested, ""); reason != "" || c.row != term.MonitorSuggestedRow || c.digest != composer.digest || scrubbed.Lines[4] != "❯" {
 		t.Fatalf("a suggestion in the empty editor = %q, %+v", reason, c)
 	}
 	for name, change := range map[string]func(*ops.Screen){
@@ -223,7 +224,7 @@ func TestMeasuredIdleClaudeScreenWithAgentHint(t *testing.T) {
 				if mode := claudePermissionMode(screen, composer.cursor.Row); mode != "auto" {
 					t.Fatalf("%s: mode = %q", what, mode)
 				}
-				if keeps, ok := claudeStatusOptions(screen, composer.cursor.Row); !ok || keeps != (claudeStartOptions{model: "haiku", effort: "medium"}) {
+				if keeps, ok := claudeStatusOptions(screen, composer.cursor.Row); !ok || keeps != (claudeStartOptions{model: "haiku", version: "5.5", effort: "medium"}) {
 					t.Fatalf("%s: status row = %+v, %v", what, keeps, ok)
 				}
 				class := agentdetect.Classify(t.Context(), agentdetect.Input{Command: "claude", Screen: clean})

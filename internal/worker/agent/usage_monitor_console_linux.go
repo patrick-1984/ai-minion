@@ -64,7 +64,8 @@ func monitorIdleEvidence(current monitorSession, s store.HarnessState, found boo
 type monitorComposer struct {
 	cursor ops.Cursor
 	digest string
-	row    string
+	// row is the editor row, or term.MonitorSuggestedRow.
+	row string
 }
 
 func (e *Executor) monitorComposer(ctx context.Context, current monitorSession, text string) (monitorComposer, string) {
@@ -174,8 +175,9 @@ func claudeMonitorComposer(screen ops.Screen, text string) (monitorComposer, ops
 	if !closed {
 		return monitorComposer{}, ops.Screen{}, "editor_unavailable"
 	}
+	row := line
 	if text == "" && start == paintedClaudePrompt && claudePromptSuggestion(screen, start) {
-		content = strings.TrimRight(start, " ")
+		content, row = strings.TrimRight(start, " "), term.MonitorSuggestedRow
 	}
 	if content != strings.TrimRight(start+text, " ") {
 		if strings.HasPrefix(content, start) {
@@ -203,7 +205,7 @@ func claudeMonitorComposer(screen ops.Screen, text string) (monitorComposer, ops
 		// Only normalize padding on the recognized mode line.
 		scrubbed.Lines[modeRow] = strings.TrimSuffix(strings.TrimRight(scrubbed.Lines[modeRow], " "), " · ← for agents")
 	}
-	return monitorComposer{cursor: *c, digest: ops.UsageID("usage-monitor-composer", scrubbed.Lines...), row: line}, scrubbed, ""
+	return monitorComposer{cursor: *c, digest: ops.UsageID("usage-monitor-composer", scrubbed.Lines...), row: row}, scrubbed, ""
 }
 
 // claudePromptSuggestion reports that the editor is empty and shows only

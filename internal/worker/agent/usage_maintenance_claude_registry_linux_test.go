@@ -156,11 +156,11 @@ func TestClaudeStartCommandKeepsModelAndEffort(t *testing.T) {
 		return ops.Screen{Lines: []string{"header", "", "──── wb-5 ─", "❯\u00a0", "─────", status, "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 2 agents"}}
 	}
 	for status, want := range map[string]claudeStartOptions{
-		"  Haiku 5.5 medium · wb-5": {model: "haiku", effort: "medium"},
-		"  Opus 5.5 medium · wb-5":  {model: "opus", effort: "medium"},
-		"  Haiku 5.5 medium · nh":   {model: "haiku", effort: "medium"},
-		"  Sonnet 5 xhigh · a b":    {model: "sonnet", effort: "xhigh"},
-		"  Fable 5.2 max · x":       {model: "fable", effort: "max"},
+		"  Haiku 5.5 medium · wb-5": {model: "haiku", version: "5.5", effort: "medium"},
+		"  Opus 5.5 medium · wb-5":  {model: "opus", version: "5.5", effort: "medium"},
+		"  Haiku 5.5 medium · nh":   {model: "haiku", version: "5.5", effort: "medium"},
+		"  Sonnet 5 xhigh · a b":    {model: "sonnet", version: "5", effort: "xhigh"},
+		"  Fable 5.2 max · x":       {model: "fable", version: "5.2", effort: "max"},
 	} {
 		if got, ok := claudeStatusOptions(screen(status), 3); !ok || got != want {
 			t.Errorf("status row %q = %+v, %v", status, got, ok)

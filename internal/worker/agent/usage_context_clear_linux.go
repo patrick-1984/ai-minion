@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"strconv"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -139,7 +140,7 @@ type usageContextClearRun struct {
 	key      string
 	check    func(context.Context) string
 	receipt  store.UsageMaintenanceReceipt
-	// cleared is the conversation a confirmed clear began.
+	// cleared is the clearedMark of the conversation a confirmed clear began.
 	cleared string
 	// credentials is the profile's credential generation around the last
 	// exact-account proof.
@@ -256,6 +257,8 @@ const clearLeftAlone = "claude-registry"
 // be resumed. A conversation without a transcript is not fresh in that
 // sense: Claude Code writes none before the first input, and cannot resume
 // it after an update. Its clear command counts as input and loses nothing.
+// That holds only while nothing says otherwise: a transcript that cannot be
+// read, or a turn recorded in a conversation without one, refuses.
 func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSession, now time.Time) (store.HarnessState, string) {
 	none := store.HarnessState{}
 	evidence, ok, err := r.state.MonitorHarnessState(ctx, found.session.Name, found.pane.ID, "claude", found.session.Created.Unix(), now)
@@ -267,7 +270,12 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 	if known {
 		held = ops.UsageID("claude-state-session", r.grant, registered.SessionID)
 	}
-	written := known && r.transcribed(found, registered.SessionID, time.Time{})
+	file, transcript := claudeTranscriptFile{}, transcriptUnknown
+	if known {
+		file, transcript = r.transcript(found, registered.SessionID)
+	}
+	// What this Worker's last clear began, untouched since.
+	untouched := known && r.receipt.Cleared != "" && transcript != transcriptUnknown && r.receipt.Cleared == clearedMark(held, file)
 	if ok && evidence.NativeID != "" && evidence.ProcessPID == found.process.pid && evidence.ProcessBirth == found.process.birth {
 		if known && (registered.Status != "" && registered.Status != "idle" || held != evidence.NativeID) {
 			// Claude Code itself does not call the session idle, or the
@@ -275,7 +283,7 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 			return none, "busy"
 		}
 		if !evidence.SessionStarted.IsZero() && !evidence.TurnSeen && evidence.State == ops.PaneStateStable &&
-			(!known || written || held == r.receipt.Cleared) {
+			(!known || transcript != transcriptAbsent || untouched) {
 			return evidence, "fresh"
 		}
 		return evidence, ""
@@ -291,37 +299,75 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 	}
 	evidence = store.HarnessState{ProcessPID: found.process.pid, ProcessBirth: found.process.birth, NativeID: held,
 		State: ops.PaneStateStable, Source: clearLeftAlone}
-	if r.receipt.Cleared == held && !r.transcribed(found, registered.SessionID, time.Unix(0, r.receipt.StartedAt).Add(time.Minute)) {
-		// What this Worker's last clear began, untouched since.
+	if untouched {
 		return evidence, "fresh"
-	}
-	if !written {
-		return evidence, ""
 	}
 	old, seen, err := run.retained(ctx, found, now)
 	if err != nil {
 		return none, "unavailable"
 	}
-	if seen && old.NativeID == held && old.ProcessBirth == found.process.birth && !old.SessionStarted.IsZero() && !old.TurnSeen {
+	seen = seen && old.NativeID == held && old.ProcessBirth == found.process.birth
+	if transcript == transcriptUnknown || transcript == transcriptAbsent && seen && old.TurnSeen {
+		// It was used, or may have been, and could not be opened again.
+		return none, "needs_turn"
+	}
+	if transcript == transcriptPresent && seen && !old.SessionStarted.IsZero() && !old.TurnSeen {
 		return evidence, "fresh"
 	}
 	return evidence, ""
 }
 
-// transcribed reports whether Claude Code keeps a transcript of the
-// conversation, written to at or after since.
-func (r *usageContextClearRun) transcribed(found monitorSession, id string, since time.Time) bool {
+// clearedMark names a conversation together with its transcript as it stood
+// when the clear that began it was confirmed.
+func clearedMark(conversation string, file claudeTranscriptFile) string {
+	return ops.UsageID("usage-context-cleared", conversation, strconv.FormatInt(file.size, 10), strconv.FormatInt(file.written, 10))
+}
+
+// mark is the clearedMark of the conversation a confirmed clear began, once
+// Claude Code has written what it writes by itself at its start. "" when the
+// registry does not name that conversation.
+func (r *usageContextClearRun) mark(ctx context.Context, found monitorSession, conversation string) string {
+	settled, stop := context.WithTimeout(context.WithoutCancel(ctx), usageContextClearSettle)
+	defer stop()
+	last := ""
+	for {
+		registered, known := claudeRegistered(found.process)
+		if !known || ops.UsageID("claude-state-session", r.grant, registered.SessionID) != conversation {
+			return ""
+		}
+		file, transcript := r.transcript(found, registered.SessionID)
+		if transcript == transcriptUnknown {
+			return ""
+		}
+		now := clearedMark(conversation, file)
+		if now == last && transcript == transcriptPresent {
+			return now
+		}
+		last = now
+		select {
+		case <-settled.Done():
+			return last
+		case <-time.After(usageContextClearSettle / 4):
+		}
+	}
+}
+
+// usageContextClearSettle bounds the wait for the first writes of a new
+// conversation.
+const usageContextClearSettle = 2 * time.Second
+
+// transcript is what is known about the transcript of a conversation.
+func (r *usageContextClearRun) transcript(found monitorSession, id string) (claudeTranscriptFile, transcriptState) {
 	dir := openOwnedProc(found.process.pid)
 	if dir == nil {
-		return false
+		return claudeTranscriptFile{}, transcriptUnknown
 	}
 	src, ok := procClaudeSrc(dir)
 	_ = dir.Close()
 	if !ok || src.Cwd == "" {
-		return false
+		return claudeTranscriptFile{}, transcriptUnknown
 	}
-	written, ok := claudeTranscriptWritten(found.process.profile, src.Cwd, id)
-	return ok && !written.Before(since)
+	return claudeTranscriptAnywhere(found.process.profile, src.Cwd, id)
 }
 
 // retained is the state the pane's still kept lifecycle events show.
@@ -412,7 +458,9 @@ func (r *usageContextClearRun) clear(ctx context.Context) string {
 		return r.finish(ctx, status)
 	}
 	status, began := r.confirm(ctx, checked, evidence, sent)
-	r.cleared = began
+	if status == "cleared" {
+		r.cleared = r.mark(ctx, checked, began)
+	}
 	return r.finish(ctx, status)
 }
 

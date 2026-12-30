@@ -431,8 +431,10 @@ func shellCommands(script string) ([][]string, bool) {
 // name as well; zero leaves them. respawns is false when a start by tmux
 // could give the session another permission mode, model or effort: then only
 // a restart in place is confirmed, and a pane left at its shell stays there
-// with an uncertain result.
-func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original monitorSession, plan paneRespawn, resume string, keeps claudeStartOptions, respawns bool, unlock func()) ops.UsageMaintenanceResult {
+// with an uncertain result. sameStart is asked once more right before tmux
+// starts it: a settings file may have changed since the keys. hashes are those
+// of the verified release.
+func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original monitorSession, plan paneRespawn, resume string, keeps claudeStartOptions, respawns bool, sameStart func() bool, hashes []string, unlock func()) ops.UsageMaintenanceResult {
 	r := m.receipt
 	uncertain := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: r.Running, AvailableVersion: r.Available}
 	host, hostOK := original.starts.(paneRespawnHost)
@@ -450,7 +452,6 @@ func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original 
 	holder, holds := m.state.(interface {
 		HoldWrites(context.Context) (func(), error)
 	})
-	hashes := claudeReleaseHashes(ctx, r.Available)
 	if !hostOK || !holds || len(hashes) == 0 {
 		return uncertain
 	}
@@ -479,13 +480,21 @@ func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original 
 		case <-tick.C:
 		}
 	}
+	if words, ok := startInvocation(plan.script, "claude"); ok && r.Effort != keeps.effort {
+		// Claude Code left on its own restart command: the start by tmux
+		// names what the new process has to run with.
+		r.Model, r.Effort = keeps.modelFor(namedModel(words)), keeps.effort
+		if !m.save(ctx, r) {
+			return uncertain
+		}
+	}
 	release, err := holder.HoldWrites(ctx)
 	if err != nil {
 		return uncertain
 	}
 	// The start command reopens plan.id: only when that is the
 	// conversation the restart was for.
-	if m.check(ctx) != "" || !paneStartFinished(ctx, plan) || r.Conversation != ops.UsageID("claude-state-session", m.grant, plan.id) ||
+	if m.check(ctx) != "" || !paneStartFinished(ctx, plan) || !sameStart() || r.Conversation != ops.UsageID("claude-state-session", m.grant, plan.id) ||
 		r.Unobserved && !m.ordinaryInput(ctx, original) {
 		release()
 		return uncertain
@@ -502,7 +511,7 @@ func (m *usageMaintenanceRun) finishWrappedClaude(ctx context.Context, original 
 	// Nothing more is typed: the pane is free during the long wait for a
 	// start command that may first wait for its environment.
 	unlock()
-	return m.confirmClaudeResumeWithin(ctx, respawnConfirmWindow(ctx))
+	return m.confirmClaudeResumeWithin(ctx, hashes, respawnConfirmWindow(ctx))
 }
 
 // paneStartFinished: the pane process is the same process, its start

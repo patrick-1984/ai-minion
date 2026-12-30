@@ -34,6 +34,11 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 		{"hook_reports", "cleared", true},
 		{"silent", "cleared", true},
 		{"never_used", "cleared", true},
+		// What was said cannot be opened again, or may not be.
+		{"unreadable", "needs_turn", false},
+		{"used_without_transcript", "needs_turn", false},
+		// Its transcript is that of the directory the session was started in.
+		{"moved", "cleared", true},
 		{"same_conversation", "uncertain", true},
 		{"other_event", "uncertain", true},
 		{"young", "recent", false},
@@ -111,10 +116,21 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 			default:
 				register(thread, "idle")
 			}
-			if tc.name != "never_used" {
+			switch tc.name {
+			case "never_used", "used_without_transcript":
+			case "moved":
+				maintenanceTestWrite(t, filepath.Join(profile, "projects", "-elsewhere", thread+".jsonl"), []byte("{}\n"), 0o600)
+			default:
 				maintenanceTestWrite(t, transcript(thread), []byte("{}\n"), 0o600)
 			}
 			switch tc.name {
+			case "unreadable":
+				if err := os.Chmod(transcript(thread), 0); err != nil {
+					t.Fatal(err)
+				}
+			case "used_without_transcript":
+				record("turn_start", "", thread, 0)
+				record("turn_end", "", thread, 2*time.Hour)
 			case "open_schedule":
 				// The last turn ended two hours ago and left a wake-up.
 				record("turn_succeeded", "", thread, 2*time.Hour)
@@ -158,7 +174,8 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 			}
 			began := ""
 			if tc.wanted == "cleared" {
-				began = ops.UsageID("claude-state-session", grant, next)
+				file, _ := claudeTranscriptAt(profile, procCwd(current.process.pid), next)
+				began = clearedMark(ops.UsageID("claude-state-session", grant, next), file)
 			}
 			if !tc.cleared && receipt != (store.UsageMaintenanceReceipt{}) ||
 				tc.cleared && (receipt.Phase != tc.wanted || receipt.Conversation != ops.UsageID("claude-state-session", grant, thread) || receipt.Cleared != began) {
@@ -178,10 +195,9 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 			if tc.name != "silent" {
 				return
 			}
-			used := time.Now().Add(2 * time.Minute)
-			if err := os.Chtimes(transcript(next), used, used); err != nil {
-				t.Fatal(err)
-			}
+			// A short turn right after the clear, by a harness whose hooks
+			// report nothing.
+			maintenanceTestWrite(t, transcript(next), []byte("{}\n{}\n"), 0o600)
 			host.afterClear = func() { register(thread, "idle") }
 			a.AttemptID = ops.NewUUIDv7()
 			if again := contextClearTestCall(t, ex, owner, a); again.Status != "cleared" {

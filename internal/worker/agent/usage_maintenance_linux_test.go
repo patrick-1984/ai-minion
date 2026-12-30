@@ -217,17 +217,7 @@ func maintenanceTestTarget(t *testing.T, ex *Executor, workerID, harness, provid
 
 func maintenanceTestCall(t *testing.T, ex *Executor, owner string, a ops.UsageMaintenanceArgs) ops.UsageMaintenanceResult {
 	t.Helper()
-	server, err := NewOpServer(OpServerConfig{Executor: ex, Policy: ex.policy})
-	if err != nil {
-		t.Fatal(err)
-	}
-	access := policymap.Map{Serial: 1, WorkerID: a.Target.WorkerID, IssuedAt: time.Now().UnixMilli(),
-		Users: []policymap.User{{UserID: owner, Name: "fixture-owner", Actions: []ops.Action{ops.ActionOperate}}}}
-	link := linkFrom(mapLink(t, access))
-	link.Welcome = HubWelcome{WorkerID: a.Target.WorkerID, OwnerID: owner}
-	stream := newFakeOpStream(t, map[string]any{"type": proto.TypeOpRequest, "op": ops.OpUsageMaintenance,
-		"origin": proto.Origin{Kind: proto.OriginUser, UserID: owner}, "actions": []ops.Action{ops.ActionOperate}, "args": a})
-	server.ServeStream(withLink(t.Context(), link), stream)
+	stream := maintenanceTestStream(t.Context(), t, ex, owner, a)
 	if got := stream.types(t); !slices.Equal(got, []string{proto.TypeOpResult}) {
 		t.Fatalf("maintenance did not return a result: %v", stream.errorFrame(t).Code)
 	}
@@ -240,6 +230,23 @@ func maintenanceTestCall(t *testing.T, ex *Executor, owner string, a ops.UsageMa
 		t.Fatal("invalid maintenance result")
 	}
 	return result
+}
+
+// maintenanceTestStream serves one request over a Hub link that ends with ctx.
+func maintenanceTestStream(ctx context.Context, t *testing.T, ex *Executor, owner string, a ops.UsageMaintenanceArgs) *fakeOpStream {
+	t.Helper()
+	server, err := NewOpServer(OpServerConfig{Executor: ex, Policy: ex.policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	access := policymap.Map{Serial: 1, WorkerID: a.Target.WorkerID, IssuedAt: time.Now().UnixMilli(),
+		Users: []policymap.User{{UserID: owner, Name: "fixture-owner", Actions: []ops.Action{ops.ActionOperate}}}}
+	link := linkFrom(mapLink(t, access))
+	link.Welcome = HubWelcome{WorkerID: a.Target.WorkerID, OwnerID: owner}
+	stream := newFakeOpStream(t, map[string]any{"type": proto.TypeOpRequest, "op": ops.OpUsageMaintenance,
+		"origin": proto.Origin{Kind: proto.OriginUser, UserID: owner}, "actions": []ops.Action{ops.ActionOperate}, "args": a})
+	server.ServeStream(withLink(ctx, link), stream)
+	return stream
 }
 
 // maintenanceAfterInstall repeats a maintenance call while the vendor
@@ -935,7 +942,7 @@ func TestUsageMaintenanceClaudeSharedWorkbenchTmux(t *testing.T) {
 	binary := maintenanceTestBinary(t)
 	old, newer := maintenanceFixtureVersion(binary, maintenanceClaudeOld), maintenanceFixtureVersion(binary, maintenanceClaudeNew)
 	for _, tc := range []struct{ name, status, detail string }{
-		{"stage_with_foreground_wrapper", "installed", ""},
+		{"adopt_with_foreground_wrapper", "resumed", ""},
 		{"adopt_only_selected", "resumed", ""},
 		{"foreign_profile_link", "unsupported", "installer_layout"},
 		{"bad_artifact_digest", "unavailable", ""},
@@ -1052,7 +1059,7 @@ func TestUsageMaintenanceClaudeSharedWorkbenchTmux(t *testing.T) {
 				if name == "second" && tc.name == "proxy_peer" {
 					args = slices.Insert(args, 2, "HTTPS_PROXY=http://proxy.example.invalid:3012")
 				}
-				if tc.name == "stage_with_foreground_wrapper" {
+				if tc.name == "adopt_with_foreground_wrapper" {
 					args = append(args, wrapper)
 					if name == "second" {
 						maintenanceTestWrite(t, filepath.Join(home, "draft.fixture"), []byte("unsubmitted sibling draft"), 0o600)
@@ -1123,10 +1130,16 @@ func TestUsageMaintenanceClaudeSharedWorkbenchTmux(t *testing.T) {
 			if err != nil || sibling.process != pair[1].start.process || !os.SameFile(siblingFile, oldInode) {
 				t.Fatalf("the unselected sibling changed runtime identity or executable: %v", err)
 			}
-			if tc.name == "stage_with_foreground_wrapper" {
+			if tc.name == "adopt_with_foreground_wrapper" {
 				srv.WaitFor(pair[1].pane, "unsubmitted sibling draft", 5*time.Second)
 			}
-			if tc.status == "resumed" {
+			if tc.name == "adopt_with_foreground_wrapper" {
+				// It says what it waits for, with the draft untouched.
+				if got := maintain(pair[1]); got.Status != "installed" || got.Reason != "wait_screen" {
+					t.Fatalf("second profile with a draft = %+v", got)
+				}
+				assertMaintenanceFixtureFile(t, filepath.Join(pair[1].home, "restart.fixture"), false, "")
+			} else if tc.status == "resumed" {
 				if got := maintain(pair[1]); got.Status != "resumed" {
 					t.Fatalf("second profile could not adopt the staged release: %+v", got)
 				}

@@ -553,11 +553,23 @@ func TestPlainShellInvocation(t *testing.T) {
 			t.Errorf("%q: line %q, waits for %q", start.invocation, line, wait)
 		}
 	}
-	for model, want := range map[string]bool{"claude-haiku-5-5": true, "claude-haiku-5": true, "claude-opus-5-5": false, "haiku": false,
-		"claude-haikus-5": false, "opus": false} {
-		if got := claudePinnedModel(model, "haiku"); got != want {
-			t.Errorf("%q pins haiku = %v, want %v", model, got, want)
+	// The line names the model the session uses: an alias follows its family,
+	// an explicit id stays while the session uses exactly that model.
+	for _, tc := range []struct{ named, shown, want string }{
+		{"claude-haiku-5-5", "5.5", "claude-haiku-5-5"}, {"claude-haiku-5-5-20261001", "5.5", "claude-haiku-5-5-20261001"},
+		{"claude-haiku-5", "5", "claude-haiku-5"}, {"claude-haiku-4-5", "5.5", "claude-haiku-5-5"}, {"claude-haiku-5", "5.5", "claude-haiku-5-5"},
+		{"claude-haiku-5-5", "5", "claude-haiku-5"}, {"claude-haiku-5-5", "", "claude-haiku-5-5"},
+		{"haiku", "5.5", "haiku"}, {"", "5.5", "haiku"}, {"opus", "5.5", "haiku"}, {"claude-opus-5-5", "5.5", "haiku"}, {"claude-haikus-5", "5", "haiku"},
+	} {
+		if got := (claudeStartOptions{model: "haiku", version: tc.shown, effort: "medium"}).modelFor(tc.named); got != tc.want {
+			t.Errorf("a line naming %q while Haiku %s is used names %q next, want %q", tc.named, tc.shown, got, tc.want)
 		}
+	}
+	// The profile a person gave that one command is named again.
+	alt := plain("/abs/claude")
+	alt.environment = "env 'CLAUDE_CONFIG_DIR=/srv/alt'"
+	if line, wait := alt.line(id, keeps); wait != "" || line != "env 'CLAUDE_CONFIG_DIR=/srv/alt' /abs/claude --resume "+id+" --model haiku --effort medium" || !term.LiteralLineValid(line) {
+		t.Errorf("line with a profile = %q, waits for %q", line, wait)
 	}
 	// A fresh-start script names no conversation and keeps its own model.
 	for _, invocation := range []string{"claude --resume " + other, "claude --continue"} {
@@ -597,6 +609,12 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 		{"continue", "claude --continue", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
 		// A pinned id of the family the status row shows stays.
 		{"pinned", "claude --model claude-haiku-5-5 --effort high", "resumed", "", "--model claude-haiku-5-5 --effort medium --resume " + thread},
+		// The session moved to another version of the family since.
+		{"pinned_other", "claude --model claude-haiku-4-5 --effort high", "resumed", "", "--model claude-haiku-5-5 --effort medium --resume " + thread},
+		// The profile was given to that one command.
+		{"one_shot_profile", `CLAUDE_CONFIG_DIR="$HOME/alt" claude`, "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
+		// Claude Code shows its own suggestion for the next prompt.
+		{"suggested", "claude", "resumed", "", "--resume " + thread + " --model haiku --effort medium"},
 		{"other_dir", `cd / && (cd "$HOME" && exec claude)`, "installed", "wait_start_shape", ""},
 		{"sh_shell", "claude", "installed", "wait_start_shape", ""},
 		{"read_after", "claude; read answer", "uncertain", "", ""},
@@ -625,6 +643,13 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 			workerID, owner, grant, state := maintenanceTestEnrollment(t, ex)
 			home := maintenanceFixtureHome(t, "")
 			profile := filepath.Join(home, ".claude")
+			if tc.name == "one_shot_profile" {
+				profile = filepath.Join(home, "alt")
+				maintenanceTestWrite(t, filepath.Join(home, "claude-profile.fixture"), []byte(profile), 0o600)
+			}
+			if tc.name == "suggested" {
+				maintenanceTestWrite(t, filepath.Join(home, "suggestion.fixture"), []byte("next fixture prompt"), 0o600)
+			}
 			launcher := filepath.Join(home, ".local", "bin", "claude")
 			versions := filepath.Join(home, ".local", "share", "claude", "versions")
 			maintenanceTestWrite(t, filepath.Join(profile, "settings.json"), []byte(`{"statusLine":{"command":"minion _claude-export"}}`), 0o600)
@@ -792,7 +817,7 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 				t.Fatalf("starts on the new release = %q, want %q; pane process %d, before %d", lines, tc.start, after.pane.PID, before.pane.PID)
 			}
 			receipt, err := state.UsageMaintenanceReceipt(t.Context(), grant, a.Monitor.SessionID)
-			if err != nil || receipt.Phase != "resumed" || receipt.Model != map[bool]string{true: "claude-haiku-5-5", false: "haiku"}[tc.name == "pinned"] || receipt.Effort != "medium" {
+			if err != nil || receipt.Phase != "resumed" || receipt.Model != map[bool]string{true: "claude-haiku-5-5", false: "haiku"}[strings.HasPrefix(tc.name, "pinned")] || receipt.Effort != "medium" {
 				t.Fatalf("receipt = %+v, %v", receipt, err)
 			}
 			// The next update finds the same kind of pane, and its shell
@@ -807,7 +832,10 @@ func TestUsageMaintenanceClaudePlainShell(t *testing.T) {
 				// The wrapper replaced itself by the program: its path is typed.
 				command = launcher
 			}
-			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", effort: "medium"}); wait != "" || line != command+" "+tc.start {
+			if tc.name == "one_shot_profile" {
+				command = "env 'CLAUDE_CONFIG_DIR=" + profile + "' claude"
+			}
+			if line, wait := again.line(thread, claudeStartOptions{model: "haiku", version: "5.5", effort: "medium"}); wait != "" || line != command+" "+tc.start {
 				t.Fatalf("the next line = %q, %q", line, wait)
 			}
 			if _, detail := readClaudeMaintenance(t.Context(), after); detail != "" {

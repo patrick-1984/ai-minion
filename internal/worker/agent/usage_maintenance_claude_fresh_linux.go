@@ -4,6 +4,8 @@ package agent
 
 import (
 	"context"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -35,6 +37,10 @@ type claudeFreshStart struct {
 	// invocation is the script's one Claude Code invocation, command first;
 	// for a plain shell the command line it ran.
 	invocation string
+	// environment is what stands before the invocation so that it uses the
+	// profile of the running process whatever the shell exports: "env" with
+	// assignments, or empty (shellEnvironment).
+	environment string
 	// plain: a plain shell (claudePlainPane), typed into only at its prompt.
 	plain bool
 }
@@ -109,11 +115,12 @@ func claudeFreshPane(ctx context.Context, current monitorSession) (claudeFreshSt
 	}
 	line, ok := term.LiteralLine(invocation)
 	cwd, birth := procCwd(current.process.pid), agentdetect.ProcessBirth(paneProc.PID)
-	if !ok || cwd == "" || birth == "" || procCwd(paneProc.PID) != cwd {
+	environment, kept := shellEnvironment(current.process.pid, paneProc.PID)
+	if !ok || !kept || cwd == "" || birth == "" || procCwd(paneProc.PID) != cwd {
 		return none, false
 	}
 	return claudeFreshStart{shell: term.PaneRef{ID: current.pane.ID, PID: paneProc.PID, Command: shell}, shellBirth: birth, cwd: cwd,
-		start: start, invocation: line}, true
+		start: start, invocation: line, environment: environment}, true
 }
 
 // A terminal whose pane runs a plain interactive shell: tmux started its
@@ -194,11 +201,50 @@ func claudePlainPane(ctx context.Context, current monitorSession) (claudeFreshSt
 	}
 	_, parsed := parseClaudeMaintenanceArgs(invocation)
 	line, literal := term.LiteralLine(invocation)
-	if !parsed || !literal {
+	environment, kept := shellEnvironment(current.process.pid, paneProc.PID)
+	if !parsed || !literal || !kept {
 		return none, "wait_start_command"
 	}
 	return claudeFreshStart{shell: term.PaneRef{ID: current.pane.ID, PID: paneProc.PID, Command: shell}, shellBirth: birth, cwd: cwd,
-		start: start, invocation: line, plain: true}, ""
+		start: start, invocation: line, environment: environment, plain: true}, ""
+}
+
+// shellEnvironment is what a command line typed into the shell needs before
+// the program so that it uses the same profile and installation as the
+// running process. A person may have named them for that one command
+// ("CLAUDE_CONFIG_DIR=... claude"), and what the shell exports by now cannot
+// be read: the environment it was started with is compared, and whatever the
+// process has different, and its profile in any case, is named again. False
+// when the process lacks a value the shell has, or a value cannot be typed.
+func shellEnvironment(process, shell int) (string, bool) {
+	read := func(pid int) ([]byte, bool) {
+		dir := openOwnedProc(pid)
+		if dir == nil {
+			return nil, false
+		}
+		defer func() { _ = dir.Close() }()
+		return readProcFile(dir, "environ", processEnvLimit)
+	}
+	runs, ok := read(process)
+	starts, shellOK := read(shell)
+	if !ok || !shellOK {
+		return "", false
+	}
+	words := []string{"env"}
+	for _, name := range []string{"HOME", "XDG_DATA_HOME", "CLAUDE_CONFIG_DIR"} {
+		value, given := procEnvValue(runs, name), procEnvValue(starts, name)
+		switch {
+		case value == given && (value == "" || name != "CLAUDE_CONFIG_DIR"):
+		case value == "":
+			return "", false
+		default:
+			words = append(words, name+"="+value)
+		}
+	}
+	if len(words) == 1 {
+		return "", true
+	}
+	return term.LiteralLine(words)
 }
 
 // plainShellInvocation is the command line an interactive shell ran to
@@ -262,9 +308,11 @@ func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, str
 	// model and effort.
 	again, ok := parseClaudeMaintenanceArgs(append([]string{"claude"}, typed[1:]...))
 	line, literal := term.LiteralLine(typed)
-	sameModel := again.model == keeps.model || claudePinnedModel(again.model, keeps.model)
-	if !ok || !literal || again.resume != id || !sameModel || again.effort != keeps.effort {
+	if !ok || !literal || again.resume != id || again.model != keeps.modelFor(launch.model) || again.effort != keeps.effort {
 		return "", "wait_start_command"
+	}
+	if s.environment != "" {
+		line = s.environment + " " + line
 	}
 	return line, ""
 }
@@ -276,10 +324,10 @@ func (s claudeFreshStart) line(id string, keeps claudeStartOptions) (string, str
 // since (/model, /effort, /clear): the values of --model, --effort and
 // --resume (-r) are replaced by the held ones in place, --continue (-c) is
 // dropped, and whichever of the three is missing is appended (--resume
-// first). A --model that pins an explicit id of the held family
-// (claudePinnedModel) stays: the status row names only the family. --settings
-// and --permission-mode stay as they are. The words were accepted by
-// parseClaudeMaintenanceArgs, so each option has its value.
+// first). A --model that pins an explicit id stays while the session uses
+// that model (modelFor). --settings and --permission-mode stay as they are.
+// The words were accepted by parseClaudeMaintenanceArgs, so each option has
+// its value.
 func heldRestartWords(words []string, id string, keeps claudeStartOptions) []string {
 	held := map[string]string{"--model": keeps.model, "--effort": keeps.effort, "--resume": id, "-r": id}
 	typed, named := []string{words[0]}, map[string]bool{}
@@ -294,9 +342,7 @@ func heldRestartWords(words []string, id string, keeps claudeStartOptions) []str
 			if !inline && i+1 < len(words) {
 				pinned = words[i+1]
 			}
-			if claudePinnedModel(pinned, keeps.model) {
-				value = pinned
-			}
+			value = keeps.modelFor(pinned)
 		}
 		switch {
 		case flag == "--continue" || flag == "-c":
@@ -322,16 +368,6 @@ func heldRestartWords(words []string, id string, keeps claudeStartOptions) []str
 		typed = append(typed, "--effort", keeps.effort)
 	}
 	return typed
-}
-
-// claudePinnedModel reports whether model is an explicit model id of the
-// family that alias names: not an alias itself, and the alias is one of its
-// hyphen-separated parts, ignoring case ("claude-opus-5-5" for "opus").
-func claudePinnedModel(model, alias string) bool {
-	if alias == "" || !claudeMaintenanceModel.MatchString(model) || !strings.HasPrefix(strings.ToLower(model), "claude-") {
-		return false
-	}
-	return slices.Contains(strings.Split(strings.ToLower(model), "-"), strings.ToLower(alias))
 }
 
 // waits is the pane's login shell as the Codex restart waits for it: the
@@ -361,31 +397,90 @@ func claudeProjectDir(cwd string) string {
 // the terminal at its shell. The file must be a regular, non-empty file of
 // the Worker's user.
 func claudeTranscript(profile, cwd, id string) bool {
-	_, ok := claudeTranscriptWritten(profile, cwd, id)
-	return ok
+	_, found := claudeTranscriptAt(profile, cwd, id)
+	return found == transcriptPresent
 }
 
-// claudeTranscriptWritten is claudeTranscript with the time the file was
-// last written.
-func claudeTranscriptWritten(profile, cwd, id string) (time.Time, bool) {
-	never := time.Time{}
-	if !filepath.IsAbs(profile) || filepath.Clean(profile) != profile || !filepath.IsAbs(cwd) || len(id) != 36 || !nativeConversationID(id) {
-		return never, false
+// claudeTranscriptFile tells one state of a transcript from another.
+type claudeTranscriptFile struct{ size, written int64 }
+
+// What is known about a conversation's transcript. A file that cannot be
+// read, a link and every other failure is unknown, never absent: the
+// conversation may well have been used.
+type transcriptState int
+
+const (
+	transcriptUnknown transcriptState = iota
+	transcriptAbsent
+	transcriptPresent
+)
+
+// claudeTranscriptAt looks for the transcript a start in cwd resumes.
+func claudeTranscriptAt(profile, cwd, id string) (claudeTranscriptFile, transcriptState) {
+	if !filepath.IsAbs(cwd) {
+		return claudeTranscriptFile{}, transcriptUnknown
+	}
+	return claudeTranscriptIn(profile, claudeProjectDir(filepath.Clean(cwd)), id)
+}
+
+// claudeTranscriptAnywhere looks for the conversation's transcript in cwd
+// and, when it is not there, under every other working directory of the
+// profile: a session that was moved to another directory keeps its file.
+func claudeTranscriptAnywhere(profile, cwd, id string) (claudeTranscriptFile, transcriptState) {
+	file, found := claudeTranscriptAt(profile, cwd, id)
+	if found != transcriptAbsent {
+		return file, found
+	}
+	const most = 20000
+	projects := filepath.Join(profile, "projects")
+	dir, err := os.Open(projects)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return claudeTranscriptFile{}, transcriptAbsent
+		}
+		return claudeTranscriptFile{}, transcriptUnknown
+	}
+	names, err := dir.Readdirnames(most)
+	_ = dir.Close()
+	if err != nil && !errors.Is(err, io.EOF) || len(names) == most {
+		return claudeTranscriptFile{}, transcriptUnknown
+	}
+	for _, name := range names {
+		switch _, err := os.Lstat(filepath.Join(projects, name, id+".jsonl")); {
+		case err == nil:
+			return claudeTranscriptIn(profile, name, id)
+		case !errors.Is(err, unix.ENOENT) && !errors.Is(err, unix.ENOTDIR):
+			return claudeTranscriptFile{}, transcriptUnknown
+		}
+	}
+	return claudeTranscriptFile{}, transcriptAbsent
+}
+
+func claudeTranscriptIn(profile, project, id string) (claudeTranscriptFile, transcriptState) {
+	none := claudeTranscriptFile{}
+	if !filepath.IsAbs(profile) || filepath.Clean(profile) != profile || len(id) != 36 || !nativeConversationID(id) {
+		return none, transcriptUnknown
 	}
 	// From the profile directory down, each component is opened by its
 	// name relative to the one before and is never a link: neither the
 	// projects directory, nor the directory of this working directory, nor
 	// the file can lead elsewhere. The answer is read from the opened file.
 	const directory = unix.O_RDONLY | unix.O_DIRECTORY | unix.O_NOFOLLOW | unix.O_CLOEXEC
+	missing := func(err error) transcriptState {
+		if errors.Is(err, unix.ENOENT) {
+			return transcriptAbsent
+		}
+		return transcriptUnknown
+	}
 	at, err := unix.Open(profile, directory, 0)
 	if err != nil {
-		return never, false
+		return none, transcriptUnknown
 	}
 	defer func() { _ = unix.Close(at) }()
-	for _, name := range []string{"projects", claudeProjectDir(filepath.Clean(cwd))} {
+	for _, name := range []string{"projects", project} {
 		next, err := unix.Openat(at, name, directory, 0)
 		if err != nil {
-			return never, false
+			return none, missing(err)
 		}
 		_ = unix.Close(at)
 		at = next
@@ -393,17 +488,17 @@ func claudeTranscriptWritten(profile, cwd, id string) (time.Time, bool) {
 	fd, err := unix.Openat(at, id+".jsonl", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
 	if err != nil {
 		// Also a file its owner cannot read.
-		return never, false
+		return none, missing(err)
 	}
 	defer func() { _ = unix.Close(fd) }()
 	var info unix.Stat_t
-	if unix.Fstat(fd, &info) != nil {
-		return never, false
+	if unix.Fstat(fd, &info) != nil || info.Mode&unix.S_IFMT != unix.S_IFREG || int(info.Uid) != os.Geteuid() || info.Mode&0o400 == 0 {
+		return none, transcriptUnknown
 	}
-	if info.Mode&unix.S_IFMT != unix.S_IFREG || int(info.Uid) != os.Geteuid() || info.Mode&0o400 == 0 || info.Size <= 0 {
-		return never, false
+	if info.Size <= 0 {
+		return none, transcriptAbsent
 	}
-	return time.Unix(info.Mtim.Unix()), true
+	return claudeTranscriptFile{size: info.Size, written: unix.TimespecToNsec(info.Mtim)}, transcriptPresent
 }
 
 // finishFreshClaude follows Claude Code's exit command in a pane that was
@@ -411,10 +506,11 @@ func claudeTranscriptWritten(profile, cwd, id string) (time.Time, bool) {
 // is the idle login shell (the same process, in the foreground, with no
 // child; a plain shell also at its prompt, shellPrompt), the command line is
 // typed into that shell, once, under the store's write lock and the terminal
-// host's own guards, and the new process is confirmed like any restart. If Claude Code does not leave, or the shell is
-// not idle, nothing is typed and the result is uncertain: a later attempt
-// looks at it again (lateClaudeResume).
-func (m *usageMaintenanceRun) finishFreshClaude(ctx context.Context, original monitorSession, start claudeFreshStart, line string, unlock func()) ops.UsageMaintenanceResult {
+// host's own guards, and the new process is confirmed like any restart. If
+// Claude Code does not leave, the shell is not idle or the line would give
+// another permission mode by now (sameStart), nothing is typed and the result
+// is uncertain: a later attempt looks at it again (lateClaudeResume).
+func (m *usageMaintenanceRun) finishFreshClaude(ctx context.Context, original monitorSession, start claudeFreshStart, line string, sameStart func() bool, hashes []string, unlock func()) ops.UsageMaintenanceResult {
 	r := m.receipt
 	uncertain := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: r.Running, AvailableVersion: r.Available}
 	host, hostOK := m.host.(claudeShellHost)
@@ -441,7 +537,7 @@ func (m *usageMaintenanceRun) finishFreshClaude(ctx context.Context, original mo
 	if err != nil {
 		return uncertain
 	}
-	if m.check(ctx) != "" || !m.ordinaryInput(ctx, original) || !shellWaiting(ctx, start.waits()) || !start.shellPrompt(ctx, m.host) {
+	if m.check(ctx) != "" || !m.ordinaryInput(ctx, original) || !shellWaiting(ctx, start.waits()) || !start.shellPrompt(ctx, m.host) || !sameStart() {
 		release()
 		return uncertain
 	}
@@ -452,5 +548,5 @@ func (m *usageMaintenanceRun) finishFreshClaude(ctx context.Context, original mo
 	}
 	// Nothing more is typed: the pane is free during the wait.
 	unlock()
-	return m.confirmClaudeResumeWithin(ctx, respawnConfirmWindow(ctx))
+	return m.confirmClaudeResumeWithin(ctx, hashes, respawnConfirmWindow(ctx))
 }

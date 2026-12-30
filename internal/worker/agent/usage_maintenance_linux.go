@@ -89,18 +89,24 @@ func (e *Executor) usageMaintenance(ctx context.Context, rq Request, host usageM
 	// Keep the authenticated link, pause, preview, access map and current
 	// enrollment guards live through the last installation and restart step.
 	// Older links without a current map retain the shared-only rule.
-	check := func(ctx context.Context) string {
-		if ctx.Err() != nil || link.ctx.Err() != nil || !a.Monitor.Live(time.Now()) {
-			return "unavailable"
-		}
+	authority := func(ctx context.Context) string {
 		if link.paused != nil && link.paused() || e.usageRestricted.Load() != nil || e.policy.WorkerID() != workerID ||
-			e.policy.OwnerID() != owner || e.checkPolicy(ctx, a.Target, rq.Map == nil) != nil || decideWriteAgain(ctx) != nil {
+			e.policy.OwnerID() != owner || e.checkPolicy(ctx, a.Target, rq.Map == nil) != nil || decideWriteByLastMap(ctx) != nil {
 			return "not_shared"
 		}
 		if current, err := state.UsageMonitorGrantID(ctx, workerID, owner); err != nil || current != grant {
 			return "not_shared"
 		}
 		return ""
+	}
+	check := func(ctx context.Context) string {
+		if ctx.Err() != nil || link.ctx.Err() != nil || !a.Monitor.Live(time.Now()) {
+			return "unavailable"
+		}
+		if decideWriteAgain(ctx) != nil {
+			return "not_shared"
+		}
+		return authority(ctx)
 	}
 	if status := check(ctx); status != "" {
 		return ops.UsageMaintenanceResult{Status: status}, nil
@@ -110,7 +116,7 @@ func (e *Executor) usageMaintenance(ctx context.Context, rq Request, host usageM
 		return ops.UsageMaintenanceResult{Status: "busy"}, nil
 	}
 	defer unlock()
-	m := usageMaintenanceRun{executor: e, host: host, state: state, args: a, grant: grant, check: check}
+	m := usageMaintenanceRun{executor: e, host: host, state: state, args: a, grant: grant, check: check, authority: authority}
 	m.receipt, err = state.UsageMaintenanceReceipt(ctx, grant, a.Monitor.SessionID)
 	if err != nil {
 		return ops.UsageMaintenanceResult{Status: "unavailable"}, nil
@@ -132,7 +138,25 @@ type usageMaintenanceRun struct {
 	args       ops.UsageMaintenanceArgs
 	grant      string
 	check      func(context.Context) string
-	receipt    store.UsageMaintenanceReceipt
+	// authority is check without the connection and the time of the request.
+	authority func(context.Context) string
+	receipt   store.UsageMaintenanceReceipt
+}
+
+// finishing is for the steps after a harness was asked to leave. It may be
+// gone by now, and a lost connection to the Hub or a request that ran out of
+// time must not leave its terminal at a shell. The owner, the pause, the
+// sharing and the enrollment still decide every step.
+func (m *usageMaintenanceRun) finishing(ctx context.Context) (context.Context, context.CancelFunc) {
+	least, until := time.Now().Add(harnessRestartExit+harnessRespawnConfirmMin+3*time.Second), time.Time{}
+	if deadline, ok := ctx.Deadline(); ok {
+		until = deadline
+	}
+	if until.Before(least) {
+		until = least
+	}
+	m.check = m.authority
+	return context.WithDeadline(context.WithoutCancel(ctx), until)
 }
 
 func (m *usageMaintenanceRun) sameSelection() bool {
@@ -394,7 +418,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	defer unlock()
 	current, reason := m.locate(ctx, true)
 	if reason != "" || current.process != original.process || !current.pane.Same(original.pane) ||
-		!claudeMaintenanceForeground(ctx, current) {
+		!install.maintenanceForeground(ctx, current) {
 		return result
 	}
 	// What the restart waits for is named for the Hub where a code fits.
@@ -472,25 +496,14 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	if mode == "" {
 		return result
 	}
-	startedWords := started.words()
 	// The start command decides the permission mode of a Claude Code that
-	// tmux starts again. The exit is sent only when that is known to be the
+	// is started again. The exit is sent only when that is known to be the
 	// mode on the screen: never a start into a more permissive one.
-	startsInMode := func(install claudeMaintenanceProcess) bool {
-		started, known := install.startCommandMode(wrapped)
-		if typed {
-			started, known = install.invocationMode(startedWords)
-		}
-		if known && started == "" {
-			// Neither the script nor the settings name a mode. The session
-			// then starts as its launcher makes every session start; a
-			// person who lowered the mode since must not get that back, so
-			// only the most permissive mode this maintenance accepts
-			// qualifies: nothing more permissive can follow from it here.
-			return mode == "auto"
-		}
-		return known && sameClaudeMode(started, mode)
+	startWords := started.words()
+	if isWrapped {
+		startWords, _ = startInvocation(wrapped.script, "claude")
 	}
+	startsInMode := func(install claudeMaintenanceProcess) bool { return install.startsInMode(startWords, mode) }
 	if offer == "" && !startsInMode(fresh) {
 		return m.waiting(result, "wait_start_mode")
 	}
@@ -621,7 +634,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	next := store.UsageMaintenanceReceipt{Revision: m.args.Revision, Attempt: m.args.AttemptID, Phase: "restarting", OldBinding: m.args.Monitor.Binding,
 		Running: result.RunningVersion, Available: result.AvailableVersion, Install: fresh.installID(),
 		Pane: maintenancePane(current), Conversation: target.conversation, Policy: fresh.policy, PermissionMode: mode, StartedAt: time.Now().UnixNano(),
-		Unobserved: target.unobserved, Rearmed: m.rearmed(), Model: typedModel(line, keeps), Effort: keeps.effort}
+		Unobserved: target.unobserved, Rearmed: m.rearmed(), Model: keeps.modelFor(namedModel(startWords)), Effort: keeps.effort}
 	if !m.save(ctx, next) {
 		return result
 	}
@@ -630,7 +643,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 	}
 	checked, reason := m.locate(ctx, true)
 	if reason != "" || checked.process != current.process || !checked.pane.Same(current.pane) ||
-		!claudeMaintenanceForeground(ctx, checked) || m.executor.monitorIdleHost(ctx, checked) != "" {
+		!install.maintenanceForeground(ctx, checked) || m.executor.monitorIdleHost(ctx, checked) != "" {
 		return m.claudeRestartRefused(ctx, result)
 	}
 	checkedInstall, detail := readClaudeMaintenance(ctx, checked)
@@ -671,7 +684,7 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		last, reason := m.locate(ctx, true)
 		if reason != "" || last.process != checked.process || !last.pane.Same(checked.pane) ||
 			agentdetect.ProcessBirth(checked.process.pid) != checked.process.birth ||
-			!claudeMaintenanceForeground(ctx, last) || m.executor.monitorIdleHost(ctx, last) != "" {
+			!install.maintenanceForeground(ctx, last) || m.executor.monitorIdleHost(ctx, last) != "" {
 			return false
 		}
 		// The same conversation by the same evidence (or the same silence).
@@ -747,25 +760,25 @@ func (m *usageMaintenanceRun) restartClaude(ctx context.Context, original monito
 		result.Status = "uncertain"
 		return result
 	}
+	ctx, stop := m.finishing(ctx)
+	defer stop()
+	sameStart := func() bool { return startsInMode(checkedInstall) }
 	if isWrapped {
-		return m.finishWrappedClaude(ctx, current, wrapped, target.respawn, again, respawns, unlock)
+		return m.finishWrappedClaude(ctx, current, wrapped, target.respawn, again, respawns, sameStart, hashes, unlock)
 	}
 	if typed {
-		return m.finishFreshClaude(ctx, current, started, line, unlock)
+		return m.finishFreshClaude(ctx, current, started, line, sameStart, hashes, unlock)
 	}
-	return m.confirmClaudeResume(ctx)
+	return m.confirmClaudeResumeWithin(ctx, hashes, claudeRestartConfirm)
 }
 
-// typedModel is the model the restarted process must name: the one of the
-// line typed into a shell (a plain shell keeps a pinned id of the session's
-// family, claudePinnedModel), else the session's own.
-func typedModel(line string, keeps claudeStartOptions) string {
-	if words, ok := shellWords(line); ok && len(words) > 0 {
-		if launch, ok := parseClaudeMaintenanceArgs(append([]string{"claude"}, words[1:]...)); ok && launch.model != "" {
-			return launch.model
-		}
+// namedModel is the model a command line names, "" for none.
+func namedModel(words []string) string {
+	if len(words) == 0 {
+		return ""
 	}
-	return keeps.model
+	launch, _ := parseClaudeMaintenanceArgs(append([]string{"claude"}, words[1:]...))
+	return launch.model
 }
 
 // claudeBeforeFinalCheck runs, in tests, once the store's write lock is held
@@ -977,15 +990,21 @@ func claudePermissionMode(screen ops.Screen, composerRow int) string {
 }
 
 func (m *usageMaintenanceRun) confirmClaudeResume(ctx context.Context) ops.UsageMaintenanceResult {
-	return m.confirmClaudeResumeWithin(ctx, 10*time.Second)
+	return m.confirmClaudeResumeWithin(ctx, claudeReleaseHashes(ctx, m.receipt.Available), claudeRestartConfirm)
 }
 
-func (m *usageMaintenanceRun) confirmClaudeResumeWithin(ctx context.Context, within time.Duration) ops.UsageMaintenanceResult {
+// claudeRestartConfirm bounds the wait for a Claude Code that restarts in
+// place.
+const claudeRestartConfirm = 10 * time.Second
+
+// confirmClaudeResumeWithin waits for the restarted process. hashes are those
+// of the release the restart is for, verified before the restart: nothing is
+// fetched once the harness may have left.
+func (m *usageMaintenanceRun) confirmClaudeResumeWithin(ctx context.Context, hashes []string, within time.Duration) ops.UsageMaintenanceResult {
 	receipt := m.receipt
 	result := ops.UsageMaintenanceResult{Status: "uncertain", RunningVersion: receipt.Running, AvailableVersion: receipt.Available}
 	observe, stop := context.WithTimeout(ctx, within)
 	defer stop()
-	hashes := claudeReleaseHashes(observe, receipt.Available)
 	if len(hashes) == 0 {
 		return result
 	}
