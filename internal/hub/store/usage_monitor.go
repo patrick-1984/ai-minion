@@ -50,9 +50,15 @@ var monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,m.
 	CASE WHEN EXISTS(SELECT 1 FROM usage_accounts a JOIN workers own ON own.id=a.worker_id
 		WHERE a.account_id=m.account_id AND own.owner_id=m.owner_id AND own.approval='approved')
 	 THEN ` + usageAccountName("m.account_id", "m.owner_id") + ` ELSE '' END,
-	coalesce((SELECT c.answered_at FROM usage_collectors c JOIN workers reader ON reader.id=c.answered_by
-		WHERE c.account_id=m.account_id AND reader.owner_id=m.owner_id AND reader.approval='approved'),0),
+	` + monitorAnswer("answered_at") + `,` + monitorAnswer("last_success") + `,
 	m.seat,m.conversation`
+
+// monitorAnswer reads a time of the last answer about the account of a monitor,
+// when a Worker of the same owner got that answer.
+func monitorAnswer(column string) string {
+	return `coalesce((SELECT c.` + column + ` FROM usage_collectors c JOIN workers reader ON reader.id=c.answered_by
+		WHERE c.account_id=m.account_id AND reader.owner_id=m.owner_id AND reader.approval='approved'),0)`
+}
 
 const monitorOwnerEligible = `EXISTS(SELECT 1 FROM users u WHERE u.id=m.owner_id AND u.active=1
 	AND u.must_change_password=0 AND EXISTS(SELECT 1 FROM user_roles r WHERE r.user_id=u.id))`
@@ -63,7 +69,7 @@ func scanMonitor(row interface{ Scan(...any) error }) (MonitorJob, error) {
 		&m.AuthMode, &m.Binding, &m.Revision, &m.Status, &m.LoginRequired, &m.LastCheck,
 		&m.LastEvidence, &m.LastPrompt, &m.NextCheck, &m.OwnerID, &m.AttemptID,
 		&m.PrivatePrompt, &m.AutoUpdate, &m.UpdateStatus, &m.UpdateReason, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NextUpdate,
-		&m.KeepSmall, &m.ClearStatus, &m.LastClear, &m.LastClearCheck, &m.NextClear, &m.NativeLabel, &m.AccountAlias, &m.LimitsChecked,
+		&m.KeepSmall, &m.ClearStatus, &m.LastClear, &m.LastClearCheck, &m.NextClear, &m.NativeLabel, &m.AccountAlias, &m.LimitsChecked, &m.LimitsMeasured,
 		&m.Seat, &m.Conversation)
 	return m, err
 }

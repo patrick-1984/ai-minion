@@ -344,8 +344,16 @@ func TestUsageMonitorResumeCurrentSelection(t *testing.T) {
 		body = onbGet(t, srv, path).Body.String()
 		mustHave(t, body, "data-monitor-issue>Session closed; waiting for it<", "Limits read 9 Nov 09:30 CET<")
 		mustNotHave(t, body, resume, "Limits not read yet", "unchanged since")
-		// An answer that repeats the limits is a reading too.
+		// Another Worker read them later: this Worker's own date says nothing
+		// about whether they changed.
 		monitor.LimitsChecked = onbNow.Add(3 * time.Hour).UnixMilli()
+		monitor.LimitsMeasured = monitor.LimitsChecked
+		srv, _ = fixture(t, worker, gone, monitor)
+		body = onbGet(t, srv, path).Body.String()
+		mustHave(t, body, "Limits read 9 Nov 12:30 CET<")
+		mustNotHave(t, body, "unchanged since")
+		// An answer that repeats the limits is a reading too.
+		monitor.LimitsMeasured = onbNow.UnixMilli()
 		srv, _ = fixture(t, worker, gone, monitor)
 		mustHave(t, onbGet(t, srv, path).Body.String(), "Limits read 9 Nov 12:30 CET · unchanged since 9 Nov 09:30 CET<")
 	})

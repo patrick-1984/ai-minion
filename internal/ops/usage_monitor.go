@@ -174,13 +174,15 @@ type UsageMonitor struct {
 	Status         string `json:"status"`
 	LoginRequired  bool   `json:"login_required"`
 	LastCheck      int64  `json:"last_check,omitempty"`
-	// LastEvidence is when the newest limits were measured. An answer that
-	// repeats them does not move it; LimitsChecked is when a reader of your
-	// own last got an answer.
-	LastEvidence  int64 `json:"last_evidence,omitempty"`
-	LimitsChecked int64 `json:"limits_checked,omitempty"`
-	LastPrompt    int64 `json:"last_prompt,omitempty"`
-	NextCheck     int64 `json:"next_check,omitempty"`
+	// LastEvidence is when the newest limits this Worker read were measured.
+	// LimitsChecked is when any reader of your own last got an answer, and
+	// LimitsMeasured when the limits in that answer were measured: an answer
+	// that repeats them does not move it.
+	LastEvidence   int64 `json:"last_evidence,omitempty"`
+	LimitsChecked  int64 `json:"limits_checked,omitempty"`
+	LimitsMeasured int64 `json:"limits_measured,omitempty"`
+	LastPrompt     int64 `json:"last_prompt,omitempty"`
+	NextCheck      int64 `json:"next_check,omitempty"`
 }
 
 // ValidUsageMonitorStatus accepts only display-independent codes. Never

@@ -184,10 +184,14 @@ if [ -f "$profile/account" ]; then cat "$profile/account"; else echo '{"authMeth
 	alias := "My local account alias"
 	// The label of an older client was private: it never becomes the name
 	// that everyone sees.
-	for field, want := range map[string]int{"label": 400, "description": 200} {
+	// After the name is set, a label that repeats it is accepted and changes nothing.
+	for _, step := range []struct {
+		field string
+		want  int
+	}{{"label", 400}, {"description", 200}, {"label", 200}} {
 		if status, _ := h.do("POST", "/api/v1/ops/"+ops.OpUsageAccountSet,
-			map[string]any{"account_id": aliasAccount, field: alias}, headers); status != want {
-			t.Fatalf("account name sent as %s returned %d, want %d", field, status, want)
+			map[string]any{"account_id": aliasAccount, step.field: alias}, headers); status != step.want {
+			t.Fatalf("account name sent as %s returned %d, want %d", step.field, status, step.want)
 		}
 	}
 	var aliasVerified, sessionVerified bool

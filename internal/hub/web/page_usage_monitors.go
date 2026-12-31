@@ -319,10 +319,11 @@ func (m usageMonitorView) Waiting() bool {
 // ReadAt is when its limits were last read, whether or not they had changed.
 func (m usageMonitorView) ReadAt() int64 { return max(m.LimitsChecked, m.LastEvidence) }
 
-// Unchanged is since when every answer repeated the same limits.
+// Unchanged is since when every answer repeated the same limits. Another Worker
+// than the one of the session can have read them.
 func (m usageMonitorView) Unchanged() int64 {
-	if m.LastEvidence > 0 && m.LimitsChecked-m.LastEvidence > (15*time.Minute).Milliseconds() {
-		return m.LastEvidence
+	if m.LimitsMeasured > 0 && m.LimitsChecked-m.LimitsMeasured > (15*time.Minute).Milliseconds() {
+		return m.LimitsMeasured
 	}
 	return 0
 }
