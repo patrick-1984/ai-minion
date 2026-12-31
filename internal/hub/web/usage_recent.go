@@ -132,7 +132,9 @@ func usageRecentAllowance(w ops.UsageRecentWindow, quarter int, clock func(int) 
 	for i, s := range w.Slots {
 		if s.Used != nil {
 			low, high = min(low, *s.Used), max(high, *s.Used)
-			lane.Now = usagePoints(*s.Used) + "% used"
+			if i == n-1 {
+				lane.Now = usagePoints(*s.Used) + "% used"
+			}
 			if first < 0 {
 				first = i
 			}
@@ -160,19 +162,13 @@ func usageRecentAllowance(w ops.UsageRecentWindow, quarter int, clock func(int) 
 	}
 	var known, held strings.Builder
 	cells := make([]string, n)
-	last := -1 // the slot of the last reading
 	var before *float64
 	for i, s := range w.Slots {
-		if s.Checked {
-			last = i
-		}
-		// A reader asks about every five minutes and can miss one slot.
-		measured := last >= 0 && i-last < 2
 		mark := usageRecentMark{X: i * usageRecentStep, Hit: usageRecentStrip}
 		cell := "No reading"
 		if s.Used != nil {
 			path := &held
-			if measured {
+			if s.Checked {
 				path = &known
 			}
 			fmt.Fprintf(path, "M%d %s", i*usageRecentStep, y(*s.Used))
@@ -186,7 +182,7 @@ func usageRecentAllowance(w ops.UsageRecentWindow, quarter int, clock func(int) 
 				mark.State, cell = "reset", cell+", new cycle"
 			case s.Gained > 0:
 				mark.State, cell = "moved", cell+", "+usageRecentPoints(s.Gained)
-			case measured:
+			case s.Checked:
 				mark.State, cell = "same", cell+", no change"
 			default:
 				cell += ", not checked"

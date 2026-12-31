@@ -301,8 +301,9 @@ func (init claudeMonitorInit) supportsModel() bool {
 
 // claudeMonitorModelActive reports that the turn would use the fixed model and
 // nothing but the settings Minion passed. A Team or Enterprise account asks
-// for the settings of its organization first ("pending"); "ok" means that the
-// answer is applied, and an empty one adds no source.
+// for the settings of its organization first ("pending"). Then the answer is
+// applied ("ok") or, without one, the saved copy ("stale_cache"), which
+// claudeOrganizationSettings has read; an empty one adds no source.
 func claudeMonitorModelActive(ctx context.Context, pipe claudeControl) bool {
 	for range 15 {
 		active, pending := claudeMonitorSettingsActive(pipe)
@@ -339,7 +340,7 @@ func claudeMonitorSettingsActive(pipe claudeControl) (active, pending bool) {
 	if settings.Managed == "pending" {
 		return false, true
 	}
-	if settings.Managed != "ineligible" && settings.Managed != "ok" || len(settings.Sources) != 1 || settings.Sources[0].Name != "flagSettings" ||
+	if !slices.Contains([]string{"ineligible", "ok", "stale_cache"}, settings.Managed) || len(settings.Sources) != 1 || settings.Sources[0].Name != "flagSettings" ||
 		settings.Applied.Model != claudeMonitorModel || settings.Applied.Provider != "firstParty" ||
 		settings.Applied.Effort != "low" || settings.Applied.Advisor != nil || settings.Applied.Ultracode {
 		return false, false

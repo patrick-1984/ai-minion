@@ -1042,7 +1042,7 @@ The usage overview SHALL draw the balance of every allowance of an authorized su
 #### Scenario: Tell movement, no change and no reading apart
 
 - **WHEN** a member opens the overview
-- **THEN** each slot shows whether the allowance moved, was checked and stayed the same, began a new cycle or was not checked. A repeated answer counts as a check. A lower balance within a cycle is a correction and not a use. Nothing is assumed between a reset and the first reading after it
+- **THEN** each slot shows whether the allowance moved, was checked and stayed the same, began a new cycle or was not checked. A repeated answer counts as a check and does not undo a newer correction. A lower balance within a cycle is a correction and not a use. Nothing is assumed between a reset and the first reading after it
 
 [Source](../../../internal/hub/quota/recent.go) · [TestRecentShowsMovedUnchangedAndUnread](../../../internal/hub/quota/recent_test.go)
 
@@ -1051,7 +1051,7 @@ The usage overview SHALL draw the balance of every allowance of an authorized su
 #### Scenario: Count the work of the visible sessions
 
 - **WHEN** a Claude Code session of the account reports a higher estimated price than before
-- **THEN** the difference counts in the slot of that report. The first report of a session only sets the starting point, a cleared conversation counts from zero, and another person's Worker never adds to it. The slots are deleted after a few hours and when the Worker changes its owner
+- **THEN** the difference counts in the slot of that report. The first report of a session, or of another conversation in it, only sets the starting point, and another person's Worker never adds to it. The slots are deleted after a few hours and when the Worker changes its owner
 
 [Source](../../../internal/hub/store/usage_recent.go) · [TestUsageRecentHoursOfAnAccount](../../../internal/hub/store/usage_recent_test.go)
 

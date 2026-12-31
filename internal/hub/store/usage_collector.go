@@ -428,8 +428,9 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 		}
 		delay = max(retryAfter, delay) + time.Duration(rand.IntN(15000))*time.Millisecond
 		_, err = tx.ExecContext(ctx, `UPDATE usage_collectors SET lease_id='',lease_until=0,next_due=?1,status=?2,failures=?3,
-			last_success=coalesce(?4,last_success),answered_at=CASE WHEN ?4 IS NULL THEN answered_at ELSE ?5 END WHERE account_id=?6`,
-			now.Add(delay).UnixMilli(), status, failures, success, now.UnixMilli(), lease.AccountID)
+			last_success=coalesce(?4,last_success),answered_at=CASE WHEN ?4 IS NULL THEN answered_at ELSE ?5 END,
+			answered_by=CASE WHEN ?4 IS NULL THEN answered_by ELSE ?7 END WHERE account_id=?6`,
+			now.Add(delay).UnixMilli(), status, failures, success, now.UnixMilli(), lease.AccountID, lease.WorkerID)
 		return err
 	})
 }

@@ -112,6 +112,23 @@ func TestClaudeQuotaLeaseAndFreshness(t *testing.T) {
 	later = later.Add(6 * time.Minute)
 	j = claim(later)
 	checked("querying")
+	// Another person's Worker can have given that answer.
+	if err := s.InsertWorker(ctx, nil, worker("foreign", 9, "someone", "foreign")); err != nil {
+		t.Fatal(err)
+	}
+	for by, want := range map[string]int64{"foreign": 0, f.workerID: at.Add(6 * time.Minute).UnixMilli()} {
+		if _, err := s.db.ExecContext(ctx, `UPDATE usage_collectors SET answered_by=?`, by); err != nil {
+			t.Fatal(err)
+		}
+		if m := getMonitor(t, s, f); m.LimitsChecked != want {
+			t.Fatalf("answer of %s shown at %d, want %d", by, m.LimitsChecked, want)
+		}
+		if by != f.workerID {
+			if _, err := s.db.ExecContext(ctx, `UPDATE usage_collectors SET answered_by=?`, f.workerID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	q.ObservedAt = later.UnixMilli()
 	q.Windows = nil
 	if err := s.CompleteUsagePoll(ctx, j, &q, "ready", 0, later); err != nil {

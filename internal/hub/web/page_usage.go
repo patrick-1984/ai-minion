@@ -681,7 +681,7 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	}
 	if section == "overview" {
 		var subscriptions ops.UsageListResult
-		args.Section, args.SubscriptionOnly = "accounts", true
+		args.Section, args.SubscriptionOnly, args.Recent = "accounts", true, true
 		if err := c.CallOp(r, ops.OpUsageList, args, &subscriptions); err != nil {
 			return nil, err
 		}

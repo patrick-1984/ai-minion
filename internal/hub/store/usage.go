@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/quota"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
@@ -257,7 +258,11 @@ func (s *Store) TrimUsage(ctx context.Context, now time.Time) error {
 			break
 		}
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM usage_hours WHERE (session_id,hour) IN (SELECT session_id,hour FROM usage_hours WHERE hour<? ORDER BY hour LIMIT ?)`, now.Add(-30*24*time.Hour).UnixMilli()/3600000, batch)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM usage_work WHERE slot<?`, now.UnixMilli()/quota.RecentSlot-2*quota.RecentSpan/quota.RecentSlot)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM usage_hours WHERE (session_id,hour) IN (SELECT session_id,hour FROM usage_hours WHERE hour<? ORDER BY hour LIMIT ?)`, now.Add(-30*24*time.Hour).UnixMilli()/3600000, batch)
 	if err != nil {
 		return err
 	}

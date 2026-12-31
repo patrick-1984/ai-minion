@@ -6,7 +6,7 @@
 - The short message that refreshes an allowance now also works for Claude Team accounts. The Worker refused it because Claude Code keeps a file for the settings of the organization there, even when the organization has set nothing. When there are such settings, still no message is sent, and Monitor Details say so. Enterprise accounts are only read, as before.
 - A monitor whose limits can be read without a message no longer shows **Haiku check skipped** only because the message itself could not be verified.
 - **Limits read** in the list of Subscription monitors is the time of the last answer, also when the limits had not changed. Until now it showed the last change, which could be days old although the limits were read every few minutes.
-- For API clients: accounts listed with `subscription_only` carry `recent`, and monitors carry `limits_checked`.
+- For API clients: `usage_list` of the accounts takes `recent` and then returns these hours with each subscription account; monitors carry `limits_checked`.
 - This release updates the Hub image, the Linux Worker archives and the Linux packages.
 
 ## v0.35.42

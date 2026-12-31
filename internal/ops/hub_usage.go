@@ -27,8 +27,11 @@ type UsageListArgs struct {
 	WorkerID         string `json:"worker_id,omitempty"`
 	BucketID         string `json:"bucket_id,omitempty"` // "unassigned" or a private bucket id
 	SubscriptionOnly bool   `json:"subscription_only,omitempty"`
-	After            string `json:"after,omitempty"`
-	Limit            int    `json:"limit,omitempty"`
+	// Recent adds to each subscription account how its allowances moved in the
+	// last three hours. A page then holds fewer accounts.
+	Recent bool   `json:"recent,omitempty"`
+	After  string `json:"after,omitempty"`
+	Limit  int    `json:"limit,omitempty"`
 	// LiveSession narrows the sessions section to the live (not ended) rows
 	// of the session with this name on WorkerID, which it requires.
 	LiveSession string `json:"live_session,omitempty"`
@@ -55,7 +58,7 @@ func (a UsageListArgs) Validate() error {
 	if a.LiveSession != "" && (a.Section != "sessions" || a.WorkerID == "" || !ValidSessionName(a.LiveSession)) {
 		return invalid("live_session", "needs the sessions section, a worker_id and a valid session name")
 	}
-	if a.SubscriptionOnly && a.Section != "accounts" || a.BucketID != "" && a.Section == "workers" {
+	if (a.SubscriptionOnly || a.Recent) && a.Section != "accounts" || a.BucketID != "" && a.Section == "workers" {
 		return invalid("filter", "filter does not apply to this section")
 	}
 	return nil
@@ -193,7 +196,7 @@ type UsageAccountRow struct {
 	// ended within the retention window.
 	Totals *UsageAccountTotals `json:"totals,omitempty"`
 	// Recent is how the allowances moved in the last three hours (set with
-	// subscription_only).
+	// the argument recent).
 	Recent *UsageRecent `json:"recent,omitempty"`
 }
 

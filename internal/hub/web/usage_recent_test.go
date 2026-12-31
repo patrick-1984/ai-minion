@@ -61,6 +61,9 @@ func TestUsageShowsTheLastThreeHours(t *testing.T) {
 	f := usagePageFixtures().on(ops.OpUsageList, func(args map[string]any) (any, error) {
 		out := ops.UsageListResult{AsOf: end.UnixMilli()}
 		if args["section"] == "accounts" {
+			if args["recent"] != true {
+				t.Error("the overview did not ask for the recent hours")
+			}
 			out.Accounts = []ops.UsageAccountRow{busy, idle, unread, without}
 		}
 		return out, nil
@@ -102,7 +105,12 @@ func TestUsageRecentLineKeepsOnePointVisible(t *testing.T) {
 	if still.Moved || still.Change != "Not checked since 18:35 · none in 3 h" {
 		t.Fatalf("lane %+v", still)
 	}
-	if still.Slots[19].State != "same" || still.Slots[20].State != "same" || still.Slots[21].State != "" {
+	if still.Slots[19].State != "same" || still.Slots[20].State != "" || strings.Contains(still.Slots[20].Text, "no change") {
 		t.Fatal("measured and not measured look the same")
+	}
+	// After a reset nothing is known until the next reading.
+	a.Recent.Windows[0].Slots[35].Used = nil
+	if now := describeUsageRecent(a).Lanes[0].Now; now != "Unknown" {
+		t.Fatalf("an expired balance is shown as %q", now)
 	}
 }

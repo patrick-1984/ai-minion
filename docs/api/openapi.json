@@ -6744,6 +6744,9 @@
           "live_session": {
             "type": "string"
           },
+          "recent": {
+            "type": "boolean"
+          },
           "section": {
             "type": "string"
           },
@@ -20566,6 +20569,14 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "recent",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           },
           {

@@ -50,7 +50,7 @@ var monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,m.
 	CASE WHEN EXISTS(SELECT 1 FROM usage_accounts a JOIN workers own ON own.id=a.worker_id
 		WHERE a.account_id=m.account_id AND own.owner_id=m.owner_id AND own.approval='approved')
 	 THEN ` + usageAccountName("m.account_id", "m.owner_id") + ` ELSE '' END,
-	coalesce((SELECT max(coalesce(c.last_success,0),c.answered_at) FROM usage_collectors c JOIN workers reader ON reader.id=c.active_worker
+	coalesce((SELECT c.answered_at FROM usage_collectors c JOIN workers reader ON reader.id=c.answered_by
 		WHERE c.account_id=m.account_id AND reader.owner_id=m.owner_id AND reader.approval='approved'),0),
 	m.seat,m.conversation`
 

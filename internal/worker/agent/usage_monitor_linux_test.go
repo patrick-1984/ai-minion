@@ -190,6 +190,7 @@ func TestUsageMonitorTmux(t *testing.T) {
 		{name: "quota_unknown_without_reset", action: "quota_unknown_without_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
 		{name: "team_subscription", action: "team", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeDelivered},
 		{name: "team_settings_on_their_way", action: "team_pending", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeDelivered},
+		{name: "team_saved_settings", action: "team_saved", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeDelivered},
 		{name: "team_native_quota", action: "team_native", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_native"},
 		{name: "team_settings_unknown", action: "team_failed", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
 		{name: "team_organization_settings", action: "team_managed", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_organization_settings"},
@@ -746,6 +747,7 @@ plan=max label="Claude Max" served=ineligible
 case "$mode" in
   team) plan=team label="Claude Team" served=ok ;;
   team_pending) plan=team label="Claude Team" served=pending ;;
+  team_saved) plan=team label="Claude Team" served=stale_cache ;;
   team_*) plan=team label="Claude Team" served=failed ;;
 esac
 session=00000000-0000-4000-8000-000000000003

@@ -21,17 +21,23 @@ type RecentWindow struct {
 	Points []RecentPoint   `json:"n"`
 }
 
+// RecentPoint is one check. An answer that repeats a balance keeps the date of
+// its measurement: it may come from a cache and proves nothing newer.
 type RecentPoint struct {
-	At      int64   `json:"t"`
-	Used    float64 `json:"p"`
-	Reset   int64   `json:"r,omitempty"`
-	Session bool    `json:"s,omitempty"` // displayed by a session, not the provider's own answer
+	At       int64   `json:"t"`
+	Measured int64   `json:"m,omitempty"` // when that was before At
+	Used     float64 `json:"p"`
+	Reset    int64   `json:"r,omitempty"`
+	Session  bool    `json:"s,omitempty"` // displayed by a session, not the provider's own answer
 }
 
 // window is the reading p stands for.
 func (r RecentWindow) window(p RecentPoint) ops.UsageWindow {
 	w := r.Window
 	w.MeasuredAt, w.UsedPercent, w.Basis = p.At, &p.Used, ops.UsageBasisAccount
+	if p.Measured > 0 {
+		w.MeasuredAt = p.Measured
+	}
 	if p.Session {
 		w.Basis = ops.UsageBasisSession
 	}
@@ -62,16 +68,17 @@ func RecordRecent(prior []RecentWindow, incoming, merged ops.UsageAccount, now i
 		if w.UsedPercent == nil || *w.UsedPercent < 0 || *w.UsedPercent > 100 {
 			continue
 		}
-		at := w.MeasurementTime(merged.ObservedAt)
+		measured := min(w.MeasurementTime(merged.ObservedAt), now)
+		at := measured
 		if incoming.SourceSessionID == "" {
 			for _, answer := range incoming.Windows {
 				// The provider was asked again and said the same.
 				if ops.SameUsageCycle(w, answer) && answer.UsedPercent != nil && *answer.UsedPercent == *w.UsedPercent {
-					at = max(at, incoming.ObservedAt)
+					at = max(at, min(incoming.ObservedAt, now))
 				}
 			}
 		}
-		p := RecentPoint{At: min(at, now), Used: *w.UsedPercent, Session: w.Basis == ops.UsageBasisSession}
+		p := RecentPoint{At: at, Used: *w.UsedPercent, Session: merged.ClaudeQuotaSource() && w.Basis != ops.UsageBasisAccount}
 		if w.ResetsAt != nil {
 			p.Reset = *w.ResetsAt
 		}
@@ -83,10 +90,21 @@ func RecordRecent(prior []RecentWindow, incoming, merged ops.UsageAccount, now i
 			out = append(out, RecentWindow{Window: ops.UsageWindow{Scope: w.Scope, Unit: w.Unit, Period: w.Period, DurationMS: w.DurationMS}})
 		}
 		points := out[i].Points
-		if n := len(points); n > 0 && points[n-1].At >= p.At {
-			continue
-		} else if n > 0 && points[n-1].At/RecentSlot == p.At/RecentSlot {
-			points = points[: n-1 : n-1]
+		if n := len(points); n > 0 {
+			last := points[n-1]
+			if last.At >= p.At {
+				if last.Used == p.Used && last.Reset == p.Reset {
+					continue
+				}
+				// Measured before the last check, and known only since then.
+				p.At = last.At + 1
+			}
+			if last.At/RecentSlot == p.At/RecentSlot {
+				points = points[: n-1 : n-1]
+			}
+		}
+		if measured < p.At {
+			p.Measured = measured
 		}
 		out[i].Points = append(points, p)
 	}
