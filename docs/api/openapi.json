@@ -7055,6 +7055,9 @@
           "limits_checked": {
             "type": "integer"
           },
+          "limits_measured": {
+            "type": "integer"
+          },
           "login_required": {
             "type": "boolean"
           },

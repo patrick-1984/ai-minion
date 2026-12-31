@@ -377,6 +377,9 @@
                 "limits_checked": {
                   "type": "integer"
                 },
+                "limits_measured": {
+                  "type": "integer"
+                },
                 "last_prompt": {
                   "type": "integer"
                 },

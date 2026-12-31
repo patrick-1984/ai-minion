@@ -104,8 +104,8 @@ func TestClaudeQuotaLeaseAndFreshness(t *testing.T) {
 	// neither a query that has no answer yet nor an empty one counts.
 	checked := func(state string) {
 		t.Helper()
-		if m := getMonitor(t, s, f); m.LastEvidence != at.UnixMilli() || m.LimitsChecked != at.Add(6*time.Minute).UnixMilli() {
-			t.Fatalf("%s: measured %d, checked %d", state, m.LastEvidence, m.LimitsChecked)
+		if m := getMonitor(t, s, f); m.LastEvidence != at.UnixMilli() || m.LimitsMeasured != at.UnixMilli() || m.LimitsChecked != at.Add(6*time.Minute).UnixMilli() {
+			t.Fatalf("%s: measured %d, %d, checked %d", state, m.LastEvidence, m.LimitsMeasured, m.LimitsChecked)
 		}
 	}
 	checked("repeated answer")
@@ -120,8 +120,8 @@ func TestClaudeQuotaLeaseAndFreshness(t *testing.T) {
 		if _, err := s.db.ExecContext(ctx, `UPDATE usage_collectors SET answered_by=?`, by); err != nil {
 			t.Fatal(err)
 		}
-		if m := getMonitor(t, s, f); m.LimitsChecked != want {
-			t.Fatalf("answer of %s shown at %d, want %d", by, m.LimitsChecked, want)
+		if m := getMonitor(t, s, f); m.LimitsChecked != want || (m.LimitsMeasured != 0) != (want != 0) {
+			t.Fatalf("answer of %s shown at %d (measured %d), want %d", by, m.LimitsChecked, m.LimitsMeasured, want)
 		}
 		if by != f.workerID {
 			if _, err := s.db.ExecContext(ctx, `UPDATE usage_collectors SET answered_by=?`, f.workerID); err != nil {

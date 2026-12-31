@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.35.44
+
+- Subscription monitors no longer say "unchanged since" with a wrong date when another of your Workers reads the limits of the account. The date is now the one of the measurement in the last answer; until now it was the last reading by the Worker of the monitored session, although the limits had moved since. The limits themselves and the last 3 hours on the overview were right.
+- For API clients: monitors carry `limits_measured`.
+- This release updates the Hub image only. Workers stay on v0.35.43.
+
 ## v0.35.43
 
 - The Usage overview shows the **last 3 hours** of every subscription account, in steps of five minutes: how the used share of each allowance moved, on a scale that makes a single point visible, and below it a mark for every step that tells "moved", "checked, no change" and "not checked" apart. For Claude Code accounts a further row adds up the estimated API price of the work your sessions reported; it moves within minutes, while a provider reports whole percentages only. The chart fills from the moment the Hub is updated.
