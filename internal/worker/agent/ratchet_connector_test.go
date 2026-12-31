@@ -78,9 +78,10 @@ func TestRollbackAndEqualSerialWithOtherBytesAreRefusedWithTheOperatorCommand(t 
 					t.Errorf("status %q lacks %q", st.LastError, want)
 				}
 			}
-			if !strings.Contains(w.logs.String(), "command=\"minion hub identity reissue --serial-floor 5\"") {
-				t.Errorf("no operator log line:\n%s", w.logs.String())
-			}
+			// The log line follows the status.
+			eventually(t, func() bool {
+				return strings.Contains(w.logs.String(), "command=\"minion hub identity reissue --serial-floor 5\"")
+			})
 			if st.State == ConnConnected {
 				t.Fatal("connected to a rolled-back Hub")
 			}

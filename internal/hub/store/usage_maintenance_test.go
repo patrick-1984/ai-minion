@@ -718,6 +718,14 @@ func TestUsageMaintenanceRecoversSelectionRetiredOverUnconfirmedRestart(t *testi
 		if got := claimMonitor(t, s, at.Add(30*time.Minute)); got.Binding != replaced {
 			t.Fatalf("the ordinary check does not use the new process: %+v", got)
 		}
+		// Clearing its context goes on too: retiring had removed the due time.
+		if m.NextClear != 0 || !m.KeepSmall {
+			t.Fatalf("fixture: the due time of the clear is not lost: %+v", m)
+		}
+		saveMonitorIdentityObservation(t, s, f, at.Add(time.Hour), func(row *ops.UsageSession) { row.MonitorBinding = replaced })
+		if j, err := s.ClaimUsageContextClear(ctx, at.Add(time.Hour)); err != nil || j.SessionID != m.SessionID || j.Binding != replaced || j.AttemptID == "" {
+			t.Fatalf("the selection that came back is never cleared: %+v, %v", j, err)
+		}
 	})
 
 	t.Run("not confirmed, retired again and only once", func(t *testing.T) {
