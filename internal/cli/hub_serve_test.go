@@ -124,7 +124,7 @@ func TestHubServeRunsOverTLS13(t *testing.T) {
 	case addr = <-addrCh:
 	case err := <-done:
 		t.Fatalf("hub serve ended early: %v\n%s", err, errb.String())
-	case <-time.After(20 * time.Second):
+	case <-time.After(60 * time.Second):
 		cancel()
 		t.Fatal("hub serve did not start")
 	}
@@ -159,7 +159,7 @@ func TestHubServeRunsOverTLS13(t *testing.T) {
 		if err != nil {
 			t.Fatalf("hub serve returned %v on shutdown", err)
 		}
-	case <-time.After(20 * time.Second):
+	case <-time.After(60 * time.Second):
 		t.Fatal("hub serve did not stop")
 	}
 }

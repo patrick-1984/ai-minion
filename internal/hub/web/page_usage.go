@@ -145,6 +145,7 @@ type usageAccountCard struct {
 	// FiveHourUnknown: the account shows no 5-hour window, but no recent
 	// active report confirms that its plan has none.
 	FiveHourUnknown bool
+	Recent          *usageRecentView
 }
 
 type usageWindowView struct {
@@ -680,7 +681,7 @@ func usagePageData(r *http.Request, c OpCaller, u pageUser) (any, error) {
 	}
 	if section == "overview" {
 		var subscriptions ops.UsageListResult
-		args.Section, args.SubscriptionOnly = "accounts", true
+		args.Section, args.SubscriptionOnly, args.Recent = "accounts", true, true
 		if err := c.CallOp(r, ops.OpUsageList, args, &subscriptions); err != nil {
 			return nil, err
 		}
@@ -789,6 +790,7 @@ func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 	}
 	card.StaleWhy = p.staleWhy(card)
 	if a.AuthMode == "subscription" {
+		card.Recent = describeUsageRecent(a)
 		// Expired windows may look like an inferred zero on older Workers.
 		// Display only measured current values in the comparison columns.
 		card.Windows = p.windowViews(a.Windows, a.ObservedAt, a.Provider, a.WindowInsights)

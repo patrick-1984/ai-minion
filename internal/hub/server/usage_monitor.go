@@ -341,7 +341,7 @@ func usageMonitorDelivery(res any, err error, passed bool) string {
 		return "awaiting"
 	case ops.OutcomeFailedNotSent:
 		switch w.Reason {
-		case "monitor_native", "monitor_model_unavailable", "monitor_busy", "monitor_changed", "monitor_signed_out", "monitor_not_shared",
+		case "monitor_native", "monitor_model_unavailable", "monitor_organization_settings", "monitor_busy", "monitor_changed", "monitor_signed_out", "monitor_not_shared",
 			"monitor_no_exporter", "monitor_needs_turn", "monitor_editor_unavailable", "monitor_terminal_upgrade", "monitor_unavailable", "monitor_unsupported":
 			return w.Reason[len("monitor_"):]
 		}

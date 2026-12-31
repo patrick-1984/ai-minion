@@ -261,6 +261,9 @@
           "subscription_only": {
             "type": "boolean"
           },
+          "recent": {
+            "type": "boolean"
+          },
           "after": {
             "type": "string"
           },
@@ -369,6 +372,9 @@
                   "type": "integer"
                 },
                 "last_evidence": {
+                  "type": "integer"
+                },
+                "limits_checked": {
                   "type": "integer"
                 },
                 "last_prompt": {
@@ -2029,6 +2035,98 @@
                     "live_output_tokens",
                     "live_cost_usd",
                     "live_estimated_cost_usd"
+                  ],
+                  "additionalProperties": false
+                },
+                "recent": {
+                  "type": [
+                    "null",
+                    "object"
+                  ],
+                  "properties": {
+                    "from": {
+                      "type": "integer"
+                    },
+                    "until": {
+                      "type": "integer"
+                    },
+                    "slot_ms": {
+                      "type": "integer"
+                    },
+                    "windows": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "scope": {
+                            "type": "string"
+                          },
+                          "unit": {
+                            "type": "string"
+                          },
+                          "period": {
+                            "type": "string"
+                          },
+                          "duration_ms": {
+                            "type": [
+                              "null",
+                              "integer"
+                            ]
+                          },
+                          "slots": {
+                            "type": [
+                              "null",
+                              "array"
+                            ],
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "used": {
+                                  "type": [
+                                    "null",
+                                    "number"
+                                  ]
+                                },
+                                "checked": {
+                                  "type": "boolean"
+                                },
+                                "gained": {
+                                  "type": "number"
+                                },
+                                "reset": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "scope",
+                          "period",
+                          "duration_ms",
+                          "slots"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "work_usd": {
+                      "type": [
+                        "null",
+                        "array"
+                      ],
+                      "items": {
+                        "type": "number"
+                      }
+                    }
+                  },
+                  "required": [
+                    "from",
+                    "until",
+                    "slot_ms"
                   ],
                   "additionalProperties": false
                 }

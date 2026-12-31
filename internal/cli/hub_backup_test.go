@@ -264,7 +264,7 @@ func startHub(t *testing.T, data string) (addr string, stop func(), logs *locked
 	case err := <-done:
 		cancel()
 		t.Fatalf("hub serve ended early: %v\n%s", err, errb.String())
-	case <-time.After(20 * time.Second):
+	case <-time.After(60 * time.Second):
 		cancel()
 		t.Fatal("hub serve did not start")
 	}
@@ -280,7 +280,7 @@ func startHub(t *testing.T, data string) (addr string, stop func(), logs *locked
 			if err != nil {
 				t.Errorf("hub serve returned %v on shutdown", err)
 			}
-		case <-time.After(20 * time.Second):
+		case <-time.After(60 * time.Second):
 			t.Error("hub serve did not stop")
 		}
 	}

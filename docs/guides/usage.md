@@ -38,6 +38,17 @@ A successful save returns both account lists to your numeric order. Positions 1 
 
 In **Details → How points and pace work**, compare the used percentage with the budget at the measurement or matching recheck. The even budget is 100 × elapsed time divided by the duration. Subtract this budget from the used share to get the signed gap in percentage points. Divide that gap by the budget and multiply by 100 for the relative rate. A positive gap means ahead and a negative gap means behind. Calculations use unrounded inputs. In a previous-hour comparison, use the change in the used share and the elapsed time between the two available readings.
 
+### Last 3 hours
+
+The overview draws one card for each subscription account, in steps of five minutes, so you can see whether something you switched on or off moved the plan:
+
+- The line is the used share of an allowance. Its scale fits what happened in these hours, so a single point stays visible. A dotted line carries on the last known share while nobody checked it.
+- The row below the line marks every step: a green block when usage moved, a thin grey mark when the allowance was checked and had not changed, a frame when a new cycle began, and nothing when it was not checked.
+- **Claude Code work** adds up the estimated API price that the sessions you can see reported in each step. Providers report whole percentages, so a weekly allowance can stand still for an hour while this row moves within minutes. Codex reports no such price.
+- The text on the right sums up the last 15 minutes and the whole period. Point at a step to read it there, or open **Table**.
+
+The chart starts with the first reading after the Hub is updated to v0.35.43.
+
 ### Estimate at reset
 
 **At reset** is the projection for the instant before the provider starts a new allowance. **+6h** is a forecast six hours from now. The two can differ even when reset is six hours away, since the fixed forecasts blend recent activity with the whole cycle.
@@ -149,7 +160,7 @@ Codex uses the native account and quota reader. It does not open a model turn or
 
 A permitted fallback uses the subscription and can consume quota. Minion sends `Reply OK only. No tools.` in a fresh non-persistent Claude Code process. It verifies the first-party profile and the supported Haiku model with low effort, caps the reply at 16 output tokens, and disables tools, plugins, hooks, external servers and alternate model routing. The CLI can maintain its usual local startup bookkeeping. A provider transport retry can repeat an HTTP attempt within that one turn. The Worker does not select a different model, paste into the conversation or treat a reply as a quota reading.
 
-Each attempt verifies the installed release, account, model and settings again, including after a harness update. The supported adapter requires a compatible native Claude Code installation from 2.1.349 onward, a verified Pro, Max or Ultra profile and the expected Haiku model contract. A new release that changes the contract needs a compatible Worker before a model turn can run. Team and Enterprise accounts remain on native checks. **Haiku check skipped** means the Worker could not verify the required setup. A check can wait for the next eligible account read even after a successful update.
+Each attempt verifies the installed release, account, model and settings again, including after a harness update. The supported adapter requires a compatible native Claude Code installation from 2.1.349 onward, a verified Pro, Max, Ultra or Team profile and the expected Haiku model contract. A new release that changes the contract needs a compatible Worker before a model turn can run. Enterprise accounts remain on native checks. So does every account whose organization, or the administrator of the host, manages Claude Code settings: they would apply to the message too, and the monitor then says that the organization manages the settings. **Haiku check skipped** means the Worker could not verify the required setup. A check can wait for the next eligible account read even after a successful update.
 
 The selected session must be running with the same signed-in subscription, and it must allow ordinary input or have specific approval for private refresh. The Worker checks this again right before it sends. Nothing else about the session matters, because the message never enters its console: a draft, an open question, running work or an attached person does not delay it. Neither an earlier reading nor a configured [Claude Code integration](../../research/minion-usage/claude-integration.md) is required. An idle session with an empty editor is a condition only for [clearing the context](#keep-the-context-of-a-managed-session-small) and for [restarting the harness](#automatically-update-a-monitored-harness), which do type into the console.
 

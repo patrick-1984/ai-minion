@@ -1035,6 +1035,28 @@ The Hub SHALL export only a bounded deduplicated projection of authorized approv
 
 <!-- transition {"id":"hub-usage.page-usage-series","actor":"hub","event":"page-usage-series","outcome":"checked","requires":["checked"],"stay":"Preserve the verified account, owner scope and the original evidence.","expect":{"paginationPreserved":true},"source":["code:internal/hub/store/usage_insights.go","op:usage_list"],"paths":["internal/hub/server/mod_usage.go","internal/hub/store/usage_read.go"],"test":"internal/hub/store/usage_insights_test.go::TestUsageInsightsByteLimitCursorIncludesEveryAccount","via":["test"],"logs":[],"noLog":"The scoped result, observed output or durable selection provides the evidence. No additional content is logged.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
 
+### Requirement: Show how the last three hours used a subscription
+
+The usage overview SHALL draw the balance of every allowance of an authorized subscription account over the last three hours in slots of five minutes. A change of one percentage point MUST be visible, and a slot checked without a change MUST differ from one that was not checked. The estimated price of the work of the visible Claude Code sessions has a scale of its own. Only Workers the caller may see contribute.
+
+#### Scenario: Tell movement, no change and no reading apart
+
+- **WHEN** a member opens the overview
+- **THEN** each slot shows whether the allowance moved, was checked and stayed the same, began a new cycle or was not checked. A repeated answer counts as a check and does not undo a newer correction. A lower balance within a cycle is a correction and not a use. Nothing is assumed between a reset and the first reading after it
+
+[Source](../../../internal/hub/quota/recent.go) · [TestRecentShowsMovedUnchangedAndUnread](../../../internal/hub/quota/recent_test.go)
+
+<!-- transition {"id":"hub-usage.recent-hours","actor":"member","event":"view-recent-hours","outcome":"drawn","requires":["drawn","counted"],"stay":"Keep access limited to the caller’s existing scope.","expect":{"slotMinutes":5,"hours":3,"repeatedAnswerIsACheck":true},"source":["code:internal/hub/quota/recent.go","op:usage_list","web:GET /usage"],"paths":["internal/hub/web/usage_recent.go","internal/hub/web/templates/usage.html","internal/hub/web/static/usage.css","internal/hub/web/static/usage.js","internal/ops/hub_usage.go"],"test":"internal/hub/quota/recent_test.go::TestRecentShowsMovedUnchangedAndUnread","via":["test"],"logs":[],"noLog":"Stored values, readback and rendering prove this result. No usage event is emitted.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
+#### Scenario: Count the work of the visible sessions
+
+- **WHEN** a Claude Code session of the account reports a higher estimated price than before
+- **THEN** the difference counts in the slot of that report. The first report of a session, or of another conversation in it, only sets the starting point, and another person's Worker never adds to it. The slots are deleted after a few hours and when the Worker changes its owner
+
+[Source](../../../internal/hub/store/usage_recent.go) · [TestUsageRecentHoursOfAnAccount](../../../internal/hub/store/usage_recent_test.go)
+
+<!-- transition {"id":"hub-usage.recent-work","actor":"member","event":"view-recent-hours","outcome":"counted","requires":["drawn","counted"],"stay":"Keep access limited to the caller’s existing scope.","expect":{"firstReportCounts":false,"crossScope":false},"source":["code:internal/hub/store/usage_recent.go","op:usage_list","web:GET /usage","migration:hub/0079_usage_recent"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_read.go","internal/hub/store/usage_collector.go","internal/hub/store/migrations/0079_usage_recent.sql"],"test":"internal/hub/store/usage_recent_test.go::TestUsageRecentHoursOfAnAccount","via":["test"],"logs":[],"noLog":"Stored values, readback and rendering prove this result. No usage event is emitted.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
 ### Requirement: Project consumption immediately before the current reset
 
 The Hub SHALL calculate a separate end-of-period estimate for each authorized subscription allowance. It MUST prefer the most recent comparable six hours, then the nearest other interval, then the cycle average, and name the basis. It MUST retain the existing three forward horizons and their reset rules. The reset target is the instant just before the provider starts a new period. Never carry a rate between accounts, sources, plans, allowances or cycles.

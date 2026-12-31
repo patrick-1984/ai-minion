@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.35.43
+
+- The Usage overview shows the **last 3 hours** of every subscription account, in steps of five minutes: how the used share of each allowance moved, on a scale that makes a single point visible, and below it a mark for every step that tells "moved", "checked, no change" and "not checked" apart. For Claude Code accounts a further row adds up the estimated API price of the work your sessions reported; it moves within minutes, while a provider reports whole percentages only. The chart fills from the moment the Hub is updated.
+- The short message that refreshes an allowance now also works for Claude Team accounts. The Worker refused it because Claude Code keeps a file for the settings of the organization there, even when the organization has set nothing. When there are such settings, still no message is sent, and Monitor Details say so. Enterprise accounts are only read, as before.
+- A monitor whose limits can be read without a message no longer shows **Haiku check skipped** only because the message itself could not be verified.
+- **Limits read** in the list of Subscription monitors is the time of the last answer, also when the limits had not changed. Until now it showed the last change, which could be days old although the limits were read every few minutes.
+- For API clients: `usage_list` of the accounts takes `recent` and then returns these hours with each subscription account; monitors carry `limits_checked`.
+- This release updates the Hub image, the Linux Worker archives and the Linux packages.
+
 ## v0.35.42
 
 - Usage shows the latest measurement of an allowance, also when it is lower. Until now the highest used percentage counted until the next reset, so a provider's correction or an early reset stayed hidden: a page could show 69% available while the account itself said 21% used. A reading taken from the provider's own answer now carries the time it was measured, wins over what a session still displays, and is replaced as soon as something clearly newer arrives.

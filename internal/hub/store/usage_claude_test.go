@@ -100,8 +100,35 @@ func TestClaudeQuotaLeaseAndFreshness(t *testing.T) {
 	if got.ObservedAt != at.UnixMilli() || *got.Collector.LastProbe != later.UnixMilli() || *got.Collector.LastSuccess != at.UnixMilli() {
 		t.Fatal("a repeated cached response advanced the quota timestamp")
 	}
+	// The monitor tells when that answer came apart from what it measured, and
+	// neither a query that has no answer yet nor an empty one counts.
+	checked := func(state string) {
+		t.Helper()
+		if m := getMonitor(t, s, f); m.LastEvidence != at.UnixMilli() || m.LimitsChecked != at.Add(6*time.Minute).UnixMilli() {
+			t.Fatalf("%s: measured %d, checked %d", state, m.LastEvidence, m.LimitsChecked)
+		}
+	}
+	checked("repeated answer")
 	later = later.Add(6 * time.Minute)
 	j = claim(later)
+	checked("querying")
+	// Another person's Worker can have given that answer.
+	if err := s.InsertWorker(ctx, nil, worker("foreign", 9, "someone", "foreign")); err != nil {
+		t.Fatal(err)
+	}
+	for by, want := range map[string]int64{"foreign": 0, f.workerID: at.Add(6 * time.Minute).UnixMilli()} {
+		if _, err := s.db.ExecContext(ctx, `UPDATE usage_collectors SET answered_by=?`, by); err != nil {
+			t.Fatal(err)
+		}
+		if m := getMonitor(t, s, f); m.LimitsChecked != want {
+			t.Fatalf("answer of %s shown at %d, want %d", by, m.LimitsChecked, want)
+		}
+		if by != f.workerID {
+			if _, err := s.db.ExecContext(ctx, `UPDATE usage_collectors SET answered_by=?`, f.workerID); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	q.ObservedAt = later.UnixMilli()
 	q.Windows = nil
 	if err := s.CompleteUsagePoll(ctx, j, &q, "ready", 0, later); err != nil {

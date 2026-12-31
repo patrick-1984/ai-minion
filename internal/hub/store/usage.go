@@ -7,6 +7,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/patrick-1984/ai-minion/internal/hub/quota"
 	"github.com/patrick-1984/ai-minion/internal/ops"
 )
 
@@ -67,6 +68,9 @@ func (s *Store) SaveUsage(ctx context.Context, workerID, expectedOwner string, r
 			row.ID = ops.UsageID("hub-session", workerID, row.ID)
 			ids = append(ids, row.ID)
 			if err := dropFormerAccess(ctx, tx, &row); err != nil {
+				return err
+			}
+			if err := saveUsageWork(ctx, tx, workerID, row, report.ObservedAt); err != nil {
 				return err
 			}
 			if err := saveUsageSession(ctx, tx, workerID, row, report.ObservedAt); err != nil {
@@ -254,7 +258,11 @@ func (s *Store) TrimUsage(ctx context.Context, now time.Time) error {
 			break
 		}
 	}
-	_, err := s.db.ExecContext(ctx, `DELETE FROM usage_hours WHERE (session_id,hour) IN (SELECT session_id,hour FROM usage_hours WHERE hour<? ORDER BY hour LIMIT ?)`, now.Add(-30*24*time.Hour).UnixMilli()/3600000, batch)
+	_, err := s.db.ExecContext(ctx, `DELETE FROM usage_work WHERE slot<?`, now.UnixMilli()/quota.RecentSlot-2*quota.RecentSpan/quota.RecentSlot)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `DELETE FROM usage_hours WHERE (session_id,hour) IN (SELECT session_id,hour FROM usage_hours WHERE hour<? ORDER BY hour LIMIT ?)`, now.Add(-30*24*time.Hour).UnixMilli()/3600000, batch)
 	if err != nil {
 		return err
 	}

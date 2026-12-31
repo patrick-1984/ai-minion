@@ -457,6 +457,11 @@ page:
 		if err := addAccountTotals(ctx, db, visible, bucketOwner, args, out.Accounts); err != nil {
 			return out, err
 		}
+		if args.Recent {
+			if err := addUsageRecent(ctx, db, usageVisible, bind, out.Accounts, accountPage, now); err != nil {
+				return out, err
+			}
+		}
 		checks, readErr := readUsageNativeChecks(ctx, db, usageVisible, bind, out.Accounts, out.AsOf)
 		if readErr != nil {
 			return out, readErr

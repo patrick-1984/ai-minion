@@ -471,6 +471,7 @@ migration:hub/0075_usage_update_reason	internal/hub/store/migrations/0075_usage_
 migration:hub/0076_usage_update_hold	internal/hub/store/migrations/0076_usage_update_hold.sql
 migration:hub/0077_usage_monitor_follow	internal/hub/store/migrations/0077_usage_monitor_follow.sql
 migration:hub/0078_usage_account_descriptions	internal/hub/store/migrations/0078_usage_account_descriptions.sql
+migration:hub/0079_usage_recent	internal/hub/store/migrations/0079_usage_recent.sql
 migration:worker/0001_session_counter	internal/worker/store/migrations/0001_session_counter.sql
 migration:worker/0002_share_selection	internal/worker/store/migrations/0002_share_selection.sql
 migration:worker/0003_results_audit	internal/worker/store/migrations/0003_results_audit.sql

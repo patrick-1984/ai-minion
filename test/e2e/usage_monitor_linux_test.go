@@ -703,7 +703,7 @@ func TestLinuxUsageMonitorDetachedFixture(t *testing.T) {
 			"commands": empty, "agents": empty, "plugins": empty, "mcpServers": empty, "error_count": 0, "held": false,
 		},
 	}
-	order := []string{"initialize", "get_settings", "mcp_status", "get_usage", "reload_plugins", "get_settings"}
+	order := []string{"initialize", "mcp_status", "get_usage", "reload_plugins", "get_settings"}
 	nextControl, submitted := 0, false
 	in := bufio.NewScanner(os.Stdin)
 	out := json.NewEncoder(os.Stdout)

@@ -33,6 +33,8 @@ func (m usageMonitorView) Method() string {
 	switch {
 	case m.Status == "model_unavailable":
 		return "Native only · Haiku unverified"
+	case m.Status == "organization_settings":
+		return "Native only · settings managed by the organization"
 	case m.PrivatePrompt:
 		return "Native first · Haiku fallback allowed"
 	case m.Status == "not_shared":

@@ -188,7 +188,12 @@ func TestUsageMonitorTmux(t *testing.T) {
 		{name: "quota_running_in_list", action: "quota_running_in_list", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
 		{name: "quota_percent_without_reset", action: "quota_percent_without_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
 		{name: "quota_unknown_without_reset", action: "quota_unknown_without_reset", outcome: ops.OutcomeFailedNotSent, reason: "monitor_unavailable"},
-		{name: "team_subscription_native_only", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
+		{name: "team_subscription", action: "team", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeDelivered},
+		{name: "team_settings_on_their_way", action: "team_pending", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeDelivered},
+		{name: "team_saved_settings", action: "team_saved", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeDelivered},
+		{name: "team_native_quota", action: "team_native", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_native"},
+		{name: "team_settings_unknown", action: "team_failed", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
+		{name: "team_organization_settings", action: "team_managed", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"team"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_organization_settings"},
 		{name: "enterprise_subscription_native_only", login: `{"loggedIn":true,"authMethod":"claude.ai","accountId":"monitor-test","subscriptionType":"enterprise"}`, outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
 		{name: "unsupported_detached_protocol", action: "unsupported_detached_protocol", outcome: ops.OutcomeFailedNotSent, reason: "monitor_model_unavailable"},
 		{name: "different_model_in_turn_receipt", action: "bad_receipt", outcome: ops.OutcomeUnknown, reason: "monitor_unavailable"},
@@ -291,6 +296,14 @@ cat -- "$CLAUDE_CONFIG_DIR/auth-fixture"
 			t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 			t.Setenv("CLAUDE_CONFIG_DIR", "")
 			writeMonitorFixture(t, filepath.Join(profile, "scenario"), tc.action, 0o600)
+			if strings.HasPrefix(tc.action, "team") {
+				// Claude Code's copy of what the organization set.
+				settings := "{}"
+				if tc.action == "team_managed" {
+					settings = `{"env":{}}`
+				}
+				writeMonitorFixture(t, filepath.Join(profile, "remote-settings.json"), settings, 0o600)
+			}
 			var dataHome string
 			if tc.action == "xdg" {
 				dataHome = filepath.Join(profile, "data")
@@ -730,6 +743,13 @@ case "$*" in
   *) exit 2 ;;
 esac
 mode=$(cat "$CLAUDE_CONFIG_DIR/scenario")
+plan=max label="Claude Max" served=ineligible
+case "$mode" in
+  team) plan=team label="Claude Team" served=ok ;;
+  team_pending) plan=team label="Claude Team" served=pending ;;
+  team_saved) plan=team label="Claude Team" served=stale_cache ;;
+  team_*) plan=team label="Claude Team" served=failed ;;
+esac
 session=00000000-0000-4000-8000-000000000003
 while IFS= read -r line; do
   id=$(printf '%s' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
@@ -737,12 +757,13 @@ while IFS= read -r line; do
     *'"subtype":"initialize"'*)
       capabilities='["get_usage_detached_v1"]'
       [ "$mode" != unsupported_detached_protocol ] || capabilities='[]'
-      response='{"capabilities":'"$capabilities"',"account":{"email":"monitor@example.invalid","apiProvider":"firstParty","subscriptionType":"Claude Max"},"claude_code_version":"FIXTURE_VERSION","current_permission_mode":"dontAsk","session_state":"idle","fast_mode_state":"off","work_in_flight":{"busy":false,"background_tasks":0,"session_crons":0},"models":[{"value":"haiku","resolvedModel":"claude-haiku-5-5","supportedEffortLevels":["low"]}]}'
+      response='{"capabilities":'"$capabilities"',"account":{"email":"monitor@example.invalid","apiProvider":"firstParty","subscriptionType":"'"$label"'"},"claude_code_version":"FIXTURE_VERSION","current_permission_mode":"dontAsk","session_state":"idle","fast_mode_state":"off","work_in_flight":{"busy":false,"background_tasks":0,"session_crons":0},"models":[{"value":"haiku","resolvedModel":"claude-haiku-5-5","supportedEffortLevels":["low"]}]}'
       ;;
     *'"subtype":"get_settings"'*)
       active=claude-haiku-5-5
       [ "$mode" != updated_model ] || active=claude-opus-5-5
-      response='{"effective":` + claudeMonitorSettings + `,"sources":[{"source":"flagSettings"}],"served_settings_state":"ineligible","applied":{"model":"'"$active"'","effort":"low","apiProvider":"firstParty"}}'
+      response='{"effective":` + claudeMonitorSettings + `,"sources":[{"source":"flagSettings"}],"served_settings_state":"'"$served"'","applied":{"model":"'"$active"'","effort":"low","apiProvider":"firstParty"}}'
+      [ "$served" != pending ] || served=ok
       ;;
     *'"subtype":"mcp_status"'*)
       response='{"mcpServers":[]}'
@@ -761,7 +782,7 @@ while IFS= read -r line; do
           ;;
       esac
       limits='null'
-      [ "$mode" != native ] || limits='{"five_hour":{"utilization":3,"resets_at":"2099-12-01T04:30:00Z"}}'
+      [ "$mode" != native ] && [ "$mode" != team_native ] || limits='{"five_hour":{"utilization":3,"resets_at":"2099-12-01T04:30:00Z"}}'
       [ "$mode" != stale_native ] || limits='{"five_hour":{"utilization":3,"resets_at":"2000-12-01T04:30:00Z"}}'
       case "$mode" in
         quota_unknown_window) limits='{"new_cycle":{"utilization":90,"resets_at":"2099-12-01T04:30:00Z"}}' ;;
@@ -777,7 +798,7 @@ while IFS= read -r line; do
         quota_unknown_without_reset) limits='{"new_cycle":{"utilization":90}}' ;;
         quota_missing_windows) limits='{"five_hour":null,"model_scoped":[]}' ;;
       esac
-      response='{"subscription_type":"max","rate_limits_available":true,"rate_limits":'"$limits"'}'
+      response='{"subscription_type":"'"$plan"'","rate_limits_available":true,"rate_limits":'"$limits"'}'
       [ "$mode" != quota_missing ] || response='{"subscription_type":"max","rate_limits_available":true}'
       ;;
     *'"type":"user"'*)

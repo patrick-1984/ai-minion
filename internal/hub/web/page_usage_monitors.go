@@ -316,6 +316,17 @@ func (m usageMonitorView) Waiting() bool {
 	return m.Selected() && m.Status == "unavailable" && (m.ProcessHint == "Session not detected" || m.ProcessHint == "Session changed")
 }
 
+// ReadAt is when its limits were last read, whether or not they had changed.
+func (m usageMonitorView) ReadAt() int64 { return max(m.LimitsChecked, m.LastEvidence) }
+
+// Unchanged is since when every answer repeated the same limits.
+func (m usageMonitorView) Unchanged() int64 {
+	if m.LastEvidence > 0 && m.LimitsChecked-m.LastEvidence > (15*time.Minute).Milliseconds() {
+		return m.LastEvidence
+	}
+	return 0
+}
+
 // Reading says when the subscription behind a managed session was last
 // read, so a monitor that achieves nothing shows it in its row.
 func (m usageMonitorView) Reading() bool {
@@ -373,6 +384,8 @@ func (m usageMonitorView) StatusLabel() string {
 		return "Waiting for the restarted session"
 	case "model_unavailable":
 		return "Haiku check skipped"
+	case "organization_settings":
+		return "No message sent: the organization manages Claude Code settings"
 	case "ready":
 		return "Subscription is signed in"
 	case "native":
@@ -491,6 +504,8 @@ func (m usageMonitorView) StatusHelp() string {
 		return "The Worker verified a restart. Checks wait for its next inventory to confirm the same account and process. No new prompt or update can run while waiting."
 	case "model_unavailable":
 		return "No model turn was sent. The Worker needs a supported native Claude Code installation and proof of the current account, Haiku model and settings. Managed accounts can still use native quota checks."
+	case "organization_settings":
+		return "This host or the account's organization sets Claude Code settings that would also apply to the message, so none was sent. Limits are still read without a message."
 	case "native":
 		if m.Harness == "claude" {
 			return "The native reader found a current allowance. The ordinary account collector records the measurement on its schedule."
