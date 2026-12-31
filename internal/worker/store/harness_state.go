@@ -38,8 +38,8 @@ type HarnessState struct {
 	State, Reason, Source string
 	SessionStarted        time.Time // local-only native launch or resume evidence
 	// TurnSeen is local-only: this conversation generation has a turn in the
-	// replayed window. With SessionStarted it shows a conversation that has
-	// had no turn since it started.
+	// replayed window. With StartedByClear it shows a conversation in which
+	// nothing was said; one that was opened again may hold a long history.
 	TurnSeen bool
 	// StartedByClear is local-only: the latest start of this conversation
 	// was reported by the harness as the result of its clear command.

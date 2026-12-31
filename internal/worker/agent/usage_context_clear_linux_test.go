@@ -169,6 +169,10 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 		{"running_turn", "busy", false},
 		{"pending_schedule", "busy", false},
 		{"fresh", "fresh", false},
+		// An earlier conversation opened again a moment ago still holds
+		// everything said in it: not new, and cleared once it was left alone
+		// (TestUsageContextClearSessionLeftAlone).
+		{"resumed", "needs_turn", false},
 		{"not_shared", "not_shared", false},
 		{"preview_only", "", false},
 		{"attached", "busy", false},
@@ -293,6 +297,8 @@ func TestUsageContextClearClaudeTmux(t *testing.T) {
 			}
 			switch tc.name {
 			case "fresh":
+				record(current, thread, "session_clear", "heartbeat")
+			case "resumed":
 				record(current, thread, "session_start", "heartbeat")
 			case "running_turn":
 				record(current, thread, "turn_succeeded", "turn_start", "heartbeat")

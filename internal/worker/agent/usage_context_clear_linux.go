@@ -253,8 +253,10 @@ const clearLeftAlone = "claude-registry"
 // events of this process, which Claude Code's own registry must not
 // contradict; or, for a session left alone (an old enough process, silent
 // for restartAloneAfter, with no work an older event left open), the
-// registry alone. "fresh": nothing was said in it since it began, and it can
-// be resumed. A conversation without a transcript is not fresh in that
+// registry alone. "fresh": a clear began it, nothing was said in it since, and
+// it can be resumed. A start without a turn is not enough: an earlier
+// conversation that was opened again (by a harness update, for example) still
+// holds everything. A conversation without a transcript is not fresh in that
 // sense: Claude Code writes none before the first input, and cannot resume
 // it after an update. Its clear command counts as input and loses nothing,
 // when its events show that it was never used (recoverable).
@@ -284,8 +286,8 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 		if !known || !recoverable(found.process, transcript, registered.Untouched, evidence) {
 			return none, "needs_turn"
 		}
-		if !evidence.SessionStarted.IsZero() && !evidence.TurnSeen && evidence.State == ops.PaneStateStable &&
-			(transcript != transcriptAbsent || untouched) {
+		if !evidence.TurnSeen && evidence.State == ops.PaneStateStable &&
+			(untouched || evidence.StartedByClear && transcript != transcriptAbsent) {
 			return evidence, "fresh"
 		}
 		return evidence, ""
@@ -315,7 +317,7 @@ func (r *usageContextClearRun) conversation(ctx context.Context, found monitorSe
 	if !recoverable(found.process, transcript, registered.Untouched, old) {
 		return none, "needs_turn"
 	}
-	if transcript == transcriptPresent && seen && !old.SessionStarted.IsZero() && !old.TurnSeen {
+	if transcript == transcriptPresent && seen && old.StartedByClear && !old.TurnSeen {
 		return evidence, "fresh"
 	}
 	return evidence, ""

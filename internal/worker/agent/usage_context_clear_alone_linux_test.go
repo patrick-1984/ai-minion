@@ -58,6 +58,8 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 		// The status line repaints for days; the wake-up is still to come.
 		{"old_open_schedule", "recent", false},
 		{"began_unused", "fresh", false},
+		// A harness update opened it again; all that was said is still there.
+		{"resumed_unused", "cleared", true},
 		// The last report came late, from the conversation before this one,
 		// whose start is not kept any more: what this one reported counts.
 		{"late_heartbeat_open_schedule", "recent", false},
@@ -157,6 +159,8 @@ func TestUsageContextClearSessionLeftAlone(t *testing.T) {
 				record("heartbeat", "", thread, 0)
 			case "began_unused":
 				record("session_start", store.HarnessClearStart, thread, 2*time.Hour)
+			case "resumed_unused":
+				record("session_start", "", thread, 2*time.Hour)
 			case "late_heartbeat_open_schedule":
 				record("turn_succeeded", "", thread, 25*time.Hour)
 				record("heartbeat", "", before, 0)
