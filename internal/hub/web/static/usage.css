@@ -622,3 +622,39 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 .usage-series .copy-field { margin: 4px 0 10px; }
 .usage-series .copy-value { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px; }
 .usage-series > code { font-size: 12px; }
+
+/* Last 3 hours: one card per account. The drawings stretch with the card, so
+   lines keep their width and all text stays outside. */
+.usage-recent-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 0; padding: 0; list-style: none; font-size: 12px; color: var(--muted); }
+.usage-recent-key li { display: inline-flex; align-items: center; gap: 5px; }
+.usage-recent-key svg { width: 12px; height: 12px; }
+.usage-recent-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 25rem), 1fr)); gap: 10px; }
+.usage-recent { min-width: 0; padding: 10px 12px 6px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--surface); }
+.usage-recent h3 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; margin: 0 0 6px; font-size: 14px; overflow-wrap: anywhere; }
+.usage-recent h3 small { font-weight: 400; }
+.usage-recent-lane { display: grid; grid-template-columns: 2.9rem minmax(0, 1fr); gap: 2px 6px; margin-bottom: 8px; }
+.usage-recent-lane > p { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; margin: 0; font-size: 12px; font-variant-numeric: tabular-nums; }
+.usage-recent-title { color: var(--muted); }
+.usage-recent-change { margin-inline-start: auto; color: var(--muted); }
+.usage-recent-change[data-moved] { color: var(--text); font-weight: 600; }
+.usage-recent-scale { display: flex; flex-direction: column; justify-content: space-between; height: 58px; font-size: 11px; line-height: 1; text-align: end; color: var(--muted); font-variant-numeric: tabular-nums; }
+.usage-recent-lane svg { display: block; width: 100%; height: 76px; }
+.usage-recent-lane svg[data-work] { height: 58px; }
+.usage-recent-grid-line { stroke: var(--border); stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.usage-recent-line, .usage-recent-held { fill: none; stroke: var(--accent); stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.usage-recent-held { stroke: var(--muted); stroke-width: 1.5px; stroke-dasharray: 2 4; }
+.usage-recent-bar { fill: var(--accent); }
+.usage-recent-bar[data-state="same"] { fill: var(--muted); opacity: .55; }
+.usage-recent-bar[data-state="reset"] { fill: none; stroke: var(--text); stroke-width: 1.5px; vector-effect: non-scaling-stroke; }
+.usage-recent-hit { fill: transparent; }
+.usage-recent-hit:hover { fill: var(--text); fill-opacity: .1; }
+.usage-recent-hours { display: flex; position: relative; margin: 0; padding-inline-start: calc(2.9rem + 6px); font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.usage-recent-table { font-size: 12px; font-variant-numeric: tabular-nums; }
+.usage-page .usage-recent-table :is(th, td) { padding: 3px 8px; height: auto; white-space: nowrap; }
+.usage-recent .table-wrap { max-height: 20rem; overflow: auto; }
+.usage-recent-hours > span { flex: 1; }
+.usage-recent-hours > :last-child { position: absolute; inset-inline-end: 0; }
+@media (forced-colors: active) {
+  .usage-recent-bar { fill: CanvasText; }
+  .usage-recent-line, .usage-recent-held { stroke: CanvasText; }
+}

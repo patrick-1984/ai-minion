@@ -174,9 +174,13 @@ type UsageMonitor struct {
 	Status         string `json:"status"`
 	LoginRequired  bool   `json:"login_required"`
 	LastCheck      int64  `json:"last_check,omitempty"`
-	LastEvidence   int64  `json:"last_evidence,omitempty"`
-	LastPrompt     int64  `json:"last_prompt,omitempty"`
-	NextCheck      int64  `json:"next_check,omitempty"`
+	// LastEvidence is when the newest limits were measured. An answer that
+	// repeats them does not move it; LimitsChecked is when a reader of your
+	// own last got an answer.
+	LastEvidence  int64 `json:"last_evidence,omitempty"`
+	LimitsChecked int64 `json:"limits_checked,omitempty"`
+	LastPrompt    int64 `json:"last_prompt,omitempty"`
+	NextCheck     int64 `json:"next_check,omitempty"`
 }
 
 // ValidUsageMonitorStatus accepts only display-independent codes. Never
@@ -184,7 +188,7 @@ type UsageMonitor struct {
 func ValidUsageMonitorStatus(status string) bool {
 	switch status {
 	case "pending", "checking", "fresh", "recent", "cooldown", "awaiting", "uncertain", "exhausted",
-		"ended", "offline", "paused", "forbidden", "reselect", "worker_update", "no_reading", "model_unavailable", "failed":
+		"ended", "offline", "paused", "forbidden", "reselect", "worker_update", "no_reading", "model_unavailable", "organization_settings", "failed":
 		return true
 	}
 	return validMonitorObservation(status)

@@ -192,6 +192,41 @@ type UsageAccountRow struct {
 	// for no other kind): the sessions the Sessions view lists, running or
 	// ended within the retention window.
 	Totals *UsageAccountTotals `json:"totals,omitempty"`
+	// Recent is how the allowances moved in the last three hours (set with
+	// subscription_only).
+	Recent *UsageRecent `json:"recent,omitempty"`
+}
+
+// UsageRecent divides the last hours into slots of equal length, the oldest
+// first. The last slot is still running.
+type UsageRecent struct {
+	From    int64               `json:"from"`
+	Until   int64               `json:"until"`
+	SlotMS  int64               `json:"slot_ms"`
+	Windows []UsageRecentWindow `json:"windows,omitempty"`
+	// WorkUSD is the estimated API price of what the visible Claude Code
+	// sessions of the account did in each slot. It moves with every response,
+	// while a provider reports whole percentages. Absent when no session
+	// reported a price.
+	WorkUSD []float64 `json:"work_usd,omitempty"`
+}
+
+type UsageRecentWindow struct {
+	Scope      string            `json:"scope"`
+	Unit       string            `json:"unit,omitempty"`
+	Period     string            `json:"period"`
+	DurationMS *int64            `json:"duration_ms"`
+	Slots      []UsageRecentSlot `json:"slots"`
+}
+
+// UsageRecentSlot is the balance at the end of a slot. A slot that was checked
+// and gained nothing is known to be unchanged; one that was not checked shows
+// the balance known before it.
+type UsageRecentSlot struct {
+	Used    *float64 `json:"used,omitempty"`
+	Checked bool     `json:"checked,omitempty"`
+	Gained  float64  `json:"gained,omitempty"` // percentage points used since the last known balance
+	Reset   bool     `json:"reset,omitempty"`  // a new cycle began
 }
 
 // UsageAccountTotals is the sum of one account's sessions. A sum is nil when no

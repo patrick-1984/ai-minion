@@ -68,6 +68,7 @@
   {{if eq $p.Section "overview"}}
   <div id="usage-subscription-data" data-usage-refresh hx-get="{{$p.RefreshURL}}" hx-trigger="every 60s, usage-refreshed from:body" hx-select="#usage-subscription-data > *"{{if $p.Private}} hx-select-oob="#usage-monitor-alerts:innerHTML"{{end}} hx-swap="innerHTML" hx-sync="this:queue last">
     {{template "usage_overview" $p}}
+    {{template "usage_recent" $p}}
     <section aria-labelledby="subscriptions-h">
       <div class="usage-heading"><h2 id="subscriptions-h">Subscription accounts</h2><button class="btn btn-secondary usage-compact" type="button" data-usage-reset-sort="usage-subscriptions" hidden>Use saved order</button></div>
       {{if $p.Accounts}}
@@ -193,6 +194,50 @@
     {{if and $a.AliasEditable $a.AliasPrivate}}<button type="submit" class="btn btn-secondary" name="description_share" value="yes" data-control="share-name">Show this name to everyone</button>{{end}}
   </form>
 </div>
+{{end}}
+{{end}}
+
+{{define "usage_recent"}}
+{{if .HasRecent}}
+<section aria-labelledby="usage-recent-h">
+  <div class="usage-heading">
+    <h2 id="usage-recent-h">Last 3 hours</h2>
+    <ul class="usage-recent-key">
+      <li><svg viewBox="0 0 10 10" aria-hidden="true"><rect class="usage-recent-bar" data-state="moved" x="1" y="0" width="8" height="10"/></svg>Moved</li>
+      <li><svg viewBox="0 0 10 10" aria-hidden="true"><rect class="usage-recent-bar" data-state="same" x="1" y="7" width="8" height="3"/></svg>Checked, no change</li>
+      <li><svg viewBox="0 0 10 10" aria-hidden="true"><rect class="usage-recent-bar" data-state="reset" x="1.5" y="0.5" width="7" height="9"/></svg>New cycle</li>
+      <li><svg viewBox="0 0 10 10" aria-hidden="true"><path class="usage-recent-held" d="M0 5H10"/></svg>Not checked</li>
+    </ul>
+  </div>
+  <div class="usage-recent-grid">
+    {{range .Accounts}}{{$a := .Account}}{{with .Recent}}{{$view := .}}
+    <article class="usage-recent" data-usage-recent aria-labelledby="usage-recent-{{$a.ID}}">
+      <h3 id="usage-recent-{{$a.ID}}">{{or $a.Alias $a.NativeLabel "Account unknown"}}<small class="usage-dim">{{$a.Provider}}{{with or $a.PlanLabel $a.Plan}} · {{.}}{{end}}</small></h3>
+      {{range .Lanes}}
+      <div class="usage-recent-lane">
+        <p><span class="usage-recent-title">{{.Title}}</span><b>{{.Now}}</b><span class="usage-recent-change"{{if .Moved}} data-moved{{end}} data-usage-recent-text>{{.Change}}</span></p>
+        {{if .High}}
+        <span class="usage-recent-scale" aria-hidden="true"><span>{{.High}}</span><span>{{.Low}}</span></span>
+        <svg viewBox="0 0 {{$view.Width}} {{.Height}}" preserveAspectRatio="none" role="img" aria-label="{{.Title}}: {{.Now}}. {{.Change}}."{{if .Work}} data-work{{end}}>
+          {{range $view.Grid}}<path class="usage-recent-grid-line" d="M{{.}} 0V60"/>{{end}}
+          {{range .Slots}}{{if .State}}<rect class="usage-recent-bar" data-state="{{.State}}" x="{{.X}}" y="{{.Y}}" width="8.5" height="{{.Height}}"/>{{end}}{{end}}
+          {{with .Held}}<path class="usage-recent-held" d="{{.}}"/>{{end}}
+          {{with .Known}}<path class="usage-recent-line" d="{{.}}"/>{{end}}
+          {{range .Slots}}<rect class="usage-recent-hit" x="{{.X}}" y="0" width="10" height="{{.Hit}}" data-text="{{.Text}}"><title>{{.Text}}</title></rect>{{end}}
+        </svg>
+        {{end}}
+      </div>
+      {{end}}
+      <p class="usage-recent-hours" aria-hidden="true">{{range .Hours}}<span>{{.}}</span>{{end}}<span>now</span></p>
+      <details class="usage-aggregate" id="usage-recent-table-{{$a.ID}}" data-usage-protect data-usage-refresh-readonly>
+        <summary>Table</summary>
+        <div class="table-wrap"><table class="usage-recent-table"><thead><tr><th scope="col">Time</th>{{range .Lanes}}<th scope="col">{{.Title}}</th>{{end}}</tr></thead>
+        <tbody>{{range .Rows}}<tr><th scope="row">{{.Time}}</th>{{range .Cells}}<td>{{.}}</td>{{end}}</tr>{{end}}</tbody></table></div>
+      </details>
+    </article>
+    {{end}}{{end}}
+  </div>
+</section>
 {{end}}
 {{end}}
 
@@ -703,7 +748,7 @@
     <small class="usage-dim">{{$m.WorkerName}} · {{$p.Harness $m.Harness}}</small>
     <small class="usage-identity usage-monitor-account-inline">{{$p.AccountName $m.AccountAlias $m.NativeLabel}}</small>
     {{with $m.Issue}}<small class="usage-blocked" data-monitor-issue>{{.}}</small>{{end}}
-    {{if $m.Reading}}<small class="usage-dim" data-monitor-reading>{{if $m.LastEvidence}}Limits read {{$p.ShortTime $m.LastEvidence}}{{else}}Limits not read yet{{end}}</small>{{end}}
+    {{if $m.Reading}}<small class="usage-dim" data-monitor-reading>{{if $m.ReadAt}}Limits read {{$p.ShortTime $m.ReadAt}}{{with $m.Unchanged}} · unchanged since {{$p.ShortTime .}}{{end}}{{else}}Limits not read yet{{end}}</small>{{end}}
   </th>
   <td class="usage-monitor-account"><span class="usage-identity">{{$p.AccountName $m.AccountAlias $m.NativeLabel}}</span></td>
   <td class="usage-maintenance-column">

@@ -435,7 +435,7 @@ func (s *Store) MonitorPromptCurrent(ctx context.Context, job MonitorJob, now ti
 // monitorPromptNotSent reports that an outcome proves its attempt sent nothing.
 func monitorPromptNotSent(status string) bool {
 	switch status {
-	case "failed", "busy", "changed", "signed_out", "unsupported", "not_shared", "native", "model_unavailable",
+	case "failed", "busy", "changed", "signed_out", "unsupported", "not_shared", "native", "model_unavailable", "organization_settings",
 		"no_exporter", "needs_turn", "editor_unavailable", "terminal_upgrade", "offline", "worker_update", "forbidden", "reselect", "paused", "unavailable":
 		return true
 	}

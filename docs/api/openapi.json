@@ -6124,6 +6124,9 @@
           "provider": {
             "type": "string"
           },
+          "recent": {
+            "$ref": "#/components/schemas/UsageRecent"
+          },
           "source": {
             "type": "string"
           },
@@ -7046,6 +7049,9 @@
           "last_update_check": {
             "type": "integer"
           },
+          "limits_checked": {
+            "type": "integer"
+          },
           "login_required": {
             "type": "boolean"
           },
@@ -7407,6 +7413,82 @@
       },
       "UsageReadbackArgs": {
         "properties": {},
+        "type": "object"
+      },
+      "UsageRecent": {
+        "properties": {
+          "from": {
+            "type": "integer"
+          },
+          "slot_ms": {
+            "type": "integer"
+          },
+          "until": {
+            "type": "integer"
+          },
+          "windows": {
+            "items": {
+              "$ref": "#/components/schemas/UsageRecentWindow"
+            },
+            "type": "array"
+          },
+          "work_usd": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "from",
+          "slot_ms",
+          "until"
+        ],
+        "type": "object"
+      },
+      "UsageRecentSlot": {
+        "properties": {
+          "checked": {
+            "type": "boolean"
+          },
+          "gained": {
+            "type": "number"
+          },
+          "reset": {
+            "type": "boolean"
+          },
+          "used": {
+            "type": "number"
+          }
+        },
+        "type": "object"
+      },
+      "UsageRecentWindow": {
+        "properties": {
+          "duration_ms": {
+            "type": "integer"
+          },
+          "period": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "slots": {
+            "items": {
+              "$ref": "#/components/schemas/UsageRecentSlot"
+            },
+            "type": "array"
+          },
+          "unit": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "period",
+          "scope",
+          "slots"
+        ],
         "type": "object"
       },
       "UsageReport": {

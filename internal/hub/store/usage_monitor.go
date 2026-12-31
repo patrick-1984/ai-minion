@@ -50,6 +50,8 @@ var monitorColumns = `m.worker_id,m.session_id,m.name,m.account_id,m.provider,m.
 	CASE WHEN EXISTS(SELECT 1 FROM usage_accounts a JOIN workers own ON own.id=a.worker_id
 		WHERE a.account_id=m.account_id AND own.owner_id=m.owner_id AND own.approval='approved')
 	 THEN ` + usageAccountName("m.account_id", "m.owner_id") + ` ELSE '' END,
+	coalesce((SELECT max(coalesce(c.last_success,0),c.answered_at) FROM usage_collectors c JOIN workers reader ON reader.id=c.active_worker
+		WHERE c.account_id=m.account_id AND reader.owner_id=m.owner_id AND reader.approval='approved'),0),
 	m.seat,m.conversation`
 
 const monitorOwnerEligible = `EXISTS(SELECT 1 FROM users u WHERE u.id=m.owner_id AND u.active=1
@@ -61,7 +63,7 @@ func scanMonitor(row interface{ Scan(...any) error }) (MonitorJob, error) {
 		&m.AuthMode, &m.Binding, &m.Revision, &m.Status, &m.LoginRequired, &m.LastCheck,
 		&m.LastEvidence, &m.LastPrompt, &m.NextCheck, &m.OwnerID, &m.AttemptID,
 		&m.PrivatePrompt, &m.AutoUpdate, &m.UpdateStatus, &m.UpdateReason, &m.RunningVersion, &m.AvailableVersion, &m.LastUpdateCheck, &m.NextUpdate,
-		&m.KeepSmall, &m.ClearStatus, &m.LastClear, &m.LastClearCheck, &m.NextClear, &m.NativeLabel, &m.AccountAlias,
+		&m.KeepSmall, &m.ClearStatus, &m.LastClear, &m.LastClearCheck, &m.NextClear, &m.NativeLabel, &m.AccountAlias, &m.LimitsChecked,
 		&m.Seat, &m.Conversation)
 	return m, err
 }

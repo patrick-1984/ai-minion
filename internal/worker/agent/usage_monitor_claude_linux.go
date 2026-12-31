@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/patrick-1984/ai-minion/internal/ops"
@@ -34,6 +35,9 @@ const (
 // look at the authority to send.
 func runClaudeMonitor(ctx context.Context, p monitorProcess, target ops.UsageMonitorTarget, recheck, authorized func() string) (ops.Outcome, string) {
 	refuse := ops.OutcomeFailedNotSent
+	if claudeOrganizationSettings(p.profile) {
+		return refuse, "organization_settings"
+	}
 	dataHome, ok := claudeMonitorDataHome(p)
 	if !ok {
 		return refuse, "model_unavailable"
@@ -79,7 +83,8 @@ func runClaudeMonitor(ctx context.Context, p monitorProcess, target ops.UsageMon
 		return evidence.first != nil && (profileIdentityFiles{first: evidence.first, valid: evidence.valid}).
 			matches(profileIdentityFiles{first: fresh.first, valid: fresh.valid})
 	}
-	if !sameCredentials() || account.NativeLabel == "" || !slices.Contains([]string{"pro", "max", "ultra"}, claudePlanKey(account.Plan)) {
+	// An Enterprise plan can bill every message by use, so it gets none.
+	if !sameCredentials() || account.NativeLabel == "" || !slices.Contains([]string{"pro", "max", "ultra", "team"}, claudePlanKey(account.Plan)) {
 		return refuse, "model_unavailable"
 	}
 	if reason := recheck(); reason != "" {
@@ -107,6 +112,9 @@ func runClaudeMonitor(ctx context.Context, p monitorProcess, target ops.UsageMon
 			return "model_unavailable"
 		}
 		_ = f.Close()
+		if claudeOrganizationSettings(p.profile) {
+			return "organization_settings"
+		}
 		currentDataHome, safe := claudeMonitorDataHome(p)
 		if !safe || currentDataHome != layout.dataHome || v != release || !os.SameFile(info, updated) ||
 			info.Size() != updated.Size() || !info.ModTime().Equal(updated.ModTime()) {
@@ -129,18 +137,33 @@ func (p monitorProcess) loginWritten() time.Time {
 	return time.Time{}
 }
 
-// Managed sources remain active even with safe/restricted modes. Never
-// launch this adapter when it would bypass an installation or network policy.
-func claudeMonitorDataHome(p monitorProcess) (string, bool) {
+// claudeOrganizationSettings reports settings that an administrator of this
+// host or of the account's organization made. They remain active even with
+// safe/restricted modes, so no message is sent beside them. Every Team and
+// Enterprise profile has remote-settings.json, the copy of what the
+// organization set: an empty object when that is nothing.
+func claudeOrganizationSettings(profile string) bool {
 	for _, path := range []string{
 		"/etc/claude-code/managed-settings.json", "/etc/claude-code/managed-settings.d",
 		"/etc/claude-code/policies.json", "/etc/claude-code/managed-mcp.json",
-		filepath.Join(p.profile, "remote-settings.json"),
 	} {
 		if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
-			return "", false
+			return true
 		}
 	}
+	f, err := os.OpenFile(filepath.Join(profile, "remote-settings.json"), os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	defer func() { _ = f.Close() }()
+	const empty = 64
+	raw, err := io.ReadAll(io.LimitReader(f, empty+1))
+	var settings map[string]json.RawMessage
+	return err != nil || len(raw) > empty || json.Unmarshal(raw, &settings) != nil || settings == nil || len(settings) > 0
+}
+
+// Never launch this adapter when it would bypass a network policy.
+func claudeMonitorDataHome(p monitorProcess) (string, bool) {
 	dir := openOwnedProc(p.pid)
 	if dir == nil {
 		return "", false
@@ -276,7 +299,26 @@ func (init claudeMonitorInit) supportsModel() bool {
 	return found
 }
 
-func claudeMonitorModelActive(pipe claudeControl) bool {
+// claudeMonitorModelActive reports that the turn would use the fixed model and
+// nothing but the settings Minion passed. A Team or Enterprise account asks
+// for the settings of its organization first ("pending"); "ok" means that the
+// answer is applied, and an empty one adds no source.
+func claudeMonitorModelActive(ctx context.Context, pipe claudeControl) bool {
+	for range 15 {
+		active, pending := claudeMonitorSettingsActive(pipe)
+		if !pending {
+			return active
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	return false
+}
+
+func claudeMonitorSettingsActive(pipe claudeControl) (active, pending bool) {
 	var settings struct {
 		Effective map[string]any `json:"effective"`
 		Sources   []struct {
@@ -291,14 +333,19 @@ func claudeMonitorModelActive(pipe claudeControl) bool {
 			Ultracode bool    `json:"ultracode"`
 		} `json:"applied"`
 	}
-	if pipe.call(map[string]any{"subtype": "get_settings"}, &settings) != nil ||
-		settings.Managed != "ineligible" || len(settings.Sources) != 1 || settings.Sources[0].Name != "flagSettings" ||
+	if pipe.call(map[string]any{"subtype": "get_settings"}, &settings) != nil {
+		return false, false
+	}
+	if settings.Managed == "pending" {
+		return false, true
+	}
+	if settings.Managed != "ineligible" && settings.Managed != "ok" || len(settings.Sources) != 1 || settings.Sources[0].Name != "flagSettings" ||
 		settings.Applied.Model != claudeMonitorModel || settings.Applied.Provider != "firstParty" ||
 		settings.Applied.Effort != "low" || settings.Applied.Advisor != nil || settings.Applied.Ultracode {
-		return false
+		return false, false
 	}
 	var expected map[string]any
-	return json.Unmarshal([]byte(claudeMonitorSettings), &expected) == nil && reflect.DeepEqual(settings.Effective, expected)
+	return json.Unmarshal([]byte(claudeMonitorSettings), &expected) == nil && reflect.DeepEqual(settings.Effective, expected), false
 }
 
 func claudeMonitorExchange(ctx context.Context, in io.Writer, out io.Reader, dir, release string, expected ops.UsageAccount,
@@ -317,7 +364,7 @@ func claudeMonitorExchange(ctx context.Context, in io.Writer, out io.Reader, dir
 	}
 	if init.Version != release || init.Permission != "dontAsk" || init.State != "idle" || init.FastMode != "off" ||
 		init.Deferred || init.HooksApplied || init.Work == nil || init.Work.Busy || init.Work.Background != 0 || init.Work.Schedules != 0 ||
-		!slices.Contains(init.Capabilities, "get_usage_detached_v1") || !init.supportsModel() || !claudeMonitorModelActive(pipe) {
+		!slices.Contains(init.Capabilities, "get_usage_detached_v1") {
 		return refuse, "model_unavailable"
 	}
 	var mcp struct {
@@ -355,6 +402,10 @@ func claudeMonitorExchange(ctx context.Context, in io.Writer, out io.Reader, dir
 	if !claudeMonitorQuotaUnmeasured(snapshot.Limits, now) {
 		return refuse, "unavailable"
 	}
+	// Only a message needs the model and its settings, not the reading above.
+	if !init.supportsModel() {
+		return refuse, "model_unavailable"
+	}
 	// Safe mode excludes disk and managed customizations before startup.
 	// This local inventory also catches new bundled extensions after an
 	// upgrade. Pass no paths or extensions and decline a held reload.
@@ -370,7 +421,7 @@ func claudeMonitorExchange(ctx context.Context, in io.Writer, out io.Reader, dir
 		!claudeEmptyList(plugins.Commands) || !claudeEmptyList(plugins.Agents) ||
 		!claudeEmptyList(plugins.Plugins) || !claudeEmptyList(plugins.MCP) ||
 		plugins.Errors == nil || *plugins.Errors != 0 || plugins.Held == nil || *plugins.Held ||
-		!claudeMonitorModelActive(pipe) {
+		!claudeMonitorModelActive(ctx, pipe) {
 		return refuse, "model_unavailable"
 	}
 	if reason := stillCurrent(); reason != "" {

@@ -186,6 +186,15 @@
     pointerStart = event.button === 0 ? {x: event.clientX, y: event.clientY} : null;
   });
   page.addEventListener('pointercancel', () => { pointerStart = null; });
+  // A slot of the last hours says its value in the heading of its lane.
+  for (const [type, show] of [['pointerover', true], ['pointerout', false]]) {
+    page.addEventListener(type, (event) => {
+      const text = event.target.closest?.('.usage-recent-hit') && event.target.closest('.usage-recent-lane')?.querySelector('[data-usage-recent-text]');
+      if (!text) return;
+      text.dataset.usageRecentText ||= text.textContent;
+      text.textContent = show ? event.target.dataset.text : text.dataset.usageRecentText;
+    });
+  }
   page.addEventListener('click', (event) => {
     const start = pointerStart;
     pointerStart = null;

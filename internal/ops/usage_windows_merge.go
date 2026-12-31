@@ -13,6 +13,9 @@ type usageWindowKey struct {
 	duration            int64
 }
 
+// SameUsageWindow reports that both are the same allowance, in any cycle.
+func SameUsageWindow(a, b UsageWindow) bool { return windowKey(a) == windowKey(b) }
+
 func windowKey(w UsageWindow) usageWindowKey {
 	k := usageWindowKey{scope: w.Scope, period: w.Period, unit: w.Unit}
 	if w.DurationMS != nil {

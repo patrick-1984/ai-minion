@@ -69,6 +69,9 @@ func (s *Store) SaveUsage(ctx context.Context, workerID, expectedOwner string, r
 			if err := dropFormerAccess(ctx, tx, &row); err != nil {
 				return err
 			}
+			if err := saveUsageWork(ctx, tx, workerID, row, report.ObservedAt); err != nil {
+				return err
+			}
 			if err := saveUsageSession(ctx, tx, workerID, row, report.ObservedAt); err != nil {
 				return err
 			}

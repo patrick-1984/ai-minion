@@ -100,8 +100,18 @@ func TestClaudeQuotaLeaseAndFreshness(t *testing.T) {
 	if got.ObservedAt != at.UnixMilli() || *got.Collector.LastProbe != later.UnixMilli() || *got.Collector.LastSuccess != at.UnixMilli() {
 		t.Fatal("a repeated cached response advanced the quota timestamp")
 	}
+	// The monitor tells when that answer came apart from what it measured, and
+	// neither a query that has no answer yet nor an empty one counts.
+	checked := func(state string) {
+		t.Helper()
+		if m := getMonitor(t, s, f); m.LastEvidence != at.UnixMilli() || m.LimitsChecked != at.Add(6*time.Minute).UnixMilli() {
+			t.Fatalf("%s: measured %d, checked %d", state, m.LastEvidence, m.LimitsChecked)
+		}
+	}
+	checked("repeated answer")
 	later = later.Add(6 * time.Minute)
 	j = claim(later)
+	checked("querying")
 	q.ObservedAt = later.UnixMilli()
 	q.Windows = nil
 	if err := s.CompleteUsagePoll(ctx, j, &q, "ready", 0, later); err != nil {

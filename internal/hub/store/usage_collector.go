@@ -19,12 +19,13 @@ var ErrUsageNoNativeReader = errors.New("this account has no supported native ba
 // login label and the profile observation that can unlock a legacy Ultra retry.
 type storedUsageAccount struct {
 	ops.UsageAccount
-	Trends           []quota.Trend `json:"quota_trends,omitempty"`
-	Native           *nativeAnswer `json:"native_answer,omitempty"`
-	Arrivals         []arrival     `json:"arrivals,omitempty"`
-	LoginLabel       string        `json:"login_label,omitempty"`
-	UltraRetryAt     int64         `json:"ultra_retry_at,omitempty"`
-	UltraInventoryAt int64         `json:"ultra_inventory_at,omitempty"`
+	Trends           []quota.Trend        `json:"quota_trends,omitempty"`
+	Recent           []quota.RecentWindow `json:"quota_recent,omitempty"`
+	Native           *nativeAnswer        `json:"native_answer,omitempty"`
+	Arrivals         []arrival            `json:"arrivals,omitempty"`
+	LoginLabel       string               `json:"login_label,omitempty"`
+	UltraRetryAt     int64                `json:"ultra_retry_at,omitempty"`
+	UltraInventoryAt int64                `json:"ultra_inventory_at,omitempty"`
 }
 
 // nativeAnswer is what the provider itself said last about each window. The
@@ -186,7 +187,7 @@ func saveUsageAccount(ctx context.Context, tx *sql.Tx, workerID string, a ops.Us
 	// Keep bounded checkpoints and a smoothed rate for each cycle under the
 	// same ownership, source selection and retention as the account itself.
 	trends := quota.Record(old.UsageAccount, old.Trends, incoming, a, now.UnixMilli())
-	b, err := json.Marshal(storedUsageAccount{UsageAccount: a, LoginLabel: login, Trends: trends, Native: native, Arrivals: arrivals, UltraRetryAt: ultraRetryAt, UltraInventoryAt: ultraInventoryAt})
+	b, err := json.Marshal(storedUsageAccount{UsageAccount: a, LoginLabel: login, Trends: trends, Recent: quota.RecordRecent(old.Recent, incoming, a, now.UnixMilli()), Native: native, Arrivals: arrivals, UltraRetryAt: ultraRetryAt, UltraInventoryAt: ultraInventoryAt})
 	if err != nil {
 		return err
 	}
@@ -426,7 +427,9 @@ func (s *Store) CompleteUsagePoll(ctx context.Context, lease UsageLease, a *ops.
 			}
 		}
 		delay = max(retryAfter, delay) + time.Duration(rand.IntN(15000))*time.Millisecond
-		_, err = tx.ExecContext(ctx, `UPDATE usage_collectors SET lease_id='',lease_until=0,next_due=?,status=?,failures=?,last_success=coalesce(?,last_success) WHERE account_id=?`, now.Add(delay).UnixMilli(), status, failures, success, lease.AccountID)
+		_, err = tx.ExecContext(ctx, `UPDATE usage_collectors SET lease_id='',lease_until=0,next_due=?1,status=?2,failures=?3,
+			last_success=coalesce(?4,last_success),answered_at=CASE WHEN ?4 IS NULL THEN answered_at ELSE ?5 END WHERE account_id=?6`,
+			now.Add(delay).UnixMilli(), status, failures, success, now.UnixMilli(), lease.AccountID)
 		return err
 	})
 }
