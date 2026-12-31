@@ -971,6 +971,15 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 
 <!-- transition {"id":"subscription-monitors.context-claim","from":"monitor.marked","to":"context.claimed","actor":"hub","event":"claim-context-clear","outcome":"claimed","expect":{"claimedBeforeInterval":false,"overlappingClaims":0,"codexClaimed":false},"source":["code:internal/hub/store/usage_context_clear.go","scheduler:usage_context_clear","migration:hub/0072_usage_context_clear"],"test":"internal/hub/store/usage_context_clear_test.go::TestUsageContextClearExclusionAndRetirement","via":["test"],"logs":[],"paths":["internal/hub/store/usage_monitor.go","internal/hub/store/usage_maintenance.go","internal/hub/server/usage_context_clear.go"],"noLog":"The named test observes the durable selection, the Worker request or the terminal input independently. No session content is logged."} -->
 
+#### Scenario: Restore the time of a clear after a selection was taken up again
+
+- **WHEN** an active Claude selection that keeps its context small has no time for its next clear, because it was retired over an unconfirmed restart and taken up again
+- **THEN** the Hub makes the clear due now, though never sooner than one interval after the last clear, confirmed or not
+
+[Source](../../../internal/hub/store/usage_context_clear.go) · [TestUsageContextClearRestoresALostDueTime](../../../internal/hub/store/usage_context_clear_test.go)
+
+<!-- transition {"id":"subscription-monitors.context-due-restored","from":"monitor.marked","to":"monitor.marked","actor":"hub","event":"restore-context-due","outcome":"due","expect":{"lostDueTimeRestored":true,"dueBeforeInterval":false},"source":["code:internal/hub/store/usage_context_clear.go","scheduler:usage_context_clear"],"test":"internal/hub/store/usage_context_clear_test.go::TestUsageContextClearRestoresALostDueTime","via":["test"],"logs":[],"paths":["internal/hub/store/usage_maintenance.go"],"noLog":"The named test observes the durable selection, the Worker request or the terminal input independently. No session content is logged.","stay":"The selection stays managed; only the missing time of its next clear is set, and the scheduler claims it when due."} -->
+
 #### Scenario: Send nothing to a Worker without the capability
 
 - **WHEN** the claimed selection's Worker is offline, belongs to another owner or does not announce the clear capability

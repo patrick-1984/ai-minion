@@ -87,6 +87,15 @@ func (s *Store) ClaimUsageContextClear(ctx context.Context, now time.Time) (job 
 		if e != nil {
 			return e
 		}
+		// Retiring a selection removes its due time. One that was taken up
+		// again (recoverRetiredRestarts) is due now, though never sooner than
+		// an interval after the last clear, confirmed or not.
+		_, e = tx.ExecContext(ctx, `UPDATE usage_monitors SET next_clear=max(?,max(last_clear,clear_sent_at)+?)
+			WHERE keep_small=1 AND next_check>0 AND next_clear=0 AND clear_attempt=''
+			AND harness='claude' AND provider='Anthropic'`, at, ops.UsageContextClearInterval.Milliseconds())
+		if e != nil {
+			return e
+		}
 		job, e = scanMonitor(tx.QueryRowContext(ctx, `SELECT `+monitorColumns+` FROM usage_monitors m
 			WHERE m.keep_small=1 AND m.next_clear>0 AND m.next_clear<=? AND m.next_check>0
 			AND m.harness='claude' AND m.provider='Anthropic'

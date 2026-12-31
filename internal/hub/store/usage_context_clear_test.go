@@ -431,3 +431,40 @@ func TestUsageContextClearSurvivesAnotherPreferenceEdit(t *testing.T) {
 		t.Fatalf("a verified clear was dropped after another preference edit: %+v", m)
 	}
 }
+
+// An active selection without a due time gets one, but never to less than an
+// interval after a clear that ran or may have run.
+func TestUsageContextClearRestoresALostDueTime(t *testing.T) {
+	now := time.Now()
+	for name, tc := range map[string]struct {
+		change string
+		at     int64
+		want   time.Duration
+	}{
+		"never cleared": {change: `last_clear=?`, want: 0},
+		"cleared":       {change: `last_clear=?`, at: now.Add(-time.Hour).UnixMilli(), want: ops.UsageContextClearInterval - time.Hour},
+		"unconfirmed":   {change: `clear_sent_at=?`, at: now.Add(-2 * time.Hour).UnixMilli(), want: ops.UsageContextClearInterval - 2*time.Hour},
+		"switched off":  {change: `last_clear=?,keep_small=0`, want: -1},
+		"retired":       {change: `last_clear=?,next_check=0`, want: -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := openTest(t)
+			f := seedMonitor(t, s, "context-lost", 1, now)
+			markMonitor(t, s, f, now)
+			if _, err := s.db.ExecContext(t.Context(), `UPDATE usage_monitors SET next_clear=0,`+tc.change, tc.at); err != nil {
+				t.Fatal(err)
+			}
+			j, err := s.ClaimUsageContextClear(t.Context(), now)
+			if err != nil || (j.AttemptID != "") != (tc.want == 0) {
+				t.Fatalf("claimed %+v, %v", j, err)
+			}
+			want := int64(0)
+			if tc.want >= 0 {
+				want = now.Add(tc.want).UnixMilli()
+			}
+			if m := getMonitor(t, s, f); m.NextClear != want {
+				t.Fatalf("due at %d, want %d", m.NextClear, want)
+			}
+		})
+	}
+}

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.45
+
+- A managed Claude Code session whose monitoring was stopped over an unconfirmed restart and then taken up again has its context cleared again. The Hub brought its quota checks and updates back, but not the time of the next `/clear`, so **Keep context small** was on and never did anything. The Hub now restores a missing time by itself; the Worker still clears only an idle session, and never sooner than 12 hours after the last clear.
+- This release updates the Hub image only. Workers stay on v0.35.43.
+
 ## v0.35.44
 
 - Subscription monitors no longer say "unchanged since" with a wrong date when another of your Workers reads the limits of the account. The date is now the one of the measurement in the last answer; until now it was the last reading by the Worker of the monitored session, although the limits had moved since. The limits themselves and the last 3 hours on the overview were right.
