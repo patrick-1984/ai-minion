@@ -82,6 +82,9 @@ func TestUsageShowsTheLastThreeHours(t *testing.T) {
 	if n := strings.Count(body, "data-usage-recent aria"); n != 3 {
 		t.Fatalf("%d cards, want 3", n)
 	}
+	if table, charts := strings.Index(body, "Subscription accounts"), strings.Index(body, "Last 3 hours"); table < 0 || charts < table {
+		t.Errorf("the summary table does not come before the charts: %d, %d", table, charts)
+	}
 	mustHave(t, body, "Last 3 hours", "All models · Weekly limit", "All models · 5-hour limit", "Claude Code work · API price",
 		"+1 point in 15 min", "No change in 15 min · none in 3 h", "No reading in 3 h",
 		"16:55–17:00 · ", "3% used, new cycle", ", not checked", "<span>16:55</span>", "<span>now</span>")

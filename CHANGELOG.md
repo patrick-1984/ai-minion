@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.47
+
+- On the Usage overview the table **Subscription accounts** now comes first and the charts of the **last 3 hours** follow below it.
+- This release updates the Hub image only. Workers stay on v0.35.46.
+
 ## v0.35.46
 
 - **Keep context small** now also clears a managed Claude Code session whose conversation was opened again, for example after Minion updated Claude Code there. The Worker took every conversation without a turn since the start of its process for a new one and reported "Already a new conversation. Nothing to clear", although it still held everything said before. Only a conversation that a clear began counts as new now. A session that was just reopened is cleared once it has been left alone for an hour.

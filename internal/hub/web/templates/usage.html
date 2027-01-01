@@ -68,7 +68,6 @@
   {{if eq $p.Section "overview"}}
   <div id="usage-subscription-data" data-usage-refresh hx-get="{{$p.RefreshURL}}" hx-trigger="every 60s, usage-refreshed from:body" hx-select="#usage-subscription-data > *"{{if $p.Private}} hx-select-oob="#usage-monitor-alerts:innerHTML"{{end}} hx-swap="innerHTML" hx-sync="this:queue last">
     {{template "usage_overview" $p}}
-    {{template "usage_recent" $p}}
     <section aria-labelledby="subscriptions-h">
       <div class="usage-heading"><h2 id="subscriptions-h">Subscription accounts</h2><button class="btn btn-secondary usage-compact" type="button" data-usage-reset-sort="usage-subscriptions" hidden>Use saved order</button></div>
       {{if $p.Accounts}}
@@ -80,6 +79,7 @@
       {{else}}<p class="muted">No subscription accounts match these filters.</p>{{end}}
     </section>
     {{if $p.NextURL}}<a class="btn btn-secondary" href="{{$p.NextURL}}">Next page</a>{{end}}
+    {{template "usage_recent" $p}}
   </div>
   {{else if eq $p.Section "buckets"}}
   {{template "usage_buckets" $p}}
