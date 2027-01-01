@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.48
+
+- The table **Subscription accounts** on the Usage overview has a small chart of the **last 3 hours** in every allowance, between Reset and Pace. A peak of the line is use within five minutes, a flat line is no change, dots were not checked. In the rows for all models the grey shape behind the line is the API price of the Claude Code work your sessions reported: providers report whole percentages only, so the line can rest while work goes on. The cards below the table stay. On wide screens Last checked moves below the harness to make room.
+- This release updates the Hub image only. Workers stay on v0.35.46.
+
 ## v0.35.47
 
 - On the Usage overview the table **Subscription accounts** now comes first and the charts of the **last 3 hours** follow below it.

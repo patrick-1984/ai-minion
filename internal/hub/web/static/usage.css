@@ -164,6 +164,13 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   overflow: visible; stroke: #f23748; stroke-width: 2px; shape-rendering: crispEdges;
 }
 .usage-limit-titles, .usage-page .usage-checked-below { display: none; }
+/* The last 3 hours of an allowance in its row; the cards below have the scale. */
+.usage-spark { flex: none; width: 5.5rem; height: 18px; align-self: center; color: var(--muted); text-align: center; }
+.usage-spark svg { display: block; width: 100%; height: 100%; }
+.usage-page .usage-spark path { stroke-width: 1.5px; stroke-linejoin: round; }
+/* Begins with the gap, so a single slot without a reading shows as one. */
+.usage-page .usage-spark .usage-recent-held { stroke-dasharray: 2 3; stroke-dashoffset: 2; }
+.usage-spark .usage-spark-work { fill: var(--muted); fill-opacity: .45; }
 .usage-prognosis {
   grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px;
   font-variant-numeric: tabular-nums; align-items: center;
@@ -391,7 +398,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
    tracks so a second model never drifts into another allowance's forecast. */
 @container usage (min-width: 1260px) {
   #usage-subscriptions, #usage-accounts {
-    --usage-tracks: minmax(7.5rem, 9.25rem) minmax(3rem, 1fr) 3.8rem 4.3rem 5.7rem 16.5rem repeat(3, 4.2rem) 8rem;
+    --usage-tracks: minmax(7.5rem, 9.25rem) minmax(3rem, 1fr) 3.8rem 4.3rem 5.7rem var(--usage-spark,) 16.5rem repeat(3, 4.2rem) 8rem;
     --usage-comparison-width: 62%;
     --usage-account-width: 11%;
   }
@@ -430,7 +437,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   .usage-page .usage-limit .usage-rate { font-size: 12px; font-weight: 550; }
 }
 @container usage (min-width: 1260px) and (max-width: 1760px) {
-  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3rem, 1fr) 3.25rem 3.75rem 5.3rem 7.25rem repeat(3, 3.85rem) 7.25rem; }
+  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3rem, 1fr) 3.25rem 3.75rem 5.3rem var(--usage-spark,) 7.25rem repeat(3, 3.85rem) 7.25rem; }
   .usage-page :is(.usage-limit, .usage-limit-titles) { column-gap: 6px; }
   .usage-limit .usage-estimate { padding-inline: .24em; }
   .usage-limit :is(.usage-forecast, .usage-reset-forecast) { font-size: 11.5px; }
@@ -539,7 +546,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 @container usage (min-width: 2100px) {
   #usage-subscriptions, #usage-accounts {
     /* Leave room for the reading age and gap while the meter takes the remaining space. */
-    --usage-tracks: minmax(8rem, 11rem) minmax(3rem, 1fr) 4rem 5rem 6.3rem clamp(17rem, 11cqi, 20rem) 13.5rem repeat(3, 4.5rem) 8rem;
+    --usage-tracks: minmax(8rem, 11rem) minmax(3rem, 1fr) 4rem 5rem 6.3rem var(--usage-spark,) clamp(17rem, 11cqi, 20rem) 13.5rem repeat(3, 4.5rem) 8rem;
     --usage-comparison-width: 67%;
   }
   .usage-past-title { display: block; }
@@ -614,7 +621,7 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
   .usage-page .usage-rate .usage-budget-gap { font-size: 12px; }
 }
 @container usage (min-width: 1600px) and (max-width: 1760px) {
-  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3rem, 1fr) 3.25rem 3.75rem 5.3rem 14.5rem repeat(3, 3.85rem) 7.25rem; }
+  #usage-subscriptions, #usage-accounts { --usage-tracks: minmax(6.6rem, 8rem) minmax(3rem, 1fr) 3.25rem 3.75rem 5.3rem var(--usage-spark,) 14.5rem repeat(3, 3.85rem) 7.25rem; }
   #usage-accounts { --usage-comparison-width: 61%; }
   .usage-page #usage-accounts thead .usage-account-checked { width: 7.75rem; }
   .usage-page #usage-accounts td.usage-account-checked { font-size: 12px; }
@@ -657,4 +664,31 @@ main:has(> .usage-page) { max-width: none; padding-block-start: 18px; }
 @media (forced-colors: active) {
   .usage-recent-bar { fill: CanvasText; }
   .usage-recent-line, .usage-recent-held { stroke: CanvasText; }
+}
+
+/* The chart column of Subscriptions lies between Reset and Pace. It takes its
+   room from Plan and from Last checked, which moves below the harness. */
+@container usage (min-width: 1260px) {
+  #usage-subscriptions { --usage-spark: 4.5rem; --usage-comparison-width: 66%; }
+  .usage-page .usage-limit .usage-spark { width: 100%; }
+  .usage-page .usage-limit-titles > .usage-spark-title { padding-inline-start: 0; text-align: center; }
+  .usage-page .usage-limit-titles > .usage-pace-title { padding-inline-start: 5px; text-align: start; }
+  .usage-page #usage-subscriptions thead .usage-xl { width: 4.75rem; }
+  #usage-subscriptions .usage-subscription-checked { display: none; }
+  #usage-subscriptions .usage-checked-below { display: block; }
+}
+@container usage (min-width: 1260px) and (max-width: 1359px) {
+  #usage-subscriptions { --usage-comparison-width: 73.5%; }
+}
+@container usage (min-width: 1360px) and (max-width: 1540px) {
+  #usage-subscriptions { --usage-comparison-width: 68%; }
+}
+@container usage (min-width: 1600px) and (max-width: 1760px) {
+  #usage-subscriptions { --usage-spark: 5rem; }
+}
+@container usage (min-width: 1761px) {
+  #usage-subscriptions { --usage-spark: 5.5rem; --usage-comparison-width: 68%; }
+}
+@container usage (min-width: 2100px) {
+  #usage-subscriptions { --usage-spark: 6.5rem; --usage-comparison-width: 72%; }
 }

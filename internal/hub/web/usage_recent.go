@@ -37,6 +37,20 @@ type usageRecentLane struct {
 	Slots              []usageRecentMark
 	Height             int
 	Work               bool
+	window             ops.UsageWindow
+	peaks              usageSpark
+}
+
+// usageSpark is the last hours of one allowance within its row of the accounts
+// table: what each slot used, so use is a peak and a flat line is no use. Dots
+// stand for slots without a reading. Work, behind the line of an allowance for
+// all models, is the price of the reported Claude Code work on its own scale: a
+// provider reports whole percentages, so the line can rest while work goes on.
+// Width is 0 when nothing is kept.
+type usageSpark struct {
+	Width             int
+	Known, Held, Work string
+	Text              string
 }
 
 // usageRecentMark is one slot: its bar, and what it says when pointed at.
@@ -88,12 +102,23 @@ func describeUsageRecent(a ops.UsageAccountRow) *usageRecentView {
 	for _, w := range r.Windows {
 		if len(w.Slots) == n {
 			lane, cells := usageRecentAllowance(w, quarter, clock)
-			lane.Title = usageWindowTitle(a.Provider, ops.UsageWindow{Scope: w.Scope, Period: w.Period, DurationMS: w.DurationMS})
+			lane.window = ops.UsageWindow{Scope: w.Scope, Unit: w.Unit, Period: w.Period, DurationMS: w.DurationMS}
+			lane.Title = usageWindowTitle(a.Provider, lane.window)
+			lane.peaks = usageRecentPeaks(w.Slots, lane.Change)
 			view.add(lane, cells)
 		}
 	}
 	if len(r.WorkUSD) == n {
-		view.add(usageRecentWork(r.WorkUSD, quarter, clock))
+		work, cells := usageRecentWork(r.WorkUSD, quarter, clock)
+		if area := usageRecentWorkArea(r.WorkUSD); area != "" {
+			for i := range view.Lanes {
+				if lane := &view.Lanes[i]; strings.HasPrefix(lane.Title, "All models") {
+					lane.peaks.Work = area
+					lane.peaks.Text += " · Claude Code work (grey) " + work.Now
+				}
+			}
+		}
+		view.add(work, cells)
 	}
 	if len(view.Lanes) == 0 {
 		return nil
@@ -113,6 +138,78 @@ func (v *usageRecentView) Grid() []int {
 
 func (p usagePage) HasRecent() bool {
 	return slices.ContainsFunc(p.Accounts, func(a usageAccountCard) bool { return a.Recent != nil })
+}
+
+// spark is the drawing for one allowance; never nil, so that every row of the
+// table keeps its columns.
+func (v *usageRecentView) spark(w ops.UsageWindow) *usageSpark {
+	if v != nil {
+		for i := range v.Lanes {
+			if lane := &v.Lanes[i]; lane.peaks.Width > 0 && ops.SameUsageWindow(lane.window, w) {
+				return &lane.peaks
+			}
+		}
+	}
+	return &usageSpark{}
+}
+
+// The peaks reach from usageSparkTop to usageSparkBase, of 20.
+const usageSparkTop, usageSparkBase = 2, 18
+
+// usageSparkY is the height of a share of the highest peak. Anything above
+// nothing stands well off the base, also beside a peak many times as high.
+func usageSparkY(share float64) string {
+	if share > 0 {
+		share = 0.3 + 0.7*share
+	}
+	return strconv.FormatFloat(usageSparkBase-(usageSparkBase-usageSparkTop)*share, 'f', 1, 64)
+}
+
+// usageRecentWorkArea is the outline of the work of all slots, "" without any.
+func usageRecentWorkArea(work []float64) string {
+	high := slices.Max(work)
+	if high <= 0 {
+		return ""
+	}
+	var area strings.Builder
+	fmt.Fprintf(&area, "M0 %d", usageSparkBase)
+	for i, usd := range work {
+		fmt.Fprintf(&area, "L%d %s", i*usageRecentStep+usageRecentStep/2, usageSparkY(usd/high))
+	}
+	fmt.Fprintf(&area, "L%d %dZ", len(work)*usageRecentStep, usageSparkBase)
+	return area.String()
+}
+
+func usageRecentPeaks(slots []ops.UsageRecentSlot, text string) usageSpark {
+	const base = usageSparkBase
+	// A single point, the smallest step a provider reports, is no full peak.
+	high := 1.5
+	for _, s := range slots {
+		high = max(high, s.Gained)
+	}
+	var known, held strings.Builder
+	for i, s := range slots {
+		x := i * usageRecentStep
+		if !s.Checked {
+			// One stroke for the whole run: its dashes would start anew in
+			// every slot and, as narrow as it is, close to a solid line.
+			if i == 0 || slots[i-1].Checked {
+				fmt.Fprintf(&held, "M%d %d", x, base)
+			}
+			if i == len(slots)-1 || slots[i+1].Checked {
+				fmt.Fprintf(&held, "H%d", x+usageRecentStep)
+			}
+			continue
+		}
+		if i == 0 || !slots[i-1].Checked {
+			fmt.Fprintf(&known, "M%d %d", x, base)
+		}
+		fmt.Fprintf(&known, "L%d %s", x+usageRecentStep/2, usageSparkY(s.Gained/high))
+		if i == len(slots)-1 || !slots[i+1].Checked {
+			fmt.Fprintf(&known, "L%d %d", x+usageRecentStep, base)
+		}
+	}
+	return usageSpark{Width: len(slots) * usageRecentStep, Known: known.String(), Held: held.String(), Text: text}
 }
 
 func (v *usageRecentView) add(lane usageRecentLane, cells []string) {

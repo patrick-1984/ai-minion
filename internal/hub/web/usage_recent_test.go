@@ -90,6 +90,74 @@ func TestUsageShowsTheLastThreeHours(t *testing.T) {
 		"16:55–17:00 · ", "3% used, new cycle", ", not checked", "<span>16:55</span>", "<span>now</span>")
 }
 
+func TestUsageAllowanceRowDrawsTheLastThreeHours(t *testing.T) {
+	end := time.Date(2026, 12, 31, 18, 51, 0, 0, time.UTC)
+	a := recentAccount("Row", end, func(int) ops.UsageRecentSlot { return ops.UsageRecentSlot{Used: new(12.0)} }, func(i int) float64 { return map[int]float64{2: 1.5}[i] })
+	without := recentAccount("Without", end, func(int) ops.UsageRecentSlot { return ops.UsageRecentSlot{} }, nil)
+	without.Recent = nil
+	for i := range a.Recent.Windows[1].Slots {
+		a.Recent.Windows[1].Slots[i].Checked = i != 5 && (i < 20 || i > 23)
+	}
+	a.Recent.Windows[1].Slots[10].Gained = 3
+
+	view := describeUsageRecent(a)
+	row := view.spark(a.Windows[0])
+	// Flat, not checked in slot 5, a peak of three points at 10 and one point at 34.
+	for _, want := range []string{"M0 18L5 18.0", "L50 18M60 18L65 18.0", "L200 18M240 18L245 18.0", "L105 2.0L115 18.0", "L345 9.5L355 18.0L360 18"} {
+		if !strings.Contains(row.Known, want) {
+			t.Errorf("no %q in %q", want, row.Known)
+		}
+	}
+	// Four slots in a row are one stroke, or their dashes close to a line.
+	if row.Held != "M50 18H60M200 18H240" || row.Width != 360 {
+		t.Errorf("not checked = %q, width %d", row.Held, row.Width)
+	}
+	if !strings.HasPrefix(row.Work, "M0 18L5 18.0L15 18.0L25 2.0L35 18.0") || !strings.HasSuffix(row.Work, "L360 18Z") {
+		t.Errorf("work = %q", row.Work)
+	}
+	if row.Text != "+1 point in 15 min · +4 points in 3 h · Claude Code work (grey) $1.50 in 3 h" {
+		t.Errorf("text = %q", row.Text)
+	}
+	// One point stays visible beside a jump of thirty.
+	jump := usageRecentPeaks([]ops.UsageRecentSlot{{Checked: true, Gained: 30}, {Checked: true, Gained: 1}}, "")
+	if jump.Known != "M0 18L5 2.0L15 12.8L20 18" {
+		t.Errorf("one point beside thirty: %q", jump.Known)
+	}
+	week := (7 * 24 * time.Hour).Milliseconds()
+	for _, none := range []*usageSpark{view.spark(ops.UsageWindow{Scope: "model Fable", Period: "rolling", DurationMS: &week}), describeUsageRecent(without).spark(without.Windows[0])} {
+		if none == nil || none.Width != 0 {
+			t.Errorf("an allowance without these hours draws %+v", none)
+		}
+	}
+
+	for _, page := range []struct {
+		path                 string
+		heads, charts, empty int
+	}{{"/usage", 1, 1, 1}, {"/usage?view=accounts", 0, 0, 0}} {
+		f := usagePageFixtures().on(ops.OpUsageList, func(args map[string]any) (any, error) {
+			out := ops.UsageListResult{AsOf: end.UnixMilli()}
+			if args["section"] == "accounts" {
+				out.Accounts = []ops.UsageAccountRow{a, without}
+			}
+			return out, nil
+		})
+		connect(t, f)
+		res := onbGet(t, onbAdmin(t), page.path)
+		body := html.UnescapeString(mainOf(t, res.Body.String()))
+		heads, charts := strings.Count(body, "usage-spark-title"), strings.Count(body, `<svg viewBox="0 0 360 20"`)
+		if empty := strings.Count(body, `class="usage-spark"`) - charts; heads != page.heads || charts != page.charts || empty != page.empty {
+			t.Errorf("%s: %d headings, %d charts, %d rows without one", page.path, heads, charts, empty)
+		}
+		if page.heads == 0 {
+			continue
+		}
+		reset, chart, pace := strings.Index(body, `class="usage-limit-reset"`), strings.Index(body, `class="usage-spark"`), strings.Index(body, `class="usage-rate"`)
+		if reset < 0 || chart < reset || pace < chart {
+			t.Errorf("the chart is not between Reset and Pace: %d, %d, %d", reset, chart, pace)
+		}
+	}
+}
+
 func TestUsageRecentLineKeepsOnePointVisible(t *testing.T) {
 	end := time.Date(2026, 12, 31, 18, 51, 0, 0, time.UTC)
 	a := recentAccount("One", end, func(i int) ops.UsageRecentSlot {
