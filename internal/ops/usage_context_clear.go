@@ -49,7 +49,7 @@ type UsageContextClearResult struct {
 //
 //   - cleared: the clear command was typed and a new conversation of the same
 //     process was observed afterwards
-//   - fresh: the current conversation had no turn since it started
+//   - fresh: a clear began the current conversation and it had no turn since
 //   - recent: lifecycle activity is younger than [UsageContextClearIdle]
 //   - busy: a turn, dialog, draft, attached client, background or scheduled
 //     work, or another local operation prevents input

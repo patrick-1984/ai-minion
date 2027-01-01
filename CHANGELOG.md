@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.46
+
+- **Keep context small** now also clears a managed Claude Code session whose conversation was opened again, for example after Minion updated Claude Code there. The Worker took every conversation without a turn since the start of its process for a new one and reported "Already a new conversation. Nothing to clear", although it still held everything said before. Only a conversation that a clear began counts as new now. A session that was just reopened is cleared once it has been left alone for an hour.
+- This release updates the Hub image, the Linux Worker archives and the Linux packages.
+
 ## v0.35.45
 
 - A managed Claude Code session whose monitoring was stopped over an unconfirmed restart and then taken up again has its context cleared again. The Hub brought its quota checks and updates back, but not the time of the next `/clear`, so **Keep context small** was on and never did anything. The Hub now restores a missing time by itself; the Worker still clears only an idle session, and never sooner than 12 hours after the last clear.

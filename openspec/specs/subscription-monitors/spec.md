@@ -1064,7 +1064,7 @@ The Hub SHALL keep a default-on preference to clear the conversation of a manage
 #### Scenario: Clear a session that was left alone
 
 - **WHEN** the clear is due for a Claude Code process at least an hour old whose terminal recorded no lifecycle event for an hour and keeps no open work from an older one, and Claude Code's own record of exactly this process names its conversation and calls it idle
-- **THEN** the Worker clears it under every other condition of a clear and confirms it by the hook's report or, when the process stays silent, by that record naming another conversation; a conversation the last clear began and nobody used is left alone, and a missing, foreign or busy record types nothing
+- **THEN** the Worker clears it under every other condition of a clear and confirms it by the hook's report or, when the process stays silent, by that record naming another conversation; a conversation the last clear began and nobody used is left alone, an earlier conversation that was opened again is cleared although it had no turn since, and a missing, foreign or busy record types nothing
 
 [Source](../../../internal/worker/agent/usage_context_clear_linux.go) · [TestUsageContextClearSessionLeftAlone](../../../internal/worker/agent/usage_context_clear_alone_linux_test.go)
 
