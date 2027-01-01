@@ -158,6 +158,7 @@ type usageWindowView struct {
 	Rate, RateState, ForecastBasis                string
 	Forecasts                                     []usageForecastView
 	ResetForecast                                 *usageResetForecastView
+	Spark                                         *usageSpark // on the overview only
 	ResetBrief                                    string
 	Measured                                      string
 	Brief, Bar                                    string
@@ -800,6 +801,9 @@ func (p usagePage) accountCard(a ops.UsageAccountRow) usageAccountCard {
 				forecast = a.WindowInsights[i].ResetForecast
 			}
 			card.Windows[i].ResetForecast = new(describeUsageResetForecast(forecast))
+			if p.Section == "overview" {
+				card.Windows[i].Spark = card.Recent.spark(w)
+			}
 			if w.ResetsAt != nil && *w.ResetsAt <= now.UnixMilli() {
 				continue
 			}

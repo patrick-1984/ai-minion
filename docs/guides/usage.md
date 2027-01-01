@@ -47,7 +47,9 @@ Below the table of the subscription accounts the overview draws one card for eac
 - **Claude Code work** adds up the estimated API price that the sessions you can see reported in each step. Providers report whole percentages, so a weekly allowance can stand still for an hour while this row moves within minutes. Codex reports no such price.
 - The text on the right sums up the last 15 minutes and the whole period. Point at a step to read it there, or open **Table**.
 
-The chart starts with the first reading after the Hub is updated to v0.35.43.
+The table above the cards has the same hours as a small chart in every allowance, between **Reset** and **Pace**. There the line shows what each step used: a peak is use, a flat line is no change, dots stand for steps that were not checked. The grey shape behind it, in the rows for all models, is the Claude Code work on a scale of its own, so you see that an account is at work before the provider's whole percentage moves. Point at the chart for the figures.
+
+The charts start with the first reading after the Hub is updated to v0.35.43.
 
 ### Estimate at reset
 

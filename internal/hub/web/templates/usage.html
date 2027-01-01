@@ -73,7 +73,7 @@
       {{if $p.Accounts}}
       {{if $p.Private}}<div class="usage-assignment">{{template "usage_selection_bar" $p}}</div>{{end}}
       <div class="table-wrap usage-table-wrap"><table class="usage-table" id="usage-subscriptions" data-sortable>
-        <thead><tr>{{if $p.Private}}<th scope="col" class="usage-choice" data-usage-choice>{{template "usage_select_all"}}</th>{{end}}<th scope="col" data-sort="text">Account</th><th scope="col" class="usage-secondary usage-harness-head" data-sort="text">Harness</th><th scope="col" class="usage-extra" data-sort="text">Worker ID</th><th scope="col" class="usage-xl" data-sort="text">Plan</th><th scope="col" class="usage-secondary usage-subscription-checked" data-sort="number">Last checked</th><th scope="col" class="usage-allowance-head">{{template "usage_limit_headers"}}</th><th scope="col">Details</th></tr></thead>
+        <thead><tr>{{if $p.Private}}<th scope="col" class="usage-choice" data-usage-choice>{{template "usage_select_all"}}</th>{{end}}<th scope="col" data-sort="text">Account</th><th scope="col" class="usage-secondary usage-harness-head" data-sort="text">Harness</th><th scope="col" class="usage-extra" data-sort="text">Worker ID</th><th scope="col" class="usage-xl" data-sort="text">Plan</th><th scope="col" class="usage-secondary usage-subscription-checked" data-sort="number">Last checked</th><th scope="col" class="usage-allowance-head">{{template "usage_limit_headers" true}}</th><th scope="col">Details</th></tr></thead>
         <tbody>{{range $p.Accounts}}{{template "usage_subscription_row" .}}{{end}}</tbody>
       </table></div>
       {{else}}<p class="muted">No subscription accounts match these filters.</p>{{end}}
@@ -245,7 +245,7 @@
 <tr data-key="subscription-{{.Account.ID}}" tabindex="-1">
   {{if .Display}}<td class="usage-choice" data-usage-choice><input type="checkbox" name="member" value="{{.Account.ID}}" form="usage-selected" aria-label="Select {{.Account.Provider}} {{or .Account.Alias .Account.NativeLabel "Account unknown"}}" data-control="select-bucket"></td>{{end}}
   <th scope="row" data-sort-value="{{or .Account.Alias .Account.NativeLabel .Account.Provider}}">{{template "usage_account_identity" .}}</th>
-  <td class="usage-secondary">{{.SourceLabel}}{{if .Display}}<small class="usage-dim usage-checked-below">{{.ShortTime}} · {{.Freshness}}</small>{{end}}<span class="usage-worker-inline">{{template "usage_source_worker" .}}</span></td>
+  <td class="usage-secondary">{{.SourceLabel}}<small class="usage-dim usage-checked-below">{{.ShortTime}} · {{.Freshness}}</small><span class="usage-worker-inline">{{template "usage_source_worker" .}}</span></td>
   <td class="usage-extra" data-sort-value="{{.Account.WorkerShortID}}">{{template "usage_source_worker" .}}</td>
   <td class="usage-xl"><span class="usage-identity"{{with .Account.PlanDetail}} title="{{.}}"{{end}}>{{or .Account.PlanLabel .Account.Plan "Unknown"}}</span></td>
   <td class="usage-secondary usage-subscription-checked" data-sort-value="{{.CheckTime}}">{{.ShortTime}}<small class="usage-dim">{{.Freshness}}</small></td>
@@ -275,7 +275,7 @@
 {{define "usage_limit_headers"}}
 <span class="usage-header-compact">Usage and forecast</span>
 <span class="usage-limit-titles">
-  <span>Allowance</span><span>Used</span><span>Left</span><span>Reset</span><span>Pace</span>
+  <span>Allowance</span><span>Used</span><span>Left</span><span>Reset</span>{{if .}}<span class="usage-spark-title" title="Steps of five minutes. A peak of the line: the allowance was used. Flat: no change. Dots: not checked. Grey: API price of the reported Claude Code work">Last 3 h</span>{{end}}<span class="usage-pace-title">Pace</span>
   <span class="usage-past-title" title="Change in usage minus the budget for the previous hours, in percentage points">Past vs budget · pts<span><span>1h</span><span>6h</span><span>12h</span><span>24h</span></span></span>
   <span class="usage-forecast-head"><span>Forecast · used</span><span>+6h</span><span>+12h</span><span>+24h</span><span class="usage-reset-forecast-head">At reset</span></span>
 </span>
@@ -309,6 +309,7 @@
     <span class="usage-limit-meta">
       <span class="usage-limit-free">{{if eq .RemainingPercent "Unknown"}}Remaining unknown{{else}}{{.RemainingPercent}}<span class="usage-unit"> remaining</span>{{end}}</span>
       <span class="usage-limit-reset" title="Resets {{.Reset}}">{{if .ResetIn}}<span class="sr-only">Resets {{.ResetBrief}} · </span>{{.ResetIn}}{{else if eq .ResetBrief "Unknown"}}Reset unknown{{else}}Resets {{.ResetBrief}}{{end}}</span>
+      {{with .Spark}}<span class="usage-spark" title="Last 3 hours · {{or .Text "No reading"}}">{{if .Width}}<svg viewBox="0 0 {{.Width}} 20" preserveAspectRatio="none" aria-hidden="true" focusable="false">{{with .Work}}<path class="usage-spark-work" d="{{.}}"/>{{end}}{{with .Held}}<path class="usage-recent-held" d="{{.}}"/>{{end}}{{with .Known}}<path class="usage-recent-line" d="{{.}}"/>{{end}}</svg>{{else}}<span aria-hidden="true">—</span>{{end}}<span class="sr-only">Last 3 hours · {{or .Text "No reading"}}</span></span>{{end}}
       <span class="usage-rate" data-pace="{{.RateState}}" title="{{if .RecheckedAt}}If unchanged · {{.ReadingNote}}{{else if .ReadingNote}}{{.ReadingNote}}{{else if .Expected}}Budget at measurement · {{.Expected}}{{else}}{{.WeekText}}{{end}}"><span class="usage-rate-value">{{if .RecheckedAt}}<span class="usage-conditional" aria-hidden="true">≈</span><span class="sr-only">If unchanged · </span>{{end}}{{.Rate}}</span>{{with .BudgetText}}<small class="usage-budget-gap">{{.}}</small>{{end}}{{if ne .Rate .Pace}}<span class="sr-only"> · {{.Pace}}</span>{{end}}{{with .WeekText}}<span class="sr-only"> · {{.}}</span>{{end}}</span>
     </span>
     <span class="usage-lookbacks">

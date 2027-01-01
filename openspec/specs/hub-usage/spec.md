@@ -1057,6 +1057,15 @@ The usage overview SHALL draw the balance of every allowance of an authorized su
 
 <!-- transition {"id":"hub-usage.recent-work","actor":"member","event":"view-recent-hours","outcome":"counted","requires":["drawn","counted"],"stay":"Keep access limited to the caller’s existing scope.","expect":{"firstReportCounts":false,"crossScope":false},"source":["code:internal/hub/store/usage_recent.go","op:usage_list","web:GET /usage","migration:hub/0079_usage_recent"],"paths":["internal/hub/store/usage.go","internal/hub/store/usage_read.go","internal/hub/store/usage_collector.go","internal/hub/store/migrations/0079_usage_recent.sql"],"test":"internal/hub/store/usage_recent_test.go::TestUsageRecentHoursOfAnAccount","via":["test"],"logs":[],"noLog":"Stored values, readback and rendering prove this result. No usage event is emitted.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
 
+#### Scenario: Show the recent use in the row of an allowance
+
+- **WHEN** a member reads the table of the subscription accounts on the overview
+- **THEN** every allowance draws these hours between its reset and its pace: use within a slot is a peak, no change is a flat line and a slot that was not checked is dotted. Rows for all models show the reported Claude Code work behind the line, and its figures are in the text of the chart
+
+[Source](../../../internal/hub/web/usage_recent.go) · [TestUsageAllowanceRowDrawsTheLastThreeHours](../../../internal/hub/web/usage_recent_test.go)
+
+<!-- transition {"id":"hub-usage.recent-row","actor":"member","event":"view-allowance-row","outcome":"drawn","stay":"Keep access limited to the caller’s existing scope.","expect":{"chartPerAllowance":true,"betweenResetAndPace":true,"uncheckedDrawnAsNoChange":false},"source":["code:internal/hub/web/usage_recent.go","web:GET /usage"],"paths":["internal/hub/web/templates/usage.html","internal/hub/web/static/usage.css"],"test":"internal/hub/web/usage_recent_test.go::TestUsageAllowanceRowDrawsTheLastThreeHours","via":["test"],"logs":[],"noLog":"Stored values, readback and rendering prove this result. No usage event is emitted.","from":"hub-usage.usage-visible","to":"hub-usage.usage-visible"} -->
+
 ### Requirement: Project consumption immediately before the current reset
 
 The Hub SHALL calculate a separate end-of-period estimate for each authorized subscription allowance. It MUST prefer the most recent comparable six hours, then the nearest other interval, then the cycle average, and name the basis. It MUST retain the existing three forward horizons and their reset rules. The reset target is the instant just before the provider starts a new period. Never carry a rate between accounts, sources, plans, allowances or cycles.

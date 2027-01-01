@@ -165,7 +165,15 @@ func TestUsageDesktopPaceTrackFitsRateAndGap(t *testing.T) {
 			{1260, 116}, {1541, 116}, {1599, 116}, {1600, 232}, {1761, 248}, {2100, 256}, {2400, 272}, {3486, 300},
 		} {
 			value := valueAt(rules, "--usage-tracks", table, nil, fixture.width)
-			tracks := splitTop(value, ' ')
+			// Only Subscriptions have the chart, between Reset and Pace.
+			var chart float64
+			if n, _ := fmt.Sscanf(valueAt(rules, "--usage-spark", table, nil, fixture.width), "%frem", &chart); (n == 1 && chart >= 4.5) != (id == "usage-subscriptions") {
+				t.Errorf("#%s at %dpx: the chart column is %grem wide", id, fixture.width, chart)
+			}
+			if !strings.Contains(value, " var(--usage-spark,) ") {
+				t.Errorf("#%s at %dpx has no place for the chart in %q", id, fixture.width, value)
+			}
+			tracks := splitTop(strings.Replace(value, "var(--usage-spark,) ", "", 1), ' ')
 			if len(tracks) < 6 {
 				t.Fatalf("#%s at %dpx has no Pace track in %q", id, fixture.width, value)
 			}
@@ -183,6 +191,26 @@ func TestUsageDesktopPaceTrackFitsRateAndGap(t *testing.T) {
 			} else if capacity < float64(fixture.need) {
 				t.Errorf("#%s at %dpx caps Pace at %.1fpx, need room for at least %dpx", id, fixture.width, capacity, fixture.need)
 			}
+		}
+	}
+}
+
+// The chart takes its room from Last checked, with and without the checkbox
+// column (act-as has none): the time is then below the harness.
+func TestUsageChartColumnLeavesRoomForTheHarness(t *testing.T) {
+	css, err := staticFiles.ReadFile("static/usage.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rules := parseCSS(t, string(css))
+	row := []cssEl{el("tr", ""), el("tbody", ""), el("table", "usage-table", "id", "usage-subscriptions"), el("div", "table-wrap usage-table-wrap"), el("div", "usage-page", "id", "usage-page")}
+	harness := append([]cssEl{el("td", "usage-secondary")}, row...)
+	for _, width := range []int{1260, 1371, 1609, 1761, 2100, 2600} {
+		if d := valueAt(rules, "display", el("td", "usage-secondary usage-subscription-checked"), row, width); d != "none" {
+			t.Errorf("Last checked keeps its column at %dpx (display %q)", width, d)
+		}
+		if d := valueAt(rules, "display", el("small", "usage-dim usage-checked-below"), harness, width); d != "block" {
+			t.Errorf("the time below the harness is not shown at %dpx (display %q)", width, d)
 		}
 	}
 }
