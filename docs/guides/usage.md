@@ -40,7 +40,7 @@ In **Details → How points and pace work**, compare the used percentage with th
 
 ### Last 3 hours
 
-The overview draws one card for each subscription account, in steps of five minutes, so you can see whether something you switched on or off moved the plan:
+Below the table of the subscription accounts the overview draws one card for each of them, in steps of five minutes, so you can see whether something you switched on or off moved the plan:
 
 - The line is the used share of an allowance. Its scale fits what happened in these hours, so a single point stays visible. A dotted line carries on the last known share while nobody checked it.
 - The row below the line marks every step: a green block when usage moved, a thin grey mark when the allowance was checked and had not changed, a frame when a new cycle began, and nothing when it was not checked.
